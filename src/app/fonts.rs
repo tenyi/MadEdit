@@ -9,7 +9,7 @@ pub const EDITOR_FAMILY: &str = "editor";
 
 /// 內建字型：Fixedsys Excelsior 3.01（FSEX300，自由字型，見 assets/fonts/README.md）。
 /// 未選字型時作為編輯區預設字型，與程式一同打包，不依賴系統安裝。
-const BUNDLED_EDITOR_FONT: &[u8] = include_bytes!("../../assets/fonts/FSEX300.ttf");
+pub const BUNDLED_EDITOR_FONT: &[u8] = include_bytes!("../../assets/fonts/FSEX300.ttf");
 pub const BUNDLED_EDITOR_FAMILY: &str = "Fixedsys Excelsior 3.01";
 
 /// CJK 後備字型（介面與編輯區共用）

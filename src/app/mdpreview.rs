@@ -1727,23 +1727,24 @@ mod tests {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 保留的技術實現（未啟用）：遠端 SVG／HTTP 圖片載入器（原 RemoteSvgLoader）。
-// 註釋原因：上游評審決定 Markdown 預覽保持完全離線——打開文檔不發任何 HTTP(S) 請求，
-// 不給開源使用者增加網路隱私與安全上的思想負擔；但遠端圖片（含帶查詢串的徽章）的
-// 背景點陣化實現完整可用，故保留程式碼不刪除。需要重新啟用時：
-//   1) Cargo.toml 恢復 egui_extras 的 "http" 與 egui_commonmark 的 "fetch" 特性；
-//   2) 取消下方註釋；
-//   3) 在 actions.rs 的 install_md_loaders 恢復 RemoteSvgLoader::install(ctx, ...)；
-//   4) 恢復 ui_tests 中 test_remote_svg_loader_handles_query_strings 測試。
+// Retained, disabled: the remote SVG / HTTP image loader (RemoteSvgLoader).
+// The Markdown preview stays fully offline (opening a document sends no HTTP(S) request),
+// but this background-rasterizing implementation works, so it is kept. To re-enable it:
+//   1) restore the "http" feature of egui_extras and "fetch" of egui_commonmark in Cargo.toml;
+//   2) uncomment the code below;
+//   3) restore RemoteSvgLoader::install(ctx, ...) in install_md_loaders in actions.rs;
+//   4) restore test_remote_svg_loader_handles_query_strings in ui_tests from git history.
+// See docs/markdown-remote-images.md for the porting guide.
 // ─────────────────────────────────────────────────────────────────────────────
-// /// 帶查詢串的遠端 SVG 載入器（例如 GitHub 徽章 `badge.svg?branch=main`）。
-// /// egui 內建 SvgLoader 以 URI 副檔名判斷，但其 `has_extension` 只按 `#` 分割、不處理 `?`，
-// /// 帶查詢串時副檔名會被判成 `svg?branch=main` 而拒載；此載入器補位：以 `.svg` 結尾的
-// /// http(s)／file URI 由這裡取位元組並用 resvg 點陣化。點陣化結果超過 GPU 紋理邊長上限時
-// /// 等比縮小，否則 egui 貼上超大紋理時會直接崩潰（記錄 SVG 原生尺寸常超過 2048）。
+// /// Remote SVG loader that accepts query strings (for example GitHub badges, `badge.svg?branch=main`).
+// /// egui's built-in SvgLoader matches the URI extension, but its `has_extension` splits only on `#`,
+// /// not `?`, so a query string makes the extension `svg?branch=main` and the image is refused. This
+// /// loader fills the gap: it fetches the bytes of http(s) / file URIs ending in `.svg` and rasterizes
+// /// them with resvg. A result larger than the GPU texture limit is scaled down, because egui panics
+// /// on an oversized texture (log SVGs are often wider than 2048).
 // pub struct RemoteSvgLoader {
 //     options: Arc<resvg::usvg::Options<'static>>,
-//     /// （uri, 尺寸提示）→ Pending＝背景點陣化中
+//     /// (uri, size hint) -> Pending while rasterizing in the background
 //     cache: Arc<Mutex<HashMap<(String, SizeHint), std::task::Poll<Rasterized>>>>,
 // }
 //
@@ -1764,16 +1765,16 @@ mod tests {
 //     }
 // }
 //
-// /// HTML 片段的自訂渲染：處理 <img> 標籤（含 height 屬性，等比縮放到指定高度、相對路徑
-// /// 以文件所在資料夾解析），其餘標籤剝掉後以純文字顯示。egui_commonmark 預設把 HTML 當
-// /// 純文字，<img> 永遠不會被當成圖片載入。
+// /// Custom rendering of HTML fragments: <img> tags are drawn (scaled to their height attribute,
+// /// relative paths resolved against the document's folder); other tags are stripped and the rest
+// /// is shown as text. egui_commonmark renders HTML as text, so <img> would never load otherwise.
 // fn render_html_fragment(ui: &mut egui::Ui, html: &str, base_dir: Option<&Path>) {
 //     let re_img = regex::Regex::new(r#"(?is)<img\b[^>]*>"#).unwrap();
 //     let re_tags = regex::Regex::new(r#"(?is)</?[a-z][a-z0-9-]*\b[^>]*>|<!--[\s\S]*?-->"#).unwrap();
 //     let mut last = 0usize;
 //     for m in re_img.find_iter(html) {
 //         let tag = m.as_str();
-//         // 標籤前的純文字（剝除標籤後）照常顯示
+//         // Text before the tag (with tags stripped) is shown as usual
 //         let before = re_tags.replace_all(&html[last..m.start()], "");
 //         if !before.trim().is_empty() {
 //             ui.label(before.trim());
@@ -1783,7 +1784,7 @@ mod tests {
 //             let height = html_numeric_attr(tag, "height");
 //             match height {
 //                 Some(h) if h >= 1.0 => {
-//                     // 以 height 屬性為目標高度請 loader 點陣化，顯示時保持寬高比
+//                     // Ask the loader to rasterize at the height attribute; keep the aspect ratio when shown
 //                     let hint = egui::load::SizeHint::Height(h.ceil() as u32);
 //                     match ui.ctx().try_load_texture(&uri, Default::default(), hint) {
 //                         Ok(egui::load::TexturePoll::Ready { texture }) => {
@@ -1792,7 +1793,7 @@ mod tests {
 //                             ui.add(egui::Image::from_texture(texture).fit_to_exact_size(egui::vec2(w, h)));
 //                         }
 //                         Ok(egui::load::TexturePoll::Pending { .. }) => {
-//                             // 載入中的佔位框
+//                             // Placeholder while loading
 //                             let size = egui::vec2(ui.available_width().min(h * 4.0), h);
 //                             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
 //                             ui.painter().rect_filled(rect, 4.0, ui.visuals().extreme_bg_color);
@@ -1803,7 +1804,7 @@ mod tests {
 //                     }
 //                 }
 //                 _ => {
-//                     // 無 height 屬性：依可用寬度等比縮放（與 VSCode 預覽一致），不超過自然尺寸
+//                     // No height attribute: fit the available width (as VS Code does), never above the natural size
 //                     let avail = ui.available_width();
 //                     ui.add(egui::Image::new(egui::ImageSource::Uri(uri.into())).max_width(avail));
 //                 }
@@ -1817,7 +1818,7 @@ mod tests {
 //     }
 // }
 //
-// /// SVG 點陣化結果超過 GPU 紋理邊長上限時等比縮小（egui 貼圖前會斷言邊長，超限即崩潰）
+// /// Scales a rasterized SVG down to the GPU texture limit (egui asserts the side length and panics above it)
 // fn clamp_texture_size(ctx: &egui::Context, img: egui::ColorImage) -> Arc<egui::ColorImage> {
 //     let max = ctx.input(|i| i.max_texture_side).max(1) as usize;
 //     let [w, h] = img.size;
@@ -1828,7 +1829,7 @@ mod tests {
 //     let nw = ((w as f32 * scale) as usize).max(1) as u32;
 //     let nh = ((h as f32 * scale) as usize).max(1) as u32;
 //     let src = image::RgbaImage::from_raw(w as u32, h as u32, img.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect::<Vec<u8>>())
-//         .expect("ColorImage 尺寸與像素數一致");
+//         .expect("ColorImage size matches its pixel count");
 //     let resized = image::imageops::resize(&src, nw, nh, image::imageops::FilterType::Triangle);
 //     Arc::new(egui::ColorImage::from_rgba_unmultiplied([nw as usize, nh as usize], resized.as_raw()))
 // }
@@ -1839,7 +1840,7 @@ mod tests {
 //     }
 //
 //     fn load(&self, ctx: &egui::Context, uri: &str, size_hint: SizeHint) -> ImageLoadResult {
-//         // 接所有以 .svg 結尾的 http(s)／file URI（含帶查詢串的）；其他協定交給內建載入器
+//         // Take every http(s) / file URI ending in .svg (query strings included); leave other schemes to the built-in loaders
 //         let base = uri.split('#').next().unwrap_or(uri);
 //         let path = base.split('?').next().unwrap_or(base);
 //         let ok = path.starts_with("http") && path.to_ascii_lowercase().ends_with(".svg")
@@ -1854,7 +1855,7 @@ mod tests {
 //         }
 //         match ctx.try_load_bytes(uri) {
 //             Ok(BytesPoll::Ready { bytes, .. }) => {
-//                 // 只排程一次；點陣化在背景執行緒進行，完成後 request_repaint
+//                 // Schedule once; rasterize on a background thread and request_repaint when done
 //                 let already = {
 //                     let mut cache = self.cache.lock();
 //                     let existed = cache.contains_key(&key);
@@ -1870,9 +1871,10 @@ mod tests {
 //                     let _ = std::thread::Builder::new()
 //                         .name(format!("madedit-svg-load({uri:?})"))
 //                         .spawn(move || {
-//                             // 先解析自然尺寸：記錄類 SVG 可能大達數萬像素（曾見 66437×22000），
-//                             // 按原尺寸點陣化會花費數十秒到數分鐘。呼叫端已給出夠小的目標
-//                             // （如 HTML 的 height=200）就直接用；否則等比壓到紋理上限內。
+//                             // Parse the natural size first: log SVGs can be tens of thousands of pixels
+//                             // (66437×22000 was seen), and rasterizing at that size takes seconds to minutes.
+//                             // Use a small enough target from the caller (such as HTML height=200) as is;
+//                             // otherwise scale down to the texture limit.
 //                             let hint = match size_hint {
 //                                 SizeHint::Scale(f) => {
 //                                     let scale = f.into_inner();
@@ -1897,7 +1899,7 @@ mod tests {
 //                                     false
 //                                 }
 //                             };
-//                             // 不在鎖內呼叫 ctx（避免死鎖），寫回完成後再要求重繪
+//                             // Never call ctx inside the lock (deadlock); request the repaint after writing back
 //                             if repaint {
 //                                 ctx2.request_repaint();
 //                             }
@@ -1919,7 +1921,7 @@ mod tests {
 //     }
 //
 //     fn byte_size(&self) -> usize {
-//         0 // 背景點陣化：像素數在背景執行緒完成後才有，簡化回報（egui 快取清理不受影響）
+//         0 // Rasterized in the background, so the size is only known later; simplified (egui cache eviction is unaffected)
 //     }
 // }
 //

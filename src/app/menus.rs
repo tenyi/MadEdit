@@ -191,11 +191,15 @@ impl App {
                 1 => self.theme_toggle(ui),
                 _ => {
                     // The query is shared with the find window's multiline box. A single-line
-                    // field cannot show line breaks: it displays them as `\n`, and only an
-                    // edit made here changes the query.
-                    let mut quick_query = super::find::shown_one_line(&self.find.query);
-                    let resp = ui.add(egui::TextEdit::singleline(&mut quick_query).desired_width(140.0).hint_text(quick));
-                    if resp.changed() {
+                    // field cannot show line breaks: it displays them as `\n` and is read-only
+                    // then, since writing the display text back would turn each break into `\n`.
+                    let multiline = self.find.query.contains(['\n', '\r']);
+                    let shown = super::find::shown_one_line(&self.find.query);
+                    let mut read_only = shown.as_str();
+                    let mut quick_query = shown.clone();
+                    let buf: &mut dyn egui::TextBuffer = if multiline { &mut read_only } else { &mut quick_query };
+                    let resp = ui.add(egui::TextEdit::singleline(buf).desired_width(140.0).hint_text(quick));
+                    if resp.changed() && !multiline {
                         self.find.query = quick_query;
                     }
                     if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {

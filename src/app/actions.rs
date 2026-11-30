@@ -82,7 +82,11 @@ impl App {
     fn print_doc(&mut self, idx: usize) {
         let Some(tab) = self.tabs.get(idx) else { return };
         let doc = &tab.doc;
-        let html = print::document_html(doc, &self.settings.print, &self.fonts.editor_family, self.settings.font_size, true);
+        let mut html = print::document_html(doc, &self.settings.print, &self.fonts.editor_family, self.settings.font_size, true);
+        // The bundled editor font is not installed on the system; without it the browser falls back to monospace.
+        if self.fonts.editor_family == super::fonts::BUNDLED_EDITOR_FAMILY {
+            let _ = print::print_dir().and_then(|dir| print::bundle_font(&mut html, &dir, super::fonts::BUNDLED_EDITOR_FAMILY, "FSEX300.ttf", super::fonts::BUNDLED_EDITOR_FONT));
+        }
         if let Err(e) = print::open_html(&doc.display_name(), &html) {
             self.message("列印", e);
         }

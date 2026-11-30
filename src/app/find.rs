@@ -260,19 +260,31 @@ fn multiline_field(ui: &mut egui::Ui, id_salt: &'static str, text: &mut String, 
     );
     form::field_border(ui, &edit, invalid);
     let resp = &edit.response;
-    // 滾輪：游標整行步進（滾輪上＝往上、滾輪下＝往下；egui 自動把游標行捲入視野）
+    // 滾輪：游標整行步進（滾輪上＝往上、滾輪下＝往下；egui 自動把游標行捲入視野）。
+    // egui smooths one wheel notch over several frames, so the delta is accumulated and the
+    // caret moves one line per row height scrolled, not at least one line every frame.
+    // Only the focused box steps its caret; an unfocused one scrolls like any scroll area.
     let dy = ui.input(|i| i.smooth_scroll_delta.y);
-    if dy != 0.0 && ui.rect_contains_pointer(edit.rect) && let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), resp.id) {
-        let step = ((dy.abs() / ui.text_style_height(&egui::TextStyle::Body)).round() as usize).max(1);
-        let dir: isize = if dy > 0.0 { -1 } else { 1 };
+    if dy != 0.0 && resp.has_focus() && ui.rect_contains_pointer(edit.rect) && let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), resp.id) {
+        let row = ui.text_style_height(&egui::TextStyle::Body).max(1.0);
+        let lines = ui.data_mut(|d| {
+            let acc = d.get_temp_mut_or_default::<f32>(id.with("wheel"));
+            *acc += dy;
+            let lines = (*acc / row).trunc();
+            *acc -= lines * row;
+            lines as isize
+        });
         let char_idx = st.cursor.char_range().map(|r| r.primary.index.0.min(r.secondary.index.0)).unwrap_or(0);
         let (cur_l, cur_c) = char_index_to_line_col(text, char_idx);
-        let last_line = text.lines().count().saturating_sub(1);
-        let new_l = (cur_l as isize + dir * step as isize).clamp(0, last_line as isize) as usize;
+        // split('\n') counts the empty line after a trailing newline, which lines() drops.
+        let last_line = text.split('\n').count().saturating_sub(1);
+        let new_l = (cur_l as isize - lines).clamp(0, last_line as isize) as usize;
         let line_len = text.split('\n').nth(new_l).map(|l| l.chars().count()).unwrap_or(0);
         let new_idx = line_col_to_char_index(text, new_l, cur_c.min(line_len));
-        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(new_idx))));
-        st.store(ui.ctx(), resp.id);
+        if new_l != cur_l {
+            st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(new_idx))));
+            st.store(ui.ctx(), resp.id);
+        }
     }
     // 只有持有焦點的輸入框回應純 Enter（替換頁兩個框同時顯示，各自處理自己的按鍵）；
     // 修飾鍵的判斷與輸入框的 return_key 相同，插入換行的那一下不算「純 Enter」。
@@ -831,7 +843,7 @@ impl App {
             keys => format!("{name} ({keys})"),
         };
         let lbl_prev = self.t("find.prev_btn", "上一個");
-        let lbl_next = self.t("find.btn_next", "下一個");
+        let lbl_next = self.t("find.next_btn", "下一個");
         let lbl_prev_tip = with_keys(plain_label(&self.cmd_text(C::FindPrevious)), C::FindPrevious);
         let lbl_next_tip = with_keys(plain_label(&self.cmd_text(C::FindNext)), C::FindNext);
         let lbl_case = self.t("fif.case", "區分大小寫");

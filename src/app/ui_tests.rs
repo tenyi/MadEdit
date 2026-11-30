@@ -124,6 +124,28 @@ fn test_quick_search_dropdown_does_not_overlap_the_title_bar() {
     assert!(!item.intersects(field_rect), "彈層蓋住搜尋框：{item:?} vs {field_rect:?}");
 }
 
+/// The quick find box shows a multi-line query on one line with `\n` and must not write that
+/// display text back: typing there once turned every line break into a literal backslash-n.
+#[test]
+fn test_quick_search_box_keeps_a_multiline_query_intact() {
+    let mut h = harness();
+    h.state_mut().find.query = "foo\nbar".into();
+    h.run_steps(2);
+    let quick = |h: &Harness<'static, App>| h.query_all_by(|n| n.role() == egui::accesskit::Role::TextInput).next().unwrap().focus();
+    let typing = |h: &Harness<'static, App>| h.query_all_by(|n| n.role() == egui::accesskit::Role::TextInput).next().unwrap().type_text("x");
+    quick(&h);
+    h.run_steps(1);
+    typing(&h);
+    h.run_steps(2);
+    assert_eq!(h.state_mut().find.query, "foo\nbar");
+    // A single-line query is still edited in place.
+    h.state_mut().find.query = "foo".into();
+    h.run_steps(2);
+    typing(&h);
+    h.run_steps(2);
+    assert_eq!(h.state_mut().find.query, "foox");
+}
+
 #[test]
 fn test_instance_request_restores_window_without_running_ui() {
     let dir = std::env::temp_dir().join(format!("madedit-hidden-instance-{}", std::process::id()));
@@ -2638,6 +2660,21 @@ fn test_search_errors_follow_the_interface_language() {
     assert!(h.query_by_label("The hex pattern must have an even number of digits").is_some());
 }
 
+/// The Previous / Next buttons follow the interface language; "Next" used a missing key and
+/// stayed in Traditional Chinese.
+#[test]
+fn test_find_window_buttons_follow_the_interface_language() {
+    use crate::core::settings::UiLanguage;
+    let mut h = harness();
+    h.state_mut().settings.ui_language = UiLanguage::En;
+    h.state_mut().pending.push(C::Find);
+    h.run_steps(3);
+    let button = |h: &Harness<'static, App>, label: &str| h.query_all_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some(label)).count();
+    assert_eq!(button(&h, "Previous"), 1);
+    assert_eq!(button(&h, "Next"), 1);
+    assert_eq!(button(&h, "下一個"), 0);
+}
+
 /// Ctrl+Enter inserts a line break through the text box itself, so egui moves the caret after
 /// it and scrolls the box to keep the caret in view. Inserting the break by hand after the box
 /// was drawn left the view where it was, with the caret out of sight.
@@ -2661,6 +2698,38 @@ fn test_find_window_ctrl_enter_keeps_the_caret_in_view() {
     assert_eq!(h.state_mut().find.query, "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n");
     let after = content_top(&mut h);
     assert!(after < at_end, "the box must follow the caret onto the new line: content top {at_end} -> {after}");
+}
+
+/// The wheel steps the find box's caret by whole rows of scrolled distance. egui smooths one
+/// notch over several frames, and each frame used to move the caret at least one line, so a
+/// small scroll jumped several lines; the empty line after a trailing newline was unreachable.
+#[test]
+fn test_find_box_wheel_steps_whole_rows_and_reaches_the_last_line() {
+    use egui::accesskit::Role;
+    let mut h = harness();
+    h.state_mut().pending.push(C::Find);
+    h.run_steps(3);
+    h.state_mut().find.query = "a\nb\nc\n".into();
+    h.run_steps(2);
+    focus_field(&mut h, 0);
+    h.key_press_modifiers(Modifiers::CTRL, Key::Home);
+    h.run_steps(2);
+    let centre = h.query_all_by(|n| n.role() == Role::MultilineTextInput).next().map(|n| n.rect().center()).unwrap();
+    h.event(Event::PointerMoved(egui::pos2(centre.x as f32, centre.y as f32)));
+    let wheel = |h: &mut Harness<'static, App>, dy: f32| {
+        h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), modifiers: Modifiers::NONE, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel });
+        h.run_steps(20);
+    };
+    // Less than one row: the caret stays on the first line.
+    wheel(&mut h, -4.0);
+    h.event(Event::Text("X".into()));
+    h.run_steps(2);
+    assert_eq!(h.state_mut().find.query, "Xa\nb\nc\n");
+    // Far past the end: the caret stops on the empty last line.
+    wheel(&mut h, -2000.0);
+    h.event(Event::Text("Y".into()));
+    h.run_steps(2);
+    assert_eq!(h.state_mut().find.query, "Xa\nb\nc\nY");
 }
 
 /// The status bar keeps one row and the window's width, whatever the message. One built from

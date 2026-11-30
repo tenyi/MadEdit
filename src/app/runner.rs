@@ -596,8 +596,8 @@ impl App {
         };
         // cmd 等外部程式不認得 `\\?\` verbatim 路徑（cd /d "%~dp0" 會失敗），先清掉前綴
         let file = crate::core::favorites::clean_path(file);
-        // 記錄檔跟著腳本走：所在目錄／腳本檔名.result（選取片段未有檔案時用臨時檔位置）
-        self.runner.script_path = self.doc().path.clone().or_else(|| Some(file.clone()));
+        // The log follows the source document (<dir>/<name>.result), never the selection's temp file
+        self.runner.script_path = self.doc().path.clone();
         args.push(file.display().to_string());
         let cwd = self.doc().path.clone().map(crate::core::favorites::clean_path)
             .and_then(|source| source.parent().map(Path::to_owned));

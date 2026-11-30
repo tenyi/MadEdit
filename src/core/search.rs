@@ -319,12 +319,13 @@ pub fn replace_all_lines(ed: &mut EditorState, re: &Regex, rep: &str, use_regex:
         count += n;
         push_split_lines(&mut new_lines, &replaced);
     }
+    // Put the lines back before clamping: clamping against the emptied vector moved the caret to (0,0).
+    ed.lines = new_lines;
     if count > 0 {
         // P1-11：書籤依新的行號重新對應
         ed.bookmarks = ed.bookmarks.iter().filter_map(|&b| line_map.get(b).copied()).collect();
         ed.clamp_caret();
     }
-    ed.lines = new_lines;
     count
 }
 
@@ -337,8 +338,8 @@ pub fn replace_all_multiline(ed: &mut EditorState, re: &Regex, rep: &str, use_re
     let mut out = String::with_capacity(text.len());
     let mut last = 0usize;
     let mut count = 0usize;
-    // 每個取代點：(起始行, 淨行數變化)
-    let mut deltas: Vec<(usize, i64)> = Vec::new();
+    // Each replacement: (first line, old line count, new line count), in document order
+    let mut spans: Vec<(usize, usize, usize)> = Vec::new();
     for cap in re.captures_iter(text) {
         let Some(m) = cap.get(0) else { continue };
         if m.start() == m.end() {
@@ -351,7 +352,7 @@ pub fn replace_all_multiline(ed: &mut EditorState, re: &Regex, rep: &str, use_re
         let old_lines = 1 + text[m.start()..m.end()].matches('\n').count();
         let new_lines = 1 + seg.matches('\n').count();
         let at_line = starts.partition_point(|&s| s <= m.start()).saturating_sub(1);
-        deltas.push((at_line, new_lines as i64 - old_lines as i64));
+        spans.push((at_line, old_lines, new_lines));
         out.push_str(&text[last..m.start()]);
         out.push_str(&seg);
         last = m.end();
@@ -360,12 +361,23 @@ pub fn replace_all_multiline(ed: &mut EditorState, re: &Regex, rep: &str, use_re
     out.push_str(&text[last..]);
     let mut new_lines = Vec::new();
     push_split_lines(&mut new_lines, &out);
-    // 書籤位移：位在某取代點之後的書籤累加該點的淨行數；越界的捨棄
+    // Bookmarks after a replacement shift by its net line change; a bookmark inside a
+    // multi-line match stays on the corresponding (clamped) line of the replacement.
     ed.bookmarks = ed
         .bookmarks
         .iter()
         .filter_map(|&b| {
-            let shift: i64 = deltas.iter().filter(|(at, _)| *at < b).map(|(_, d)| d).sum();
+            let mut shift = 0i64;
+            for &(at, old, new) in &spans {
+                if b >= at + old {
+                    shift += new as i64 - old as i64;
+                } else {
+                    if b > at {
+                        shift -= (b - at - (b - at).min(new - 1)) as i64;
+                    }
+                    break;
+                }
+            }
             let nb = b as i64 + shift;
             (nb >= 0 && (nb as usize) < new_lines.len()).then_some(nb as usize)
         })
@@ -514,6 +526,12 @@ mod tests {
         let mut ed = EditorState::from_text("a\nb");
         assert_eq!(replace_all_lines(&mut ed, &compile("^", true), "> ", true, 0..2), 2);
         assert_eq!(ed.lines, vec!["> a", "> b"]);
+        // A successful replacement keeps the caret where it was instead of jumping to (0,0).
+        let mut ed = EditorState::from_text("foo\nbar\nfoo baz");
+        ed.set_caret(2, 5);
+        assert_eq!(replace_all_lines(&mut ed, &compile("foo", false), "qux", false, 0..3), 2);
+        assert_eq!(ed.lines, vec!["qux", "bar", "qux baz"]);
+        assert_eq!((ed.selection.head.line, ed.selection.head.col), (2, 5));
     }
 
     #[test]
@@ -596,5 +614,21 @@ mod tests {
         // Nothing to replace leaves the text as it is.
         assert_eq!(replace_all_multiline(&mut ed, &compile("zz", false), "x", false), 0);
         assert_eq!(ed.lines, vec!["a v1", "k1 b", "end"]);
+        // A bookmark inside a three-line match stays on the replacement's line, not the line before it;
+        // a bookmark after it moves up by the net change, and the caret keeps its line when it can.
+        let mut ed = EditorState::from_text("a\nX\nX\nX\nb");
+        ed.bookmarks.insert(2);
+        ed.bookmarks.insert(4);
+        ed.set_caret(4, 1);
+        assert_eq!(replace_all_multiline(&mut ed, &compile(r"X\nX\nX", true), "M", true), 1);
+        assert_eq!(ed.lines, vec!["a", "M", "b"]);
+        assert_eq!(ed.bookmarks.iter().copied().collect::<Vec<_>>(), vec![1, 2]);
+        // Inside a match that shrinks from three lines to two: the bookmark keeps its offset up to the last new line.
+        let mut ed = EditorState::from_text("X\nX\nX\nz");
+        ed.bookmarks.insert(1);
+        ed.bookmarks.insert(2);
+        assert_eq!(replace_all_multiline(&mut ed, &compile(r"X\nX\nX", true), "P\nQ", true), 1);
+        assert_eq!(ed.lines, vec!["P", "Q", "z"]);
+        assert_eq!(ed.bookmarks.iter().copied().collect::<Vec<_>>(), vec![1]);
     }
 }
