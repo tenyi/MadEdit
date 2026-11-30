@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.6.11] - 2026-11-30
+
 ### Added
 - MSBuild and .NET XML project/resource files (`.csproj`, `.vbproj`, `.fsproj`, `.vcxproj`, `.props`, `.targets`, `.slnx`, `.nuspec`, `.xaml`, `.axaml`, `.resx`) now automatically open with XML syntax highlighting.
 - Tools > Compare Files and Tools > Compare Files as Binary compare two files side by side in their own window; each side is chosen with the file manager or from the files already open in tabs. Text files are compared line by line (an open text file uses the editor's content, unsaved edits included) with changed, deleted and inserted lines colored, the changed words inside a changed line highlighted, and lines moved to another place marked in a separate color. As in OxideMerge, each side is shown without blank filler lines and the matching differences are joined by links between the panes, an overview beside the panes shows every difference (click or drag it to scroll), and each side's encoding, newline style and position are shown under it; hover a moved line to see where it went and click it to jump there. Binary files, or the binary option, are compared as hex rows lined up as in OxideMerge: moved blocks (relocated runs of 16 or more bytes, and runs shifted by inserted or deleted bytes, found by a banded byte alignment) are shown side by side, with blank cells facing inserted or deleted bytes, each side showing its own offsets, and an overview of the differences. Both panes scroll together (wheel, arrow keys, Page Up/Down, a horizontal scroll bar), Alt+Down / Alt+Up (or F8 / Shift+F8, or the toolbar arrows) step through the differences, and Alt+Right / Alt+Left copy the current text difference to the right / left file. A merge is one undoable edit in that file's tab (opened if needed) and is not saved until you save the file. The compare window's keys are listed in Help > Keyboard Shortcuts. Text comparisons can ignore blank lines, case, whitespace (spaces and tabs), and line ending differences (CRLF / LF / CR; ignored by default), set in the Compare dialog or the window and remembered; when line endings count, lines still pair up by their text and a changed ending is shown at the end of the line. Files up to 256 MiB can be compared; when a file is larger than 10 MiB, MadEdit asks first and then compares in the background behind a centered “Comparing…” window, which Cancel (or Escape) closes.
@@ -439,7 +441,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - Initial project. The Slint version implemented encoding support, a custom-drawn editor, a large-file engine, rectangular selection, find and replace, syntax highlighting, go-to-line, line endings, bookmarks, external change monitoring and the classic UI.
 
-[Unreleased]: https://github.com/tenyi/MadEdit/compare/v0.6.10...HEAD
+[Unreleased]: https://github.com/tenyi/MadEdit/compare/v0.6.11...HEAD
+[0.6.11]: https://github.com/tenyi/MadEdit/compare/v0.6.10...v0.6.11
 [0.6.10]: https://github.com/tenyi/MadEdit/compare/v0.6.9...v0.6.10
 [0.6.9]: https://github.com/tenyi/MadEdit/compare/v0.6.8...v0.6.9
 [0.6.8]: https://github.com/tenyi/MadEdit/compare/v0.6.7...v0.6.8
