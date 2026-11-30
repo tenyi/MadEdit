@@ -4283,8 +4283,11 @@ fn test_compare_files_dialog_opens_the_compare_window() {
     h.state_mut().pending.push(C::CompareFiles);
     h.run_steps(3);
     let Some(Dialog::Compare { left, right, binary }) = &h.state().dialog else { panic!("no Compare dialog") };
-    assert_eq!(left, &crate::core::display_path(&b), "left is the active tab");
-    assert_eq!(right, &crate::core::display_path(&a), "right is the previous tab");
+    // Open tabs store canonical paths, including when the temp directory is a symlink.
+    let active_path = crate::core::display_path(&b.canonicalize().unwrap());
+    let previous_path = crate::core::display_path(&a.canonicalize().unwrap());
+    assert_eq!(left, &active_path, "left is the active tab");
+    assert_eq!(right, &previous_path, "right is the previous tab");
     assert!(!binary);
     click_button(&mut h, "比較");
     assert!(h.state().dialog.is_none(), "the dialog closes once the window opens");
@@ -4634,8 +4637,9 @@ fn test_compare_dialog_picks_sides_from_open_files() {
     h.get_by_label_contains("beta.txt    ").click();
     h.run_steps(2);
     let Some(Dialog::Compare { left, right, .. }) = &h.state().dialog else { panic!("no Compare dialog") };
-    assert_eq!(right, &crate::core::display_path(&b));
-    assert_eq!(left, &crate::core::display_path(&b), "the left side is unchanged (the active tab)");
+    let beta_path = crate::core::display_path(&b.canonicalize().unwrap());
+    assert_eq!(right, &beta_path);
+    assert_eq!(left, &beta_path, "the left side is unchanged (the active tab)");
     assert!(h.query_by_label_contains("alpha.txt    ").is_none(), "the list closes after a choice");
 }
 
