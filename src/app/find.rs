@@ -851,7 +851,7 @@ impl App {
         let lbl_regex = self.t("fif.regex", "使用正規表示式（Regex）");
         let lbl_hex = self.t("find.hex_hint", "十六進位，例如 4D 61 64");
         let lbl_wrap = self.t("find.wrap", "循環");
-        let lbl_find_tip = self.t("find.history", "查找歷史");
+        let lbl_find_tip = self.t("find.history", "尋找歷史");
         let lbl_hist_remove = self.t("find.history_remove", "移除此紀錄");
         let lbl_hist_clear = self.t("find.history_clear", "清空搜尋紀錄");
         let lbl_replace = form::bare(self.t("find.replace", "取代：")).to_string();
@@ -879,7 +879,7 @@ impl App {
         // 非模態浮窗：自繪緊湊標題列（拖曳由 egui 的整窗拖動承接），位置由 egui 記憶
         let ctx = ui.ctx().clone();
         let screen = ctx.content_rect();
-        let title_str = self.t("find.window_title", "查找和替換").to_string();
+        let title_str = self.t("find.window_title", "尋找和取代").to_string();
         let mut win = egui::Window::new(title_str.clone())
             .pivot(egui::Align2::RIGHT_TOP)
             .resizable(false)
@@ -941,8 +941,8 @@ impl App {
                 }
                 // 查找／替換兩個分頁（取代原本「取代…」摺疊鈕）：Ctrl+F 開查找頁、Ctrl+H 開替換頁。
                 // 頁籤樣式復用 File View 停靠欄的 flat_tab（與其完全一致的外觀）。
-                let lbl_tab_find = self.t("find.tab_find", "查找");
-                let lbl_tab_replace = self.t("find.tab_replace", "替換");
+                let lbl_tab_find = self.t("find.tab_find", "尋找");
+                let lbl_tab_replace = self.t("find.tab_replace", "取代");
                 // 頁籤條：底色與基線越過窗框 margin 延伸到視窗兩端（封口）；頁籤仍錨定內容區
                 let strip = egui::Rect::from_min_max(
                     egui::pos2(full.left() - m.left as f32, ui.cursor().top()),
@@ -1003,7 +1003,7 @@ impl App {
                     }
                     // 查找框：多行、撐滿整行，可搜尋含換行的內容（跨行比對見 `core::search::find_in_spans`）。
                     let hint = if self.find.hex { lbl_hex_hint.clone() } else { String::new() };
-                    let hint = if hint.is_empty() { self.t("find.find_what", "查找內容…").to_string() } else { hint };
+                    let hint = if hint.is_empty() { self.t("find.find_what", "尋找內容…").to_string() } else { hint };
                     let field = multiline_field(ui, "find-query", &mut self.find.query, &hint, failed);
                     if let Some(shift) = field.enter {
                         do_next = Some(shift);
@@ -1033,7 +1033,7 @@ impl App {
                     });
                     if self.find.replace {
                         // 替換頁：取代框（與查找框同高）→ 操作排：左齒輪＋選定文字核取方塊、右下一個／替換／全部取代（無上一個）
-                        let lbl_rep_hist_tip = self.t("find.replace_history_tip", "替換歷史");
+                        let lbl_rep_hist_tip = self.t("find.replace_history_tip", "取代歷史");
                         let mut rep_hist_clicked = false;
                         let rep_hist_btn = std::cell::RefCell::new(None::<egui::Response>);
                         ui.horizontal(|ui| {

@@ -117,7 +117,7 @@ fn test_quick_search_dropdown_does_not_overlap_the_title_bar() {
     let zoom = button(&mut h, "縮小字型").unwrap();
     assert!(!field_rect.intersects(zoom), "搜尋框與縮小按鈕重疊：{field_rect:?} vs {zoom:?}");
     // 展開彈層：選單項在標題欄下方，且仍不與標題欄上的按鈕重疊
-    h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("查找歷史")).click();
+    h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("尋找歷史")).click();
     h.run_steps(3);
     let item = button(&mut h, "alpha").unwrap();
     assert!(item.top() >= zoom.bottom(), "彈層蓋住標題欄按鈕：{item:?} vs {zoom:?}");
