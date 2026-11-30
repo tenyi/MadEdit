@@ -396,6 +396,8 @@ pub struct Settings {    pub auto_check_updates: bool,
     pub search_regex: bool,
     pub search_wrap_around: bool,
     pub search_in_selection: bool,
+    /// 查找／取代浮窗上次的位置（右上角錨點）；拖動結束或關閉時更新
+    pub find_window_pos: Option<(f32, f32)>,
 
     // ── 歷史 ──
     pub recent_files: Vec<PathBuf>,
@@ -417,7 +419,7 @@ impl Default for Settings {
             last_update_check: 0,
             skipped_update: String::new(),
             font_family: String::new(),
-            font_size: 14.0,
+            font_size: 16.0,
             ui_font_family: String::new(),
             output_log_to_file: false,
             show_script_output: false,
@@ -505,6 +507,7 @@ impl Default for Settings {
             search_regex: false,
             search_wrap_around: true,
             search_in_selection: false,
+            find_window_pos: None,
 
             recent_files: Vec::new(),
             recent_finds: Vec::new(),
@@ -856,6 +859,11 @@ mod tests {
         let legacy: Settings =
             serde_json::from_str(r#"{"tab_size": 8, "svg_auto_preview": true, "img_auto_preview": true, "md_auto_preview": true}"#).unwrap();
         assert!(!legacy.auto_preview);
+    }
+
+    #[test]
+    fn test_default_font_size_is_16() {
+        assert_eq!(Settings::default().font_size, 16.0, "預設字型大小 16");
     }
 
     #[test]

@@ -259,9 +259,24 @@ body {{ counter-reset: page; }}
 }
 
 /// 將 HTML 寫入暫存檔並以系統瀏覽器開啟
-pub fn open_html(name: &str, html: &str) -> Result<PathBuf, String> {
+/// Folder for the HTML handed to the browser (and the font it uses, see [`bundle_font`]).
+pub fn print_dir() -> Result<PathBuf, String> {
     let dir = std::env::temp_dir().join("MadEdit");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+
+/// Writes a bundled font into `dir` beside the print HTML and declares it in `html`, so the
+/// browser lays the page out with the editor's font although the font is not installed.
+pub fn bundle_font(html: &mut String, dir: &std::path::Path, family: &str, file_name: &str, bytes: &[u8]) -> Result<(), String> {
+    std::fs::write(dir.join(file_name), bytes).map_err(|e| e.to_string())?;
+    let face = format!("<style>\n@font-face {{ font-family: '{}'; src: url('{file_name}'); }}", family.replace('\'', ""));
+    *html = html.replacen("<style>", &face, 1);
+    Ok(())
+}
+
+pub fn open_html(name: &str, html: &str) -> Result<PathBuf, String> {
+    let dir = print_dir()?;
     let safe: String = name.chars().map(|c| if c.is_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
     let path = dir.join(format!("{safe}.html"));
     std::fs::write(&path, html).map_err(|e| e.to_string())?;
@@ -308,5 +323,23 @@ mod tests {
         assert!(html.contains("a&lt;b"));
         assert!(html.contains("<span class=\"ln\">1</span>"));
         assert!(html.contains("window.print()"));
+    }
+
+    /// The bundled editor font is written beside the HTML and declared before the body rule
+    /// that names it, so the browser prints with it instead of falling back to monospace.
+    #[test]
+    fn test_bundle_font_writes_the_font_and_declares_it() {
+        let dir = crate::test_support::TempDir::new("print-font");
+        let doc = Document::default();
+        let mut html = document_html(&doc, &PrintOptions::default(), "Fixedsys Excelsior 3.01", 16.0, false);
+        bundle_font(&mut html, dir.path(), "Fixedsys Excelsior 3.01", "FSEX300.ttf", b"font bytes").unwrap();
+        assert_eq!(std::fs::read(dir.path().join("FSEX300.ttf")).unwrap(), b"font bytes");
+        let face = html.find("@font-face { font-family: 'Fixedsys Excelsior 3.01'; src: url('FSEX300.ttf'); }").expect("the font is declared");
+        let body = html.find("font-family: 'Fixedsys Excelsior 3.01', monospace").expect("the body uses the font");
+        assert!(face < body);
+        // A folder that cannot be written reports an error and leaves the HTML as it was.
+        let before = html.clone();
+        assert!(bundle_font(&mut html, &dir.path().join("missing"), "F", "f.ttf", b"x").is_err());
+        assert_eq!(html, before);
     }
 }

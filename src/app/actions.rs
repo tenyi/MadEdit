@@ -82,7 +82,11 @@ impl App {
     fn print_doc(&mut self, idx: usize) {
         let Some(tab) = self.tabs.get(idx) else { return };
         let doc = &tab.doc;
-        let html = print::document_html(doc, &self.settings.print, &self.fonts.editor_family, self.settings.font_size, true);
+        let mut html = print::document_html(doc, &self.settings.print, &self.fonts.editor_family, self.settings.font_size, true);
+        // The bundled editor font is not installed on the system; without it the browser falls back to monospace.
+        if self.fonts.editor_family == super::fonts::BUNDLED_EDITOR_FAMILY {
+            let _ = print::print_dir().and_then(|dir| print::bundle_font(&mut html, &dir, super::fonts::BUNDLED_EDITOR_FAMILY, "FSEX300.ttf", super::fonts::BUNDLED_EDITOR_FONT));
+        }
         if let Err(e) = print::open_html(&doc.display_name(), &html) {
             self.message("列印", e);
         }
@@ -235,6 +239,11 @@ impl App {
         if !ctx.is_loader_installed(super::mdpreview::LocalSvgLoader::ID) {
             super::mdpreview::LocalSvgLoader::install(ctx, self.fonts.diagram_font());
         }
+        // 保留的技術實現（未啟用）：遠端 SVG 載入器已註釋保留於 mdpreview.rs 檔尾——
+        // Markdown 預覽保持完全離線（不發 HTTP 請求），技術實現不刪除；啟用步驟見該處說明。
+        // if !ctx.is_loader_installed(super::mdpreview::RemoteSvgLoader::ID) {
+        //     super::mdpreview::RemoteSvgLoader::install(ctx, self.fonts.diagram_font());
+        // }
     }
 
     /// 開啟／聚焦目前 .md 文件的 Markdown 預覽（含 Mermaid 圖表與本機圖片）

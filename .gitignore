@@ -7,4 +7,6 @@
 # 長行效能樣本：example.js 由 scripts/make_example_js.py 產生；私人檔案不要提交
 /example.js
 /example.private.js
+
 __pycache__/
+.projectmem/

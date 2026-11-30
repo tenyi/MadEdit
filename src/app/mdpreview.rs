@@ -1,4 +1,4 @@
-﻿//! App 內的 Markdown 預覽視窗：以 `egui_commonmark` 繪製 Markdown，
+//! App 內的 Markdown 預覽視窗：以 `egui_commonmark` 繪製 Markdown，
 //! 其中 ```mermaid 區塊交給 `fermaid` 轉成 SVG，再由 `egui_extras` 的 SVG 載入器顯示。
 //!
 //! 預覽內容會隨文件版本（`Document::version`）自動更新。
@@ -1725,3 +1725,203 @@ mod tests {
         assert!(diff > 100, "文字未繪製（差異像素 {diff}）");
     }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Retained, disabled: the remote SVG / HTTP image loader (RemoteSvgLoader).
+// The Markdown preview stays fully offline (opening a document sends no HTTP(S) request),
+// but this background-rasterizing implementation works, so it is kept. To re-enable it:
+//   1) restore the "http" feature of egui_extras and "fetch" of egui_commonmark in Cargo.toml;
+//   2) uncomment the code below;
+//   3) restore RemoteSvgLoader::install(ctx, ...) in install_md_loaders in actions.rs;
+//   4) restore test_remote_svg_loader_handles_query_strings in ui_tests from git history.
+// See docs/markdown-remote-images.md for the porting guide.
+// ─────────────────────────────────────────────────────────────────────────────
+// /// Remote SVG loader that accepts query strings (for example GitHub badges, `badge.svg?branch=main`).
+// /// egui's built-in SvgLoader matches the URI extension, but its `has_extension` splits only on `#`,
+// /// not `?`, so a query string makes the extension `svg?branch=main` and the image is refused. This
+// /// loader fills the gap: it fetches the bytes of http(s) / file URIs ending in `.svg` and rasterizes
+// /// them with resvg. A result larger than the GPU texture limit is scaled down, because egui panics
+// /// on an oversized texture (log SVGs are often wider than 2048).
+// pub struct RemoteSvgLoader {
+//     options: Arc<resvg::usvg::Options<'static>>,
+//     /// (uri, size hint) -> Pending while rasterizing in the background
+//     cache: Arc<Mutex<HashMap<(String, SizeHint), std::task::Poll<Rasterized>>>>,
+// }
+//
+// type Rasterized = Result<Arc<egui::ColorImage>, String>;
+//
+// impl RemoteSvgLoader {
+//     pub const ID: &'static str = egui::generate_loader_id!(RemoteSvgLoader);
+//
+//     pub fn install(ctx: &egui::Context, font: Option<(String, fontique::Blob<u8>)>) {
+//         let mut options = resvg::usvg::Options::default();
+//         if let Some((name, blob)) = font {
+//             let db = options.fontdb_mut();
+//             db.load_font_source(resvg::usvg::fontdb::Source::Binary(Arc::new(blob)));
+//             db.set_sans_serif_family(&name);
+//             db.set_monospace_family(&name);
+//         }
+//         ctx.add_image_loader(Arc::new(Self { options: Arc::new(options), cache: Arc::new(Mutex::new(HashMap::new())) }));
+//     }
+// }
+//
+// /// Custom rendering of HTML fragments: <img> tags are drawn (scaled to their height attribute,
+// /// relative paths resolved against the document's folder); other tags are stripped and the rest
+// /// is shown as text. egui_commonmark renders HTML as text, so <img> would never load otherwise.
+// fn render_html_fragment(ui: &mut egui::Ui, html: &str, base_dir: Option<&Path>) {
+//     let re_img = regex::Regex::new(r#"(?is)<img\b[^>]*>"#).unwrap();
+//     let re_tags = regex::Regex::new(r#"(?is)</?[a-z][a-z0-9-]*\b[^>]*>|<!--[\s\S]*?-->"#).unwrap();
+//     let mut last = 0usize;
+//     for m in re_img.find_iter(html) {
+//         let tag = m.as_str();
+//         // Text before the tag (with tags stripped) is shown as usual
+//         let before = re_tags.replace_all(&html[last..m.start()], "");
+//         if !before.trim().is_empty() {
+//             ui.label(before.trim());
+//         }
+//         if let Some(src) = html_attr(tag, "src") {
+//             let uri = image_uri(&src, base_dir);
+//             let height = html_numeric_attr(tag, "height");
+//             match height {
+//                 Some(h) if h >= 1.0 => {
+//                     // Ask the loader to rasterize at the height attribute; keep the aspect ratio when shown
+//                     let hint = egui::load::SizeHint::Height(h.ceil() as u32);
+//                     match ui.ctx().try_load_texture(&uri, Default::default(), hint) {
+//                         Ok(egui::load::TexturePoll::Ready { texture }) => {
+//                             let size = texture.size;
+//                             let w = if size[1] > 0.0 { size[0] * (h / size[1]) } else { h };
+//                             ui.add(egui::Image::from_texture(texture).fit_to_exact_size(egui::vec2(w, h)));
+//                         }
+//                         Ok(egui::load::TexturePoll::Pending { .. }) => {
+//                             // Placeholder while loading
+//                             let size = egui::vec2(ui.available_width().min(h * 4.0), h);
+//                             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+//                             ui.painter().rect_filled(rect, 4.0, ui.visuals().extreme_bg_color);
+//                         }
+//                         Err(_) => {
+//                             ui.label(RichText::new(format!("⚠ {uri}")).weak());
+//                         }
+//                     }
+//                 }
+//                 _ => {
+//                     // No height attribute: fit the available width (as VS Code does), never above the natural size
+//                     let avail = ui.available_width();
+//                     ui.add(egui::Image::new(egui::ImageSource::Uri(uri.into())).max_width(avail));
+//                 }
+//             }
+//         }
+//         last = m.end();
+//     }
+//     let tail = re_tags.replace_all(&html[last..], "");
+//     if !tail.trim().is_empty() {
+//         ui.label(tail.trim());
+//     }
+// }
+//
+// /// Scales a rasterized SVG down to the GPU texture limit (egui asserts the side length and panics above it)
+// fn clamp_texture_size(ctx: &egui::Context, img: egui::ColorImage) -> Arc<egui::ColorImage> {
+//     let max = ctx.input(|i| i.max_texture_side).max(1) as usize;
+//     let [w, h] = img.size;
+//     if w <= max && h <= max {
+//         return Arc::new(img);
+//     }
+//     let scale = max as f32 / w.max(h) as f32;
+//     let nw = ((w as f32 * scale) as usize).max(1) as u32;
+//     let nh = ((h as f32 * scale) as usize).max(1) as u32;
+//     let src = image::RgbaImage::from_raw(w as u32, h as u32, img.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect::<Vec<u8>>())
+//         .expect("ColorImage size matches its pixel count");
+//     let resized = image::imageops::resize(&src, nw, nh, image::imageops::FilterType::Triangle);
+//     Arc::new(egui::ColorImage::from_rgba_unmultiplied([nw as usize, nh as usize], resized.as_raw()))
+// }
+//
+// impl ImageLoader for RemoteSvgLoader {
+//     fn id(&self) -> &str {
+//         Self::ID
+//     }
+//
+//     fn load(&self, ctx: &egui::Context, uri: &str, size_hint: SizeHint) -> ImageLoadResult {
+//         // Take every http(s) / file URI ending in .svg (query strings included); leave other schemes to the built-in loaders
+//         let base = uri.split('#').next().unwrap_or(uri);
+//         let path = base.split('?').next().unwrap_or(base);
+//         let ok = path.starts_with("http") && path.to_ascii_lowercase().ends_with(".svg")
+//             || base.starts_with("file://") && base.to_ascii_lowercase().ends_with(".svg");
+//         if !ok {
+//             return Err(LoadError::NotSupported);
+//         }
+//         let key = (uri.to_owned(), size_hint.clone());
+//         if let Some(std::task::Poll::Ready(r)) = self.cache.lock().get(&key) {
+//             let r = r.clone();
+//             return r.map(|image| ImagePoll::Ready { image }).map_err(LoadError::Loading);
+//         }
+//         match ctx.try_load_bytes(uri) {
+//             Ok(BytesPoll::Ready { bytes, .. }) => {
+//                 // Schedule once; rasterize on a background thread and request_repaint when done
+//                 let already = {
+//                     let mut cache = self.cache.lock();
+//                     let existed = cache.contains_key(&key);
+//                     cache.insert(key.clone(), std::task::Poll::Pending);
+//                     existed
+//                 };
+//                 if !already {
+//                     let options = Arc::clone(&self.options);
+//                     let cache = Arc::clone(&self.cache);
+//                     let bytes = bytes.clone();
+//                     let ctx2 = ctx.clone();
+//                     let key2 = key.clone();
+//                     let _ = std::thread::Builder::new()
+//                         .name(format!("madedit-svg-load({uri:?})"))
+//                         .spawn(move || {
+//                             // Parse the natural size first: log SVGs can be tens of thousands of pixels
+//                             // (66437×22000 was seen), and rasterizing at that size takes seconds to minutes.
+//                             // Use a small enough target from the caller (such as HTML height=200) as is;
+//                             // otherwise scale down to the texture limit.
+//                             let hint = match size_hint {
+//                                 SizeHint::Scale(f) => {
+//                                     let scale = f.into_inner();
+//                                     let capped = resvg::usvg::Tree::from_data(&bytes, &options).ok().and_then(|tree| {
+//                                         let size = tree.size();
+//                                         let max = ctx2.input(|i| i.max_texture_side) as f32;
+//                                         let render = scale.min((max / size.width()).min(max / size.height()));
+//                                         (render < scale).then(|| SizeHint::Scale(render.ord()))
+//                                     });
+//                                     capped.unwrap_or(size_hint)
+//                                 }
+//                                 other => other,
+//                             };
+//                             let r = egui_extras::image::load_svg_bytes_with_size(&bytes, hint, &options)
+//                                 .map(|img| clamp_texture_size(&ctx2, img));
+//                             let repaint = {
+//                                 let mut cache = cache.lock();
+//                                 if let Some(entry) = cache.get_mut(&key2) {
+//                                     *entry = std::task::Poll::Ready(r);
+//                                     true
+//                                 } else {
+//                                     false
+//                                 }
+//                             };
+//                             // Never call ctx inside the lock (deadlock); request the repaint after writing back
+//                             if repaint {
+//                                 ctx2.request_repaint();
+//                             }
+//                         });
+//                 }
+//                 Ok(ImagePoll::Pending { size: None })
+//             }
+//             Ok(BytesPoll::Pending { size }) => Ok(ImagePoll::Pending { size }),
+//             Err(e) => Err(e),
+//         }
+//     }
+//
+//     fn forget(&self, uri: &str) {
+//         self.cache.lock().retain(|(u, _), _| u != uri);
+//     }
+//
+//     fn forget_all(&self) {
+//         self.cache.lock().clear();
+//     }
+//
+//     fn byte_size(&self) -> usize {
+//         0 // Rasterized in the background, so the size is only known later; simplified (egui cache eviction is unaffected)
+//     }
+// }
+//
