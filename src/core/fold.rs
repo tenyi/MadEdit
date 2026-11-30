@@ -48,6 +48,9 @@ pub enum FoldKind {
     Braces(CommentStyle),
     /// Python-style blocks: a line ending in `:` folds the more-indented lines.
     Indent,
+    /// INI/TOML-style sections: a `[section]` / `[[section]]` header line folds
+    /// the entries below it until the next header.
+    Sections,
 }
 
 /// Folding rule for a syntax name, or `None` when the syntax has no folding.
@@ -55,6 +58,8 @@ pub fn fold_kind(name: &str) -> Option<FoldKind> {
     match name {
         "Python" => return Some(FoldKind::Indent),
         "PowerShell" => return Some(FoldKind::Braces(CommentStyle::PowerShell)),
+        // INI files and ztr 壓縮配置檔（*.ztrtoml，顯示類型 ztr）都是 `[section]` 鍵值結構。
+        "INI" | "ztr" => return Some(FoldKind::Sections),
         "C" | "C++" | "C#" | "Java" | "JavaScript" | "TypeScript" | "Go" | "Rust" | "PHP"
         | "Squirrel" | "nut" | "D" | "Groovy" | "Scala" | "Objective-C" | "JSON" | "CSS" => {
             return Some(FoldKind::Braces(CommentStyle::CLike));
@@ -176,6 +181,7 @@ impl FoldModel {
         let candidates = match fold_kind(syntax) {
             Some(FoldKind::Braces(style)) => detect_folds_with(lines, style),
             Some(FoldKind::Indent) => detect_indent_folds(lines),
+            Some(FoldKind::Sections) => detect_section_folds(lines),
             None => Vec::new(),
         };
         // Keep active folds that still correspond to a detected range.
@@ -356,6 +362,42 @@ pub fn detect_indent_folds(lines: &[String]) -> Vec<FoldRange> {
     out.extend(detect_bracket_blocks(lines));
     out.sort_by_key(|r| r.header);
     out
+}
+
+/// INI/TOML-style sections: a trimmed line that is exactly a `[section]` or
+/// `[[section]]` header folds every entry below it until the line before the
+/// next header. Trailing blank lines are excluded from the range, and so is a
+/// comment run (`#` / `;` full-line comments) directly above the next header —
+/// those comments describe the next section and must stay visible when the
+/// previous section collapses. A section with no entries produces no fold.
+pub fn detect_section_folds(lines: &[String]) -> Vec<FoldRange> {
+    let is_header = |line: &str| {
+        let t = line.trim();
+        t.starts_with('[') && t.ends_with(']')
+    };
+    let stays_visible = |line: &str| {
+        let t = line.trim();
+        t.is_empty() || t.starts_with('#') || t.starts_with(';')
+    };
+    let headers: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| is_header(l)).map(|(i, _)| i).collect();
+    let mut out = Vec::new();
+    for (n, &header) in headers.iter().enumerate() {
+        let limit = headers.get(n + 1).copied().unwrap_or(lines.len());
+        let mut end = limit.saturating_sub(1);
+        while end > header && stays_visible(&lines[end]) {
+            end -= 1;
+        }
+        if end > header {
+            out.push(FoldRange::new(header, end));
+        }
+    }
+    out
+}
+
+/// INI/TOML-style sections (kept for parity with the other `detect_*` helpers).
+#[cfg(test)]
+pub fn detect_sections(lines: &[String]) -> Vec<FoldRange> {
+    detect_section_folds(lines)
 }
 
 /// Multi-line `[ … ]` blocks: a line that ends with an unclosed `[` folds until
@@ -976,6 +1018,39 @@ mod tests {
     }
 
     #[test]
+    fn test_ini_and_ztr_sections_fold() {
+        // INI 與 ztr（*.ztrtoml）共用 [section] / [[section]] 分節折疊。
+        let src = lines(
+            "; top comment\n[alpha]\na = 1\nb = 2\n\n[[group]]\nx = [1, 2]\ny = 3\n\n\n[beta]\nc = 4\n",
+        );
+        let expected = vec![FoldRange::new(1, 3), FoldRange::new(5, 7), FoldRange::new(10, 11)];
+        assert_eq!(detect_sections(&src), expected, "sections fold to the line before the next header, trailing blanks excluded");
+        for syntax in ["INI", "ztr"] {
+            let mut model = FoldModel::default();
+            model.refresh(&src, syntax, 1);
+            assert_eq!(model.candidates(), expected.as_slice(), "{syntax} sections fold");
+            model.toggle(5);
+            assert_eq!(model.active(), &[FoldRange::new(5, 7)]);
+            assert!(model.header_of(6).is_some(), "entries below the folded header hide");
+        }
+        // 值行不會被誤當節頭：`x = [1, 2]` 不開新節。
+        let src = lines("[a]\nx = [1,\n2]\n[b]\ny = 1\n");
+        assert_eq!(detect_sections(&src), vec![FoldRange::new(0, 2), FoldRange::new(3, 4)]);
+        // 空節（沒有條目）不產生折疊。
+        let src = lines("[only]\n");
+        assert!(detect_sections(&src).is_empty());
+        // 緊鄰下一節頭的註釋行屬於下一節的說明，收起上一節時保持可見。
+        let src = lines(
+            "[a]\nx = 1\n\n# next section comment\n[b]\ny = 2\n\n; ini style comment\n[c]\nz = 3\n",
+        );
+        assert_eq!(
+            detect_sections(&src),
+            vec![FoldRange::new(0, 1), FoldRange::new(4, 5), FoldRange::new(8, 9)],
+            "comment runs above a header stay outside the previous fold"
+        );
+    }
+
+    #[test]
     fn test_foldable_syntax_list() {
         for name in [
             "C",
@@ -990,10 +1065,12 @@ mod tests {
             "JSON",
             "Python",
             "PowerShell",
+            "INI",
+            "ztr",
         ] {
             assert!(is_foldable_syntax(name), "{name}");
         }
-        for name in ["Markdown", "Plain Text", "YAML", "INI"] {
+        for name in ["Markdown", "Plain Text", "YAML"] {
             assert!(!is_foldable_syntax(name), "{name}");
         }
     }
