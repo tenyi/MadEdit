@@ -253,7 +253,7 @@ impl App {
                 ui.label(self.t("menu.none", "（無）"));
             }
             for (i, p) in recent.iter().enumerate() {
-                if ui.button(format!("{} {}", i + 1, p.display())).clicked() {
+                if ui.button(format!("{} {}", i + 1, crate::core::display_path(p))).clicked() {
                     self.open_path(p);
                     ui.close();
                 }
@@ -453,8 +453,8 @@ impl App {
         menu(ui, check_label(false, self.t("menu.layout", "排版")), |ui| self.layout_menu(ui, &s));
         menu(ui, check_label(false, self.t("menu.show", "顯示")), |ui| self.show_menu(ui, &s));
         ui.separator();
-        // 勾選式總開關：依副檔名自動分發到 Markdown／HTML／圖形預覽
-        self.check(ui, C::PreviewAuto, s.auto_preview);
+        // 切換目前分頁的預覽（依副檔名分發到 Markdown／HTML／圖形預覽）
+        self.check(ui, C::PreviewAuto, self.is_tab_preview_open(self.active));
         ui.separator();
         menu(ui, check_label(false, self.t("menu.fold", "代碼折疊")), |ui| {
             self.check(ui, C::ToggleCodeFolding, s.code_folding);
@@ -656,6 +656,9 @@ impl App {
         self.item(ui, C::Options);
         ui.separator();
         self.item(ui, C::RunScript);
+        ui.separator();
+        self.item(ui, C::CompareFiles);
+        self.item(ui, C::CompareBinary);
         ui.separator();
         self.item(ui, C::Highlighting);
         self.item(ui, C::FileAssociation);

@@ -3,6 +3,7 @@
 mod actions;
 mod updates;
 pub mod commands;
+mod compare;
 mod i18n;
 mod icons;
 mod dialogs;
@@ -116,6 +117,8 @@ pub enum Confirm {
     Message { title: String, text: String },
     /// A proportional editor font was picked while fixed-width mode is on: offer to turn it off.
     ProportionalFont,
+    /// Tools > Compare Files with a file (`big`) over 10 MiB: compare anyway, in the background.
+    LargeCompare { paths: [PathBuf; 2], binary: bool, big: PathBuf },
 }
 
 pub struct App {
@@ -214,6 +217,10 @@ pub struct App {
     recent_noted: Option<(u64, bool)>,
     /// 開啟中的預覽列印視窗
     preview: Option<preview::PrintPreview>,
+    /// The open Tools > Compare Files window.
+    compare: Option<Box<compare::CompareView>>,
+    /// A comparison of large files running in the background.
+    compare_job: Option<compare::CompareJob>,
 }
 
 impl App {
@@ -297,6 +304,8 @@ impl App {
             favorites_drag: None,
             recent_noted: None,
             preview: None,
+            compare: None,
+            compare_job: None,
         };
         app.load_icons(&cc.egui_ctx);
         app.rebuild_bindings();
@@ -472,6 +481,13 @@ impl App {
     /// 目前是否顯示點陣圖片預覽分頁
     pub(crate) fn is_img_preview_tab(&self) -> bool {
         self.img_preview_tab_active && self.tabs.get(self.active).is_some_and(|tab| tab.img_preview.is_some())
+    }
+
+    /// 指定分頁是否已開啟任一種預覽（Markdown、SVG 或點陣圖片）
+    pub(crate) fn is_tab_preview_open(&self, idx: usize) -> bool {
+        self.tabs.get(idx).is_some_and(|tab| {
+            tab.md_preview.is_some() || tab.svg_preview.is_some() || tab.img_preview.is_some()
+        })
     }
 
     fn tab_pages(&self) -> Vec<(usize, bool)> {
@@ -920,11 +936,23 @@ impl App {
         let mut pasted: Option<String> = None;
         let bindings = self.bindings.clone();
         let capturing = matches!(self.dialog, Some(Dialog::Options(ref o)) if o.capturing.is_some());
-        if capturing || self.confirm.is_some() {
+        if capturing || self.confirm.is_some() || self.compare_job.is_some() {
             return;
+        }
+        // An embedded compare window under the pointer handles its own keys (arrows, Alt+arrows,
+        // Page/Home/End, F8, Escape): the focused editor must not act on them as well, and no
+        // shortcut may take them. Other shortcuts (save, undo) still work.
+        let compare_keys = self.compare.as_ref().is_some_and(|v| v.takes_keys(ctx));
+        if compare_keys {
+            ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
         }
         ctx.input_mut(|i| {
             i.events.retain(|ev| match ev {
+                Event::Key { key, pressed: true, .. } if compare_keys && compare::CompareView::is_own_key(*key) => true,
                 Event::Key { key, pressed: true, modifiers, .. } => {
                     let hit = bindings
                         .iter()
@@ -1177,10 +1205,10 @@ impl App {
                             ui.ctx().copy_text(crate::core::display_path(p));
                             ui.close();
                         }
-                        // 預覽：勾選式總開關，依副檔名自動分發到 Markdown／HTML／圖形預覽
+                        // 預覽：切換此分頁的預覽（依副檔名分發到 Markdown／HTML／圖形預覽）
                         ui.separator();
                         if ui
-                            .add(egui::Button::new(menus::check_label(self.settings.auto_preview, &self.cmd_text(C::PreviewAuto))))
+                            .add(egui::Button::new(menus::check_label(self.is_tab_preview_open(i), &self.cmd_text(C::PreviewAuto))))
                             .clicked()
                         {
                             menu_cmd = Some((i, C::PreviewAuto));
@@ -1804,6 +1832,7 @@ impl eframe::App for App {
 
         self.show_dialogs(&ctx);
         self.show_print_preview(&ctx);
+        self.show_compare(&ctx);
         self.show_confirm(&ctx);
         // 收藏群組「取代開啟」：關閉流程（含儲存確認）全部結束後接續開啟群組
         if self.confirm.is_none()

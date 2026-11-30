@@ -1107,6 +1107,34 @@ fn test_keyboard_shortcuts_dialog_lists_menus_in_two_columns() {
 }
 
 #[test]
+fn test_keyboard_shortcuts_dialog_lists_the_compare_window_keys() {
+    let mut h = harness();
+    h.state_mut().pending.push(C::KeyboardShortcuts);
+    h.run_steps(3);
+    // The compare window's keys have their own section, found by the filter like the others.
+    if let Some(Dialog::Shortcuts { filter }) = &mut h.state_mut().dialog {
+        *filter = "合併".into();
+    }
+    h.run_steps(3);
+    assert!(h.query_by_label("比較視窗").is_some(), "the compare window has its own section");
+    assert!(h.query_by_label_contains("合併到右側（未開啟的檔案會在分頁中開啟").is_some());
+    let undo = h.ctx.format_shortcut(&egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::Z));
+    assert_eq!(h.query_all_by_label_contains(&format!("可用 {undo} 復原")).count(), 2, "both merge rows name the platform's undo key");
+    assert!(h.query_by_label_contains("合併到左側").is_some());
+    if let Some(Dialog::Shortcuts { filter }) = &mut h.state_mut().dialog {
+        *filter = "差異".into();
+    }
+    h.run_steps(3);
+    assert!(h.query_by_label("下一個差異").is_some() && h.query_by_label("上一個差異").is_some());
+    // The section's own name finds all of its keys.
+    if let Some(Dialog::Shortcuts { filter }) = &mut h.state_mut().dialog {
+        *filter = "比較".into();
+    }
+    h.run_steps(3);
+    assert!(h.query_by_label("捲動").is_some() && h.query_by_label_contains("合併到左側").is_some());
+}
+
+#[test]
 fn test_theme_toggle_stays_in_menu_bar_when_toolbar_hidden() {
     use eframe::egui::accesskit::Role;
     let mut h = harness();
@@ -1712,12 +1740,12 @@ fn test_markdown_preview_tab_reuses_source_and_never_opens_a_viewport() {
     h.get_by_label(&preview_name).click();
     h.run_steps(5);
     h.get_by_label("Preview heading updated");
-    // 再點一次「以Markdown預覽」＝取消勾選並關閉預覽
+    // 再點一次「預覽」＝關閉目前分頁預覽，且不影響全域開檔自動預覽設定
     h.state_mut().pending.push(C::PreviewAuto);
     h.run_steps(3);
     assert!(!h.state().is_preview_tab());
     assert!(h.state_mut().tab_mut().md_preview.is_none());
-    assert!(!h.state().settings.auto_preview, "取消勾選應寫回設定");
+    assert!(!h.state().settings.auto_preview, "切換單次預覽不得改寫開檔自動預覽設定");
     // 再勾選：重新開啟預覽，且不會複製來源文件
     h.state_mut().pending.push(C::PreviewAuto);
     h.run_steps(3);
@@ -1846,6 +1874,7 @@ fn dialogs_keep_their_buttons_inside(size: egui::Vec2) {
         (C::PurgeHistories, "清除"),
         (C::ConvertEncoding, "轉換"),
         (C::WordCount, "關閉"),
+        (C::CompareFiles, "比較"),
         (C::WindowList, "關閉清單"),
         (C::About, "確定"),
     ];
@@ -2061,6 +2090,7 @@ fn test_confirmations_keep_their_buttons_on_a_small_window() {
         (Confirm::CreateNew { path: std::path::PathBuf::from("/tmp/x-new.txt") }, "建立"),
         (Confirm::Message { title: "t".into(), text: "long ".repeat(200) }, "確定"),
         (Confirm::ProportionalFont, "關閉等寬模式"),
+        (Confirm::LargeCompare { paths: [path.clone().unwrap(), path.clone().unwrap()], binary: false, big: path.clone().unwrap() }, "仍要比較"),
     ];
     for (confirm, button) in cases {
         h.state_mut().confirm = Some(confirm);
@@ -3483,17 +3513,17 @@ fn test_svg_auto_preview_opens_graphic_on_open() {
     assert!(h.state().tabs[0].svg_preview.is_some(), "應已建立圖形預覽");
     h.get_by_label("放大（Ctrl+滾輪）");
 
-    // 取消勾選（等同再點一次選單項）：設定關閉、預覽分頁關閉
+    // 關閉目前分頁預覽：只關閉預覽分頁，不改寫開檔自動預覽選項
     h.state_mut().pending.push(C::PreviewAuto);
     h.run_steps(3);
-    assert!(!h.state().settings.auto_preview, "取消勾選應寫回設定");
-    assert!(h.state().tabs[0].svg_preview.is_none(), "取消勾選後應關閉圖形預覽");
+    assert!(h.state().settings.auto_preview, "關閉單次預覽不應改寫選項設定");
+    assert!(h.state().tabs[0].svg_preview.is_none(), "再點一次應關閉圖形預覽");
     assert!(!h.state().is_svg_preview_tab());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 「以Markdown預覽」勾選狀態：勾選後打開 .md 直接進入預覽；
-/// 取消勾選會關閉預覽分頁。
+/// 開檔自動預覽選項：預設關閉（打開 .md 停留在編輯區）；
+/// 開啟該選項後打開 .md 直接進入預覽；單次切換「預覽」只關開目前分頁，不改寫選項。
 #[test]
 fn test_md_auto_preview_opens_preview_on_open() {
     let dir = std::env::temp_dir().join(format!("madedit-md-auto-{}", std::process::id()));
@@ -3503,17 +3533,25 @@ fn test_md_auto_preview_opens_preview_on_open() {
     std::fs::write(&file, "# 標題\n\n內文\n").unwrap();
 
     let mut h = harness();
+    assert!(!h.state().settings.auto_preview, "開檔自動預覽預設必須關閉");
+    h.state_mut().open_path(&file);
+    h.run_steps(3);
+    assert!(!h.state().is_preview_tab(), "預設打開 .md 不得自動跳到預覽");
+    assert!(h.state().tabs[0].md_preview.is_none());
+    h.state_mut().pending.push(C::Close);
+    h.run_steps(2);
+
     h.state_mut().settings.auto_preview = true;
     h.state_mut().open_path(&file);
     h.run_steps(3);
-    assert!(h.state().is_preview_tab(), "勾選狀態下打開 .md 應直接進入預覽");
+    assert!(h.state().is_preview_tab(), "開啟自動預覽選項後打開 .md 應直接進入預覽");
     assert!(h.state().tabs[0].md_preview.is_some(), "應已建立 Markdown 預覽");
 
-    // 取消勾選（等同再點一次選單項）：設定關閉、預覽分頁關閉
+    // 關閉目前分頁預覽：只關閉預覽分頁，不改寫開檔自動預覽選項
     h.state_mut().pending.push(C::PreviewAuto);
     h.run_steps(3);
-    assert!(!h.state().settings.auto_preview, "取消勾選應寫回設定");
-    assert!(h.state().tabs[0].md_preview.is_none(), "取消勾選後應關閉預覽");
+    assert!(h.state().settings.auto_preview, "關閉單次預覽不應改寫選項設定");
+    assert!(h.state().tabs[0].md_preview.is_none(), "再點一次應關閉預覽");
     assert!(!h.state().is_preview_tab());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -3557,11 +3595,11 @@ fn test_img_auto_preview_opens_graphic_on_open() {
     assert!(h.state().is_img_preview_tab(), "勾選狀態下打開 bmp 應直接顯示圖形");
     assert!(h.state().tabs[0].img_preview.is_some(), "應已建立圖片預覽");
 
-    // 取消勾選：設定關閉、預覽分頁關閉
+    // 關閉目前分頁預覽：只關閉預覽分頁，不改寫開檔自動預覽選項
     h.state_mut().pending.push(C::PreviewAuto);
     h.run_steps(3);
-    assert!(!h.state().settings.auto_preview, "取消勾選應寫回設定");
-    assert!(h.state().tabs[0].img_preview.is_none(), "取消勾選後應關閉圖片預覽");
+    assert!(h.state().settings.auto_preview, "關閉單次預覽不應改寫選項設定");
+    assert!(h.state().tabs[0].img_preview.is_none(), "再點一次應關閉圖片預覽");
     assert!(!h.state().is_img_preview_tab());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -4163,7 +4201,7 @@ fn test_svg_preview_shows_and_closes() {
     assert!(h.state().tabs[h.state().active].svg_preview.is_none());
     h.state_mut().pending.push(C::PreviewAuto);
     h.run_steps(4);
-    assert!(h.state().settings.auto_preview, "勾選狀態應寫入設定");
+    assert!(!h.state().settings.auto_preview, "切換預覽不得寫入開檔自動預覽選項");
     let state = h.state();
     let tab = &state.tabs[state.active];
     assert!(tab.svg_preview.is_some(), "the preview exists after the command");
@@ -4176,23 +4214,19 @@ fn test_svg_preview_shows_and_closes() {
     let tab = &state.tabs[state.active];
     assert!(!state.is_svg_preview_tab(), "Esc closes the preview tab");
     assert!(tab.svg_preview.is_none(), "the preview state is dropped");
-    // 再點一次取消勾選：設定關閉
-    h.state_mut().pending.push(C::PreviewAuto);
-    h.run_steps(3);
-    assert!(!h.state().settings.auto_preview, "再點一次應取消勾選");
-    // 非 .svg 檔：勾選只影響設定，不會強制開啟圖形預覽
+    // 非 .svg 檔：不開啟圖形預覽，也不改寫自動預覽選項
     let txt = dir.join("plain.txt");
     std::fs::write(&txt, "hello").unwrap();
     h.state_mut().open_path(&txt);
     h.run_steps(3);
     h.state_mut().pending.push(C::PreviewAuto);
     h.run_steps(3);
-    assert!(h.state().settings.auto_preview);
+    assert!(!h.state().settings.auto_preview);
     assert!(!h.state().is_svg_preview_tab());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 編輯器分頁右鍵選單有「預覽」總開關：點擊切換勾選並自動分發到對應的預覽。
+/// 編輯器分頁右鍵選單有「預覽」項目：勾選狀態反映目前分頁是否正在預覽，且不影響全域自動預覽設定。
 #[test]
 fn test_tab_context_menu_has_preview_entries() {
     let dir = std::env::temp_dir().join(format!("madedit-tab-menu-{}", std::process::id()));
@@ -4212,12 +4246,20 @@ fn test_tab_context_menu_has_preview_entries() {
         h.query_all_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("　 預覽")).count() == 1,
         "menu shows the unified preview toggle"
     );
-    // 點擊 = 勾選總開關，.md 檔自動分發到 Markdown 預覽（未勾選標籤前綴是全形空白）
+    // 點擊開啟此分頁的 Markdown 預覽，不改動開檔自動預覽設定
     h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("　 預覽")).click();
     h.run_steps(4);
-    assert!(h.state().settings.auto_preview, "點擊應勾選並寫入設定");
+    assert!(!h.state().settings.auto_preview, "單次開啟預覽不得改寫開檔自動預覽設定");
     assert!(h.state().tabs[h.state().active].md_preview.is_some(), "Markdown preview opens from the tab menu");
-    // 開啟 .svg：項目顯示 ✔（已勾選），再點一次 = 取消勾選並關閉圖形預覽
+    // 該分頁已開啟預覽：右鍵選單顯示 ✔ 預覽，再點一次關閉預覽
+    h.get_by(|n| n.role() == egui::accesskit::Role::Tab && n.label().as_deref() == Some(tab_label.as_str()))
+        .click_secondary();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("✔ 預覽").is_some(), "分頁正在預覽時右鍵選單應顯示已勾選");
+    h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("✔ 預覽")).click();
+    h.run_steps(4);
+    assert!(h.state().tabs[h.state().active].md_preview.is_none(), "再點一次應關閉 Markdown 預覽");
+    // 新開 .svg 分頁尚未預覽：項目顯示未勾選，點擊後開啟圖形預覽，再點關閉
     let svg = dir.join("pic.svg");
     std::fs::write(&svg, r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#336699"/></svg>"##).unwrap();
     h.state_mut().open_path(&svg);
@@ -4226,11 +4268,18 @@ fn test_tab_context_menu_has_preview_entries() {
     h.get_by(|n| n.role() == egui::accesskit::Role::Tab && n.label().as_deref() == Some(svg_label.as_str()))
         .click_secondary();
     h.run_steps(3);
-    assert!(h.query_by_label_contains("✔ 預覽").is_some(), "勾選狀態要在右鍵選單同步顯示");
+    assert!(h.query_by_label_contains("　 預覽").is_some(), "未預覽的新分頁不應顯示已勾選");
+    h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("　 預覽")).click();
+    h.run_steps(4);
+    assert!(h.state().tabs[h.state().active].svg_preview.is_some(), "點擊應開啟 SVG 預覽");
+    h.get_by(|n| n.role() == egui::accesskit::Role::Tab && n.label().as_deref() == Some(svg_label.as_str()))
+        .click_secondary();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("✔ 預覽").is_some());
     h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("✔ 預覽")).click();
     h.run_steps(4);
-    assert!(!h.state().settings.auto_preview, "再點一次應取消勾選");
-    assert!(h.state().tabs[h.state().active].svg_preview.is_none(), "取消勾選應關閉圖形預覽");
+    assert!(!h.state().settings.auto_preview);
+    assert!(h.state().tabs[h.state().active].svg_preview.is_none(), "再點一次應關閉圖形預覽");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4904,4 +4953,499 @@ fn temp_bench_output_panel() {
             state.runner.text.len(),
         );
     }
+}
+
+/// Tools > Compare Files: the dialog defaults to the two most recent tabs, and comparing opens
+/// the side-by-side window with moved lines counted and named navigation buttons.
+#[test]
+fn test_compare_files_dialog_opens_the_compare_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.txt");
+    let b = dir.path().join("b.txt");
+    std::fs::write(&a, "moved line\nsame 1\nsame 2\nold\n").unwrap();
+    std::fs::write(&b, "new\nsame 1\nsame 2\nmoved line\n").unwrap();
+    let mut h = harness();
+    h.state_mut().open_path(&a);
+    h.state_mut().open_path(&b);
+    h.run_steps(3);
+    h.state_mut().pending.push(C::CompareFiles);
+    h.run_steps(3);
+    let Some(Dialog::Compare { left, right, binary }) = &h.state().dialog else { panic!("no Compare dialog") };
+    // Open tabs store canonical paths, including when the temp directory is a symlink.
+    let active_path = crate::core::display_path(&b.canonicalize().unwrap());
+    let previous_path = crate::core::display_path(&a.canonicalize().unwrap());
+    assert_eq!(left, &active_path, "left is the active tab");
+    assert_eq!(right, &previous_path, "right is the previous tab");
+    assert!(!binary);
+    click_button(&mut h, "比較");
+    assert!(h.state().dialog.is_none(), "the dialog closes once the window opens");
+    assert!(h.state().compare.as_ref().is_some_and(|v| !v.is_binary()));
+    h.run_steps(2);
+    let summary = h.query_all_by(|n| n.role() == egui::accesskit::Role::Label && n.value().is_some_and(|l| l.contains("2 處差異") && l.contains("移動 2 行"))).count();
+    assert_eq!(summary, 1, "the summary counts both changes and both moved lines");
+    for label in ["上一個差異", "下一個差異"] {
+        assert_eq!(h.query_all_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some(label)).count(), 1, "{label}");
+    }
+    assert_eq!(unnamed_buttons(&h), Vec::<String>::new());
+    // The window is drawn inside the main one here, so its keys need the pointer over it.
+    h.event(egui::Event::PointerGone);
+    h.run_steps(1);
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().compare.is_some(), "keys typed elsewhere are not the compare window's");
+    h.get_by_label("下一個差異").hover();
+    h.run_steps(1);
+    // Alt+Down steps to the second difference; Escape closes the window.
+    h.key_press_modifiers(Modifiers::ALT, Key::ArrowDown);
+    h.run_steps(2);
+    assert_eq!(h.state().compare.as_ref().unwrap().current(), Some(1));
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().compare.is_none());
+}
+
+#[test]
+fn test_compare_merges_through_the_target_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.txt");
+    let b = dir.path().join("b.txt");
+    std::fs::write(&a, "keep
+old
+end
+only left
+").unwrap();
+    std::fs::write(&b, "keep
+new
+end
+").unwrap();
+    let mut h = harness();
+    assert!(h.state_mut().start_compare(&a.display().to_string(), &b.display().to_string(), false));
+    h.run_steps(3);
+    h.get_by_label("合併到右側").hover();
+    h.run_steps(1);
+    // Alt+Right copies the first difference ("old") into b, opened in a tab for it.
+    h.key_press_modifiers(Modifiers::ALT, Key::ArrowRight);
+    h.run_steps(3);
+    let lines = |h: &Harness<'static, App>, p: &std::path::Path| {
+        h.state().tabs.iter().find(|t| t.doc.path.as_deref().is_some_and(|q| crate::app::same_target(q, p))).map(|t| t.doc.editor.lines.clone())
+    };
+    assert_eq!(lines(&h, &b).unwrap(), vec!["keep", "old", "end", ""]);
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "keep
+new
+end
+", "the merge is not saved by itself");
+    assert!(lines(&h, &a).is_none(), "the source file is not opened");
+    // The window compares again: the next difference ("only left") is now current.
+    let plan = h.state().compare.as_ref().unwrap().merge_plan(false).unwrap();
+    assert_eq!(plan, crate::app::compare::MergePlan { side: 0, target: 3..4, expected: vec!["only left".to_string()], source_range: 3..3, source: Vec::new() });
+    // Alt+Left copies the right side's (empty) lines over it: a deletion in a, opened now.
+    h.key_press_modifiers(Modifiers::ALT, Key::ArrowLeft);
+    h.run_steps(3);
+    assert_eq!(lines(&h, &a).unwrap(), vec!["keep", "old", "end", ""]);
+    assert!(h.state().compare.as_ref().unwrap().is_identical());
+    // Each merge is one undoable edit in its tab.
+    let ti = h.state().tabs.iter().position(|t| t.doc.path.as_deref().is_some_and(|q| crate::app::same_target(q, &a))).unwrap();
+    assert!(h.state_mut().tabs[ti].doc.undo());
+    assert_eq!(lines(&h, &a).unwrap(), vec!["keep", "old", "end", "only left", ""]);
+    // The window notices the undo and compares again once the edits pause.
+    for _ in 0..40 {
+        h.run_steps(1);
+        if !h.state().compare.as_ref().unwrap().is_identical() {
+            break;
+        }
+    }
+    assert!(!h.state().compare.as_ref().unwrap().is_identical(), "the undone merge is a difference again");
+
+    // A source edited after the comparison is not copied as it was: compare again and say so.
+    h.state_mut().tabs[ti].doc.editor.lines[3] = "edited".into();
+    h.key_press_modifiers(Modifiers::ALT, Key::ArrowDown);
+    h.run_steps(2);
+    assert_eq!(h.state().compare.as_ref().unwrap().current(), Some(0));
+    h.key_press_modifiers(Modifiers::ALT, Key::ArrowRight);
+    h.run_steps(3);
+    assert!(matches!(h.state().confirm, Some(Confirm::Message { .. })), "a stale source is reported");
+    assert_eq!(lines(&h, &b).unwrap(), vec!["keep", "old", "end", ""], "b is unchanged");
+    h.state_mut().confirm = None;
+
+    // Shortcuts other than the compare window's own keys still work over it (Ctrl+Z here).
+    let tb = h.state().tabs.iter().position(|t| t.doc.path.as_deref().is_some_and(|q| crate::app::same_target(q, &b))).unwrap();
+    h.state_mut().active = tb;
+    h.run_steps(1);
+    h.get_by_label("合併到右側").hover();
+    h.run_steps(1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    assert_eq!(lines(&h, &b).unwrap(), vec!["keep", "new", "end", ""], "Ctrl+Z undid the merge into b");
+}
+
+#[test]
+fn test_compare_text_options_are_remembered_and_compare_again() {
+    use egui_kittest::kittest::NodeT;
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.txt");
+    let b = dir.path().join("b.txt");
+    std::fs::write(&a, "Hello\r\n\r\nworld\r\n").unwrap();
+    std::fs::write(&b, "hello\nworld\n").unwrap();
+    let mut h = harness();
+    assert!(h.state().settings.compare_ignore_eol && !h.state().settings.compare_ignore_case);
+    assert!(h.state_mut().start_compare(&a.display().to_string(), &b.display().to_string(), false));
+    h.run_steps(2);
+    assert!(!h.state().compare.as_ref().unwrap().is_identical(), "case and a blank line differ");
+    // The window's toggles compare again and are kept in the settings.
+    h.get_by_label("忽略大小寫").click();
+    h.run_steps(2);
+    h.get_by_label("忽略空白行").click();
+    h.run_steps(2);
+    assert!(h.state().settings.compare_ignore_case && h.state().settings.compare_ignore_blank_lines);
+    assert!(h.state().compare.as_ref().unwrap().is_identical(), "only case and a blank line differed");
+    // Line endings now count: CRLF against LF on every terminated line.
+    h.get_by_label("忽略換行符號差異（CRLF／LF／CR）").click();
+    h.run_steps(2);
+    assert!(!h.state().settings.compare_ignore_eol);
+    assert!(!h.state().compare.as_ref().unwrap().is_identical(), "CRLF and LF differ now");
+    // The Compare dialog shows the same options.
+    h.state_mut().compare = None;
+    h.state_mut().pending.push(C::CompareFiles);
+    h.run_steps(3);
+    let checked = |h: &Harness<'static, App>, label: &str| h.get_by_role_and_label(egui::accesskit::Role::Switch, label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True);
+    assert!(checked(&h, "忽略大小寫") && checked(&h, "忽略空白行") && !checked(&h, "忽略換行符號差異（CRLF／LF／CR）"));
+    // Whitespace: off by default, switched on from the dialog and remembered.
+    assert!(!checked(&h, "忽略空白字元差異（空格／Tab）"));
+    h.get_by_role_and_label(egui::accesskit::Role::Switch, "忽略空白字元差異（空格／Tab）").click();
+    h.run_steps(2);
+    assert!(h.state().settings.compare_ignore_whitespace);
+}
+
+#[test]
+fn test_compare_refreshes_from_tabs_without_rereading_the_other_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.txt");
+    let b = dir.path().join("b.txt");
+    std::fs::write(&a, "x\n").unwrap();
+    std::fs::write(&b, "y\n").unwrap();
+    let mut h = harness();
+    h.state_mut().open_path(&a);
+    h.run_steps(2);
+    assert!(h.state_mut().start_compare(&a.display().to_string(), &b.display().to_string(), false));
+    h.run_steps(2);
+    assert!(!h.state().compare.as_ref().unwrap().is_identical());
+    // b disappears from disk; editing a's tab still compares again, from the b already loaded.
+    std::fs::remove_file(&b).unwrap();
+    let ta = h.state().tabs.iter().position(|t| t.doc.path.as_deref().is_some_and(|q| crate::app::same_target(q, &a))).unwrap();
+    {
+        let doc = &mut h.state_mut().tabs[ta].doc;
+        doc.edit(crate::core::document::EditKind::Other, 0..1, |ed| ed.lines[0] = "y".into());
+    }
+    // Not on the edit's own frame: once the edits pause.
+    h.run_steps(1);
+    assert!(!h.state().compare.as_ref().unwrap().is_identical(), "not compared again on every keystroke");
+    for _ in 0..40 {
+        h.run_steps(1);
+        if h.state().compare.as_ref().is_some_and(|v| v.is_identical()) {
+            break;
+        }
+    }
+    assert!(h.state().compare.as_ref().unwrap().is_identical(), "compared again with the tab's text and the loaded b");
+    assert!(h.state().confirm.is_none(), "b was not read again");
+
+    // Closing a's tab means reading a from disk again; with b gone too, the window says why
+    // and closes.
+    std::fs::remove_file(&a).unwrap();
+    h.state_mut().tabs.remove(ta);
+    h.state_mut().active = 0;
+    for _ in 0..40 {
+        h.run_steps(1);
+        if h.state().compare.is_none() {
+            break;
+        }
+    }
+    assert!(h.state().compare.is_none(), "a comparison that can't be refreshed closes");
+    assert!(matches!(h.state().confirm, Some(Confirm::Message { .. })), "and says why");
+}
+
+#[test]
+fn test_compare_follows_tabs_with_any_path_spelling_and_waits_for_a_pause() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.txt");
+    let b = dir.path().join("b.txt");
+    std::fs::write(&a, "one\n").unwrap();
+    std::fs::write(&b, "one\n").unwrap();
+    let mut h = harness();
+    h.state_mut().open_path(&a);
+    h.run_steps(2);
+    // The tab's path spelled as Save As leaves it (not canonical), unlike the compared path.
+    let ta = h.state().tabs.iter().position(|t| t.doc.path.as_deref().is_some_and(|q| crate::app::same_target(q, &a))).unwrap();
+    h.state_mut().tabs[ta].doc.path = Some(dir.path().join(".").join("a.txt"));
+    assert!(h.state_mut().start_compare(&a.display().to_string(), &b.display().to_string(), false));
+    h.run_steps(2);
+    assert!(h.state().compare.as_ref().unwrap().is_identical());
+    let edit = |h: &mut Harness<'static, App>, text: &str| {
+        let text = text.to_string();
+        h.state_mut().tabs[ta].doc.edit(crate::core::document::EditKind::Typing, 0..1, move |ed| ed.lines[0] = text);
+    };
+    // Steady typing: each edit restarts the wait, so nothing is compared mid-typing.
+    for i in 0..30 {
+        edit(&mut h, &format!("typing {i}"));
+        h.run_steps(1);
+        assert!(h.state().compare.as_ref().unwrap().is_identical(), "compared again while typing, at edit {i}");
+    }
+    // Alt+Right after the typing pauses: the comparison catches up first (no "file changed"
+    // message), and the new difference, in view, is the one merged.
+    h.get_by_label("合併到右側").hover();
+    h.run_steps(1);
+    h.key_press_modifiers(Modifiers::ALT, Key::ArrowRight);
+    h.run_steps(3);
+    assert!(h.state().confirm.is_none(), "no stale-file message");
+    let tb = h.state().tabs.iter().position(|t| t.doc.path.as_deref().is_some_and(|q| crate::app::same_target(q, &b))).unwrap();
+    assert_eq!(h.state().tabs[tb].doc.editor.lines[0], "typing 29");
+    // Once the edits pause, the window follows the tab spelled differently too.
+    edit(&mut h, "paused");
+    for _ in 0..40 {
+        h.run_steps(1);
+        if !h.state().compare.as_ref().unwrap().is_identical() {
+            break;
+        }
+    }
+    assert!(!h.state().compare.as_ref().unwrap().is_identical(), "the edit was compared after the pause");
+}
+
+#[test]
+fn test_compare_merge_after_an_edit_keeps_the_outlined_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.txt");
+    let b = dir.path().join("b.txt");
+    std::fs::write(&a, "top\nsame\nmid\nsame 2\nLEFT\nend\n").unwrap();
+    std::fs::write(&b, "top\nsame\nmid\nsame 2\nRIGHT\nend\n").unwrap();
+    let mut h = harness();
+    h.state_mut().open_path(&a);
+    h.run_steps(2);
+    assert!(h.state_mut().start_compare(&a.display().to_string(), &b.display().to_string(), false));
+    h.run_steps(2);
+    assert_eq!(h.state().compare.as_ref().unwrap().current(), Some(0), "LEFT/RIGHT is outlined");
+    // An edit above it makes a new difference #0, shifting LEFT/RIGHT to #1.
+    let ta = h.state().tabs.iter().position(|t| t.doc.path.as_deref().is_some_and(|q| crate::app::same_target(q, &a))).unwrap();
+    h.state_mut().tabs[ta].doc.edit(crate::core::document::EditKind::Typing, 2..3, |ed| ed.lines[2] = "MID".into());
+    h.get_by_label("合併到右側").hover();
+    h.run_steps(1);
+    h.key_press_modifiers(Modifiers::ALT, Key::ArrowRight);
+    h.run_steps(3);
+    // The outlined change was merged, not the new one at its old index.
+    let tb = h.state().tabs.iter().position(|t| t.doc.path.as_deref().is_some_and(|q| crate::app::same_target(q, &b))).unwrap();
+    assert_eq!(h.state().tabs[tb].doc.editor.lines, vec!["top", "same", "mid", "same 2", "LEFT", "end", ""]);
+
+    // If the outlined change itself was edited, nothing is merged on that press.
+    std::fs::write(&b, "x\nRIGHT\n").unwrap();
+    std::fs::write(&a, "x\nLEFT\n").unwrap();
+    let mut h = harness();
+    h.state_mut().open_path(&a);
+    h.run_steps(2);
+    assert!(h.state_mut().start_compare(&a.display().to_string(), &b.display().to_string(), false));
+    h.run_steps(2);
+    let ta = h.state().tabs.iter().position(|t| t.doc.path.as_deref().is_some_and(|q| crate::app::same_target(q, &a))).unwrap();
+    h.state_mut().tabs[ta].doc.edit(crate::core::document::EditKind::Typing, 1..2, |ed| ed.lines[1] = "LEFT edited".into());
+    // Merging before the window caught up (the same frame as the edit).
+    h.state_mut().merge_compare(true);
+    assert!(h.state().status.as_ref().is_some_and(|(m, _)| m.contains("差異已變更")), "the outlined change was edited");
+    assert!(!h.state().tabs.iter().any(|t| t.doc.path.as_deref().is_some_and(|q| crate::app::same_target(q, &b))), "not merged: the outlined change was edited");
+    assert!(h.state().confirm.is_none());
+    // The refreshed change is outlined now (it is in view); the next merge copies it as shown.
+    h.run_steps(1);
+    h.state_mut().merge_compare(true);
+    let tb = h.state().tabs.iter().position(|t| t.doc.path.as_deref().is_some_and(|q| crate::app::same_target(q, &b))).unwrap();
+    assert_eq!(h.state().tabs[tb].doc.editor.lines[1], "LEFT edited");
+}
+
+#[test]
+fn test_compare_merges_into_a_tab_opened_later_under_another_path_spelling() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.txt");
+    let b = dir.path().join("b.txt");
+    std::fs::write(&a, "new\n").unwrap();
+    std::fs::write(&b, "old\n").unwrap();
+    let mut h = harness();
+    assert!(h.state_mut().start_compare(&a.display().to_string(), &b.display().to_string(), false));
+    h.run_steps(2);
+    // b is opened after the comparison started, its path spelled differently.
+    h.state_mut().open_path(&b);
+    let tb = h.state().tabs.iter().position(|t| t.doc.path.as_deref().is_some_and(|q| crate::app::same_target(q, &b))).unwrap();
+    h.state_mut().tabs[tb].doc.path = Some(dir.path().join(".").join("b.txt"));
+    h.run_steps(2);
+    h.state_mut().merge_compare(true);
+    h.run_steps(2);
+    assert_eq!(h.state().tabs[tb].doc.editor.lines[0], "new", "merged into that tab");
+    assert!(h.state().compare.as_ref().unwrap().is_identical(), "and the window follows it");
+    assert!(h.state().confirm.is_none());
+}
+
+#[test]
+fn test_compare_merge_with_nothing_outlined_selects_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.txt");
+    let b = dir.path().join("b.txt");
+    std::fs::write(&a, "same\n").unwrap();
+    std::fs::write(&b, "same\n").unwrap();
+    let mut h = harness();
+    h.state_mut().open_path(&a);
+    h.run_steps(2);
+    assert!(h.state_mut().start_compare(&a.display().to_string(), &b.display().to_string(), false));
+    h.run_steps(2);
+    let ta = h.state().tabs.iter().position(|t| t.doc.path.as_deref().is_some_and(|q| crate::app::same_target(q, &a))).unwrap();
+    h.state_mut().tabs[ta].doc.edit(crate::core::document::EditKind::Typing, 0..1, |ed| ed.lines[0] = "typed".into());
+    h.state_mut().merge_compare(true);
+    assert!(h.state().status.as_ref().is_some_and(|(m, _)| m.contains("再按一次")), "{:?}", h.state().status);
+    assert!(!h.state().tabs.iter().any(|t| t.doc.path.as_deref().is_some_and(|q| crate::app::same_target(q, &b))), "nothing merged yet");
+}
+
+#[test]
+fn test_compare_dialog_picks_sides_from_open_files() {
+    use egui_kittest::kittest::NodeT;
+    use eframe::egui::accesskit::Role;
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("alpha.txt");
+    let b = dir.path().join("beta.txt");
+    std::fs::write(&a, "a\n").unwrap();
+    std::fs::write(&b, "b\n").unwrap();
+    // With nothing open, the list buttons are there but disabled.
+    let mut h = harness();
+    h.state_mut().pending.push(C::CompareFiles);
+    h.run_steps(3);
+    let list = h.get_by_role_and_label(Role::Button, "從已開啟的檔案選擇 右側檔案");
+    assert!(list.accesskit_node().is_disabled(), "no saved files are open");
+    h.state_mut().dialog = None;
+    h.state_mut().open_path(&a);
+    h.state_mut().open_path(&b);
+    h.run_steps(3);
+    h.state_mut().pending.push(C::CompareFiles);
+    h.run_steps(3);
+    // The right side starts as the previous tab (alpha); pick beta from the list instead.
+    h.get_by_role_and_label(Role::Button, "從已開啟的檔案選擇 右側檔案").click();
+    h.run_steps(2);
+    let items: Vec<String> = h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.contains(".txt    "))).filter_map(|n| n.accesskit_node().label()).collect();
+    assert_eq!(items.len(), 2, "both open files are listed: {items:?}");
+    h.get_by_label_contains("beta.txt    ").click();
+    h.run_steps(2);
+    let Some(Dialog::Compare { left, right, .. }) = &h.state().dialog else { panic!("no Compare dialog") };
+    let beta_path = crate::core::display_path(&b.canonicalize().unwrap());
+    assert_eq!(right, &beta_path);
+    assert_eq!(left, &beta_path, "the left side is unchanged (the active tab)");
+    assert!(h.query_by_label_contains("alpha.txt    ").is_none(), "the list closes after a choice");
+}
+
+#[test]
+fn test_compare_binary_and_unreadable_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.bin");
+    let b = dir.path().join("b.bin");
+    std::fs::write(&a, b"abcdef").unwrap();
+    std::fs::write(&b, b"abXdef").unwrap();
+    let mut h = harness();
+    h.state_mut().pending.push(C::CompareBinary);
+    h.run_steps(3);
+    let missing = dir.path().join("missing.bin");
+    if let Some(Dialog::Compare { left, right, binary }) = &mut h.state_mut().dialog {
+        assert!(*binary, "Compare as Binary presets the option");
+        *left = a.display().to_string();
+        *right = missing.display().to_string();
+    }
+    h.run_steps(2);
+    click_button(&mut h, "比較");
+    assert!(matches!(h.state().confirm, Some(Confirm::Message { .. })), "a missing file reports an error");
+    assert!(h.state().dialog.is_some() && h.state().compare.is_none(), "the dialog stays open to fix the path");
+    h.state_mut().confirm = None;
+    if let Some(Dialog::Compare { right, .. }) = &mut h.state_mut().dialog {
+        *right = b.display().to_string();
+    }
+    h.run_steps(2);
+    click_button(&mut h, "比較");
+    assert!(h.state().compare.as_ref().is_some_and(|v| v.is_binary()));
+    h.run_steps(2);
+    assert!(h.query_all_by(|n| n.value().is_some_and(|l| l.contains("1 個位元組不同"))).next().is_some());
+}
+
+#[test]
+fn test_compare_large_files_warn_then_compare_in_the_background() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.bin");
+    let b = dir.path().join("b.bin");
+    let mut data = vec![0u8; 10 * 1024 * 1024 + 1];
+    std::fs::write(&a, &data).unwrap();
+    data[100] = 1;
+    std::fs::write(&b, &data).unwrap();
+    let mut h = harness();
+    h.state_mut().pending.push(C::CompareBinary);
+    h.run_steps(3);
+    if let Some(Dialog::Compare { left, right, .. }) = &mut h.state_mut().dialog {
+        *left = a.display().to_string();
+        *right = b.display().to_string();
+    }
+    h.run_steps(2);
+    click_button(&mut h, "比較");
+    assert!(matches!(&h.state().confirm, Some(Confirm::LargeCompare { big, binary: true, .. }) if big == &a), "a file over 10 MiB asks first");
+    assert!(h.state().compare.is_none() && h.state().compare_job.is_none());
+    // Escape cancels the warning only: the Compare dialog stays open.
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().confirm.is_none() && h.state().compare_job.is_none());
+    assert!(matches!(h.state().dialog, Some(Dialog::Compare { .. })), "the dialog stays open after cancelling the warning");
+    click_button(&mut h, "比較");
+    click_button(&mut h, "仍要比較");
+    assert!(h.state().confirm.is_none());
+    let start = std::time::Instant::now();
+    while h.state().compare.is_none() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(120), "the background comparison did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        h.run_steps(1);
+    }
+    assert!(h.state().compare_job.is_none());
+    assert!(h.state().dialog.is_none(), "the dialog closes once the result is shown");
+    h.run_steps(2);
+    assert!(h.query_all_by(|n| n.value().is_some_and(|l| l.contains("1 個位元組不同"))).next().is_some());
+}
+
+#[test]
+fn test_compare_running_modal_cancels_and_reports_a_failed_worker() {
+    let mut h = harness();
+    let (job, tx) = super::compare::CompareJob::pending("a.bin ↔ b.bin");
+    h.state_mut().compare_job = Some(job);
+    h.run_steps(3);
+    let shown = |h: &Harness<'static, App>, text: &str| h.query_all_by(|n| n.label().or(n.value()).is_some_and(|l| l.contains(text))).next().is_some();
+    assert!(shown(&h, "比較中…") && shown(&h, "a.bin ↔ b.bin"), "the modal names the files being compared");
+    // The modal is centred in the window (1000 × 700).
+    let title = h.query_all_by(|n| n.label().or(n.value()).as_deref() == Some("比較中…")).next().unwrap().rect();
+    let cancel = h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("取消")).rect();
+    let centre = egui::pos2((title.left() + cancel.right()) / 2.0, (title.top() + cancel.bottom()) / 2.0);
+    assert!((centre.x - 500.0).abs() < 30.0 && (centre.y - 350.0).abs() < 40.0, "modal centred, got {centre:?}");
+    // Shortcuts do not reach the editor behind the modal.
+    h.state_mut().pending.clear();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::N);
+    h.run_steps(2);
+    assert_eq!(h.state().tabs.len(), 1, "Ctrl+N is ignored while comparing");
+    click_button(&mut h, "取消");
+    assert!(h.state().compare_job.is_none() && h.state().compare.is_none());
+    assert!(h.state().status.as_ref().is_some_and(|(s, _)| s == "已取消比較"));
+    drop(tx);
+    // Escape cancels too.
+    let (job, _tx) = super::compare::CompareJob::pending("x ↔ y");
+    h.state_mut().compare_job = Some(job);
+    h.run_steps(3);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().compare_job.is_none());
+    // A worker that ends without a result (a panic) reports an error.
+    let (job, tx) = super::compare::CompareJob::pending("x ↔ y");
+    h.state_mut().compare_job = Some(job);
+    h.run_steps(2);
+    drop(tx);
+    h.run_steps(2);
+    assert!(h.state().compare_job.is_none());
+    assert!(matches!(&h.state().confirm, Some(Confirm::Message { text, .. }) if text == "比較時發生錯誤"));
+    // On a small window its Cancel button stays reachable.
+    let mut h = Harness::builder().allow_missing_glyphs().with_size([400.0, 300.0]).build_eframe(|cc| App::new(cc, Vec::new(), None));
+    h.state_mut().settings.ui_language = crate::core::settings::UiLanguage::ZhTw;
+    h.run_steps(3);
+    let (job, _tx) = super::compare::CompareJob::pending("a-rather-long-file-name.bin ↔ another-long-file-name.bin");
+    h.state_mut().compare_job = Some(job);
+    h.run_steps(4);
+    let r = h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("取消")).rect();
+    assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0)).contains_rect(r), "取消 at {r:?} is off screen");
 }
