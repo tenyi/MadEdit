@@ -1296,6 +1296,7 @@ impl App {
                                 });
                             });
                             s.row(self.t("opt.max_mb", "文字模式檔案大小上限（MB）："), |ui| ui.add(egui::DragValue::new(&mut draft.max_text_file_mb).range(1..=4096)));
+                            s.toggle(self.t("opt.auto_preview", "開啟檔案時自動顯示預覽（Markdown、SVG、圖片）"), &mut draft.auto_preview);
                         });
                         form::section(ui, self.t("opt.sec.session", "工作階段與存檔"), |s| {
                             s.toggle(self.t("opt.reload_startup", "啟動時重新開啟上次的檔案"), &mut draft.reload_files_on_startup);

@@ -285,8 +285,8 @@ pub struct Settings {    pub auto_check_updates: bool,
     pub output_log_to_file: bool,
     /// 「執行輸出」面板是否顯示（檢視 → 運行輸出）：記住使用者最後的顯示/隱藏狀態
     pub show_script_output: bool,
-    /// 「預覽」總開關勾選狀態：開啟時，打開檔案依副檔名自動分發到
-    /// Markdown／HTML／圖形（SVG、點陣圖片）預覽
+    /// 開啟檔案時自動顯示預覽（預設關閉，於「工具 → 選項」設定）：開啟時，
+    /// 打開檔案依副檔名自動分發到 Markdown／HTML／圖形（SVG、點陣圖片）預覽
     pub auto_preview: bool,
     /// 等寬模式：每個字元依固定格子寬度排列（關閉時依字型實際字寬排列）
     pub fixed_width: bool,
