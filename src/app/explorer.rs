@@ -372,6 +372,8 @@ impl App {
                 let icon_slot = if matches!(icon, favorites::RowIcon::None) { 0.0 } else { 20.0 };
                 let natural = indent + 6.0 + 12.0 + 4.0 + icon_slot + text_width(ui, &name) + 14.0;
                 let resp = favorites::group_row(ui, &name, 0, expanded, selected, indent, &icon, Some(natural), false);
+                // Explorer keeps its old row-click semantics: anywhere on the row selects and
+                // toggles the directory. Only the File View tree splits arrow zone from row body.
                 if resp.clicked() {
                     *action = Action::Select(path.clone());
                 }

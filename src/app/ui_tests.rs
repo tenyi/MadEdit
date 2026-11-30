@@ -2879,6 +2879,117 @@ fn drag_row(h: &mut Harness<'static, App>, source: &str, target: &str) {
     h.run_steps(3);
 }
 
+/// 樹控件分區語義：展開／收起只認行首箭頭區；行主體單擊只選中，雙擊只批量開啟（不閃展開）。
+#[test]
+fn test_file_view_group_row_arrow_zone_toggles_and_double_click_only_opens() {
+    use crate::app::favorites::GROUP_INDENT;
+    let dir = std::env::temp_dir().join(format!("madedit-fav-mouse-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("m1.txt");
+    std::fs::write(&file, "one").unwrap();
+
+    let mut h = Harness::builder()
+        .allow_missing_glyphs()
+        .with_pixels_per_point(1.0)
+        // 雙擊判定有時間窗，必須與 tab 標題雙擊測試同一節奏（每幀 50ms）
+        .with_step_dt(0.05)
+        .with_size([1000.0, 700.0])
+        .build_eframe(|cc| App::with_settings(cc, Vec::new(), None, quiet_settings(), None));
+    h.state_mut().settings.ui_language = crate::core::settings::UiLanguage::ZhTw;
+    {
+        let s = &mut h.state_mut().settings;
+        s.show_file_view = true;
+        let mut group = FavoriteGroup::new("常用");
+        group.add(file.clone());
+        group.expanded = true;
+        s.favorites.push(group);
+    }
+    h.run_steps(3);
+    let base_tabs = h.state().tabs.len(); // harness 啟動自帶一個「未命名」分頁，以差值判斷開檔
+    let row = |h: &Harness<'static, App>| {
+        h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("常用")).rect()
+    };
+    // 行主體單擊：慣性（MTT 同款），不得選中也不得切換展開。
+    let rect = row(&h);
+    h.event(Event::PointerButton { pos: rect.center(), button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: rect.center(), button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert_eq!(h.state().fav_selected, None, "行主體單擊應為慣性");
+    assert!(h.state().settings.favorites[0].expanded, "行主體單擊不得收起群組");
+    // 箭頭區單擊：收起。
+    let rect = row(&h);
+    let arrow_at = egui::pos2(rect.left() + GROUP_INDENT + 9.0, rect.center().y);
+    h.event(Event::PointerButton { pos: arrow_at, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: arrow_at, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert!(!h.state().settings.favorites[0].expanded, "箭頭區單擊應收起群組");
+    assert_eq!(h.state().tabs.len(), base_tabs, "收起操作不得開啟檔案（tabs={:?}）", h.state().tabs.iter().map(|t| t.doc.display_name()).collect::<Vec<_>>());
+    // 箭頭區再單擊：重新展開（條目可見後才好雙擊）。
+    let rect = row(&h);
+    let arrow_at = egui::pos2(rect.left() + GROUP_INDENT + 9.0, rect.center().y);
+    h.event(Event::PointerButton { pos: arrow_at, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: arrow_at, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert!(h.state().settings.favorites[0].expanded, "箭頭區單擊應重新展開群組");
+    // 等雙擊時間窗（0.3s）過期，也讓前面的箭頭擊點遠離雙擊點，避免干擾 egui 的連擊計數。
+    h.run_steps(8);
+    // 行主體雙擊：僅批量開啟，展開狀態不變（不閃）。與 tab 標題雙擊測試同節奏：press+release 同幀。
+    let rect = row(&h);
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos: rect.center(), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        }
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+    assert!(h.state().settings.favorites[0].expanded, "雙擊不得改變展開狀態");
+    // 「取代目前開啟的分頁」：整組開啟會關掉既有分頁，只看最終開了群組內的檔案。
+    assert_eq!(h.state().tabs.iter().map(|t| t.doc.display_name()).collect::<Vec<_>>(), vec!["m1.txt"], "雙擊應批量開啟群組內檔案");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 最近清單列雙擊：第二擊跳過，檔案只開一次（不重複 open_path）。
+#[test]
+fn test_file_view_recent_row_double_click_opens_once() {
+    let dir = std::env::temp_dir().join(format!("madedit-fav-recent-dbl-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("r1.txt");
+    std::fs::write(&file, "one").unwrap();
+
+    let mut h = Harness::builder()
+        .allow_missing_glyphs()
+        .with_pixels_per_point(1.0)
+        .with_step_dt(0.05)
+        .with_size([1000.0, 700.0])
+        .build_eframe(|cc| App::with_settings(cc, Vec::new(), None, quiet_settings(), None));
+    h.state_mut().settings.ui_language = crate::core::settings::UiLanguage::ZhTw;
+    {
+        let s = &mut h.state_mut().settings;
+        s.show_file_view = true;
+        s.favorites_recent_expanded = true;
+        s.recent_files.push(file.clone());
+    }
+    h.run_steps(3);
+    let rect = h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("r1.txt")).rect();
+    // 雙擊（press+release 同幀、兩組相鄰）。
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos: rect.center(), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        }
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+    // 只開一次：r1.txt 只出現一個分頁（未因第二擊重複開啟）。
+    let names: Vec<_> = h.state().tabs.iter().map(|t| t.doc.display_name()).collect();
+    assert_eq!(names.iter().filter(|n| **n == "r1.txt").count(), 1, "雙擊最近列只應開啟一次（tabs={names:?}）");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 拖動排序：群組行可重排（松手才落位，死區不動）。
 #[test]
 fn test_file_view_drag_reorders_groups() {

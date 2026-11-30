@@ -21,7 +21,7 @@ const RECENT_LIMIT: usize = 15;
 const FOLDER_LIMIT: usize = 500;
 
 pub(crate) const ROW_HEIGHT: f32 = 24.0;
-const GROUP_INDENT: f32 = 12.0;
+pub(crate) const GROUP_INDENT: f32 = 12.0;
 const ITEM_INDENT: f32 = 30.0;
 const RECENT_ITEM_INDENT: f32 = 18.0;
 
@@ -70,6 +70,7 @@ pub(crate) enum FavDrag {
 /// are painted.
 enum FavAction {
     ToggleRoot,
+    /// 展開／收起某群組（僅行首箭頭區觸發）
     ToggleGroup(usize),
     OpenGroup(usize),
     OpenFavorite(usize, usize),
@@ -169,7 +170,8 @@ impl App {
             // 一級節點「收藏」；群組是它的子節點。
             let root = self.t("fav.title", "快速開啟");
             let resp = group_row(ui, root, 0, root_open, false, 0.0, &RowIcon::Folder, None, false);
-            if resp.clicked() {
+            // 展開／收起只認行首箭頭區（MFC 樹控件分區語義）；行主體不切換。
+            if clicked_arrow(ui, &resp, 0.0) {
                 *action = Some(FavAction::ToggleRoot);
             }
             let resp = resp.on_hover_text(self.t("fav.root_hint", "收藏群組與檔案；在節點上按右鍵新增"));
@@ -196,12 +198,14 @@ impl App {
                     };
                     let resp = group_row(ui, &name, count, expanded, selected == Some(gi), GROUP_INDENT, &RowIcon::Folder, None, true);
                     let rect = resp.rect;
+                    // MFC 樹控件分區語義（與 MTT sidebar_panel/list.rs 一致）：雙擊整行只批量
+                    // 開啟（獨立動作，不伴隨展開切換、不閃）；箭頭區單擊展開／收起；其餘單擊慣性。
                     if resp.double_clicked() {
                         *action = Some(FavAction::OpenGroup(gi));
+                    } else if clicked_arrow(ui, &resp, GROUP_INDENT) {
+                        *action = Some(FavAction::ToggleGroup(gi));
                     } else if resp.drag_started() {
                         *action = Some(FavAction::SetDrag(Some(FavDrag::Group(gi))));
-                    } else if resp.clicked() {
-                        *action = Some(FavAction::ToggleGroup(gi));
                     }
                     // 拖動中的行淡藍著色；其他行成為落點時畫插入線／拒絕框。
                     match &drag {
@@ -315,7 +319,8 @@ impl App {
             ui.add_space(10.0);
             let recent_len = self.settings.recent_files.len();
             let resp = group_row(ui, self.t("fav.recent", "最近存取"), recent_len, recent_open, false, 0.0, &RowIcon::Folder, None, false);
-            if resp.clicked() {
+            // 展開／收起只認行首箭頭區（與快速開啟根、群組一致）。
+            if clicked_arrow(ui, &resp, 0.0) {
                 *action = Some(FavAction::ToggleRecent);
             }
             if recent_open {
@@ -337,6 +342,8 @@ impl App {
                     let rect = resp.rect;
                     if resp.drag_started() {
                         *action = Some(FavAction::SetDrag(Some(FavDrag::Recent(path.clone()))));
+                    } else if resp.double_clicked() {
+                        // 第一擊已開啟；雙擊的第二擊跳過，不重複 open_path（MTT 同款）。
                     } else if resp.clicked() {
                         *action = Some(FavAction::OpenRecent(path.clone()));
                     }
@@ -811,6 +818,8 @@ pub(crate) fn paint_row_icon(ui: &mut egui::Ui, center: egui::Pos2, kind: &RowIc
 
 /// A tree heading: fold arrow, name, and the number of children dimmed at the right.
 /// Reused by the Explorer tab for its directory rows.
+/// MFC 樹控件分區語義：展開／收起只認行首箭頭區（`clicked_arrow`），行主體的單擊是慣性的；
+/// 雙擊整行由呼叫端另行處理（如批量開啟群組）。
 /// `width`: 列的最小內容寬度（None = 填滿可用寬度）。橫向捲動的樹／列表傳入自然寬度，
 /// 讓長路徑撐開內容並出現橫向捲軸。
 pub(crate) fn group_row(ui: &mut egui::Ui, name: &str, count: usize, expanded: bool, selected: bool, indent: f32, icon: &RowIcon<'_>, width: Option<f32>, draggable: bool) -> egui::Response {
@@ -853,6 +862,21 @@ pub(crate) fn group_row(ui: &mut egui::Ui, name: &str, count: usize, expanded: b
         }
     }
     response
+}
+
+/// Whether a click landed in the row's leading arrow zone (MFC tree semantics: only that
+/// zone toggles expand/collapse; clicks on the label are inert). Mirrors the proven
+/// helper in MTT's `sidebar_panel/list.rs`: `clicked()` pre-check plus a 15 px zone at
+/// the row's left edge (after the indent), tested against `pointer.latest_pos()`.
+fn clicked_arrow(ui: &egui::Ui, response: &egui::Response, indent: f32) -> bool {
+    if !response.clicked() {
+        return false;
+    }
+    let arrow_zone = egui::Rect::from_min_max(
+        egui::pos2(response.rect.left() + indent, response.rect.top()),
+        egui::pos2(response.rect.left() + indent + 15.0, response.rect.bottom()),
+    );
+    ui.input(|input| input.pointer.latest_pos().is_some_and(|pointer| arrow_zone.contains(pointer)))
 }
 
 /// A file row: indented under its group, truncated with the full path on hover.
