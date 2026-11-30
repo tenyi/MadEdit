@@ -470,6 +470,13 @@ impl App {
         self.img_preview_tab_active && self.tabs.get(self.active).is_some_and(|tab| tab.img_preview.is_some())
     }
 
+    /// 指定分頁是否已開啟任一種預覽（Markdown、SVG 或點陣圖片）
+    pub(crate) fn is_tab_preview_open(&self, idx: usize) -> bool {
+        self.tabs.get(idx).is_some_and(|tab| {
+            tab.md_preview.is_some() || tab.svg_preview.is_some() || tab.img_preview.is_some()
+        })
+    }
+
     fn tab_pages(&self) -> Vec<(usize, bool)> {
         self.tabs.iter().enumerate().flat_map(|(i, tab)| {
             let preview = tab.md_preview.as_ref().is_some_and(|pv| pv.placement == mdpreview::Placement::Tab);
@@ -1185,10 +1192,10 @@ impl App {
                             ui.ctx().copy_text(crate::core::display_path(p));
                             ui.close();
                         }
-                        // 預覽：勾選式總開關，依副檔名自動分發到 Markdown／HTML／圖形預覽
+                        // 預覽：切換此分頁的預覽（依副檔名分發到 Markdown／HTML／圖形預覽）
                         ui.separator();
                         if ui
-                            .add(egui::Button::new(menus::check_label(self.settings.auto_preview, &self.cmd_text(C::PreviewAuto))))
+                            .add(egui::Button::new(menus::check_label(self.is_tab_preview_open(i), &self.cmd_text(C::PreviewAuto))))
                             .clicked()
                         {
                             menu_cmd = Some((i, C::PreviewAuto));

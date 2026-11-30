@@ -690,6 +690,7 @@ md.preview_title	Preview	预览	プレビュー	미리 보기	Vorschau	Vista pre
 run.select_all	Select All	全选	すべて選択	모두 선택	Alles auswählen	Seleccionar todo	Tout sélectionner	Seleziona tutto	Selecionar tudo
 run.copy	Copy	复制	コピー	복사	Kopieren	Copiar	Copier	Copia	Copiar
 run.copied	Output copied to clipboard	已复制输出到剪贴板	出力をクリップボードにコピーしました	출력을 클립보드에 복사했습니다	Ausgabe in die Zwischenablage kopiert	Salida copiada al portapapeles	Sortie copiée dans le presse-papiers	Output copiato negli appunti	Saída copiada para a área de transferência
+opt.auto_preview	Automatically show preview when opening files (Markdown, SVG, images)	打开文件时自动显示预览（Markdown、SVG、图片）	ファイルを開くときに自動でプレビューを表示する（Markdown、SVG、画像）	파일을 열 때 자동으로 미리 보기 표시(Markdown, SVG, 이미지)	Vorschau beim Öffnen von Dateien automatisch anzeigen (Markdown, SVG, Bilder)	Mostrar vista previa automáticamente al abrir archivos (Markdown, SVG, imágenes)	Afficher automatiquement l’aperçu à l’ouverture des fichiers (Markdown, SVG, images)	Mostra automaticamente l'anteprima all'apertura dei file (Markdown, SVG, immagini)	Mostrar visualização automaticamente ao abrir arquivos (Markdown, SVG, imagens)
 run.clear	Clear	清空	クリア	지우기	Leeren	Borrar	Effacer	Pulisci	Limpar
 dlg.compare	Compare Files	比较文件	ファイルの比較	파일 비교	Dateien vergleichen	Comparar archivos	Comparer des fichiers	Confronta file	Comparar arquivos
 cmp.left	Left file:	左侧文件：	左のファイル：	왼쪽 파일:	Linke Datei:	Archivo izquierdo:	Fichier de gauche :	File sinistro:	Arquivo esquerdo:

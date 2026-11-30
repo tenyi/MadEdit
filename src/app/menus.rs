@@ -432,8 +432,8 @@ impl App {
         menu(ui, check_label(false, self.t("menu.layout", "排版")), |ui| self.layout_menu(ui, &s));
         menu(ui, check_label(false, self.t("menu.show", "顯示")), |ui| self.show_menu(ui, &s));
         ui.separator();
-        // 勾選式總開關：依副檔名自動分發到 Markdown／HTML／圖形預覽
-        self.check(ui, C::PreviewAuto, s.auto_preview);
+        // 切換目前分頁的預覽（依副檔名分發到 Markdown／HTML／圖形預覽）
+        self.check(ui, C::PreviewAuto, self.is_tab_preview_open(self.active));
         ui.separator();
         menu(ui, check_label(false, self.t("menu.fold", "代碼折疊")), |ui| {
             self.check(ui, C::ToggleCodeFolding, s.code_folding);

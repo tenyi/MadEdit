@@ -274,20 +274,17 @@ impl App {
         }
     }
 
-    /// 關閉所有作用中的預覽（Markdown 預覽分頁、SVG／圖形預覽），回到編輯區
+    /// 關閉目前分頁所有作用中的預覽（Markdown／SVG／圖形預覽），回到編輯區
     fn close_all_previews(&mut self) {
-        if self.preview_tab_active {
-            self.tab_mut().md_preview = None;
-            self.preview_tab_active = false;
+        {
+            let tab = self.tab_mut();
+            tab.md_preview = None;
+            tab.svg_preview = None;
+            tab.img_preview = None;
         }
-        if self.is_svg_preview_tab() {
-            self.tab_mut().svg_preview = None;
-            self.svg_preview_tab_active = false;
-        }
-        if self.is_img_preview_tab() {
-            self.tab_mut().img_preview = None;
-            self.img_preview_tab_active = false;
-        }
+        self.preview_tab_active = false;
+        self.svg_preview_tab_active = false;
+        self.img_preview_tab_active = false;
         self.focus_editor = true;
     }
 
@@ -981,26 +978,13 @@ impl App {
                     self.focus_editor = true;
                 }
             }
-            // 勾選式總開關：依副檔名自動分發到 Markdown／HTML／圖形預覽
-            C::PreviewAuto => {
-                self.settings.auto_preview = !self.settings.auto_preview;
-                let enabled = self.settings.auto_preview;
-                self.save_settings();
-                if enabled {
-                    self.dispatch_auto_preview();
-                } else {
+            // 切換目前分頁的預覽（依副檔名分發到 Markdown／HTML／圖形預覽）；不改寫開檔自動預覽選項
+            // 舊的分項預覽命令（巨集／舊設定相容）同樣走此邏輯
+            C::PreviewAuto | C::PreviewMarkdown | C::PreviewSvg | C::PreviewImage => {
+                if self.is_tab_preview_open(self.active) {
                     self.close_all_previews();
-                }
-            }
-            // 舊的分項預覽命令（巨集／舊設定相容）：一律視為「預覽」總開關
-            C::PreviewMarkdown | C::PreviewSvg | C::PreviewImage => {
-                self.settings.auto_preview = !self.settings.auto_preview;
-                let enabled = self.settings.auto_preview;
-                self.save_settings();
-                if enabled {
-                    self.dispatch_auto_preview();
                 } else {
-                    self.close_all_previews();
+                    self.dispatch_auto_preview();
                 }
             }
             C::PreviewHtml => {

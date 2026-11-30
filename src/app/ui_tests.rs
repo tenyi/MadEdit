@@ -1520,12 +1520,12 @@ fn test_markdown_preview_tab_reuses_source_and_never_opens_a_viewport() {
     h.get_by_label(&preview_name).click();
     h.run_steps(5);
     h.get_by_label("Preview heading updated");
-    // 再點一次「以Markdown預覽」＝取消勾選並關閉預覽
+    // 再點一次「預覽」＝關閉目前分頁預覽，且不影響全域開檔自動預覽設定
     h.state_mut().pending.push(C::PreviewAuto);
     h.run_steps(3);
     assert!(!h.state().is_preview_tab());
     assert!(h.state_mut().tab_mut().md_preview.is_none());
-    assert!(!h.state().settings.auto_preview, "取消勾選應寫回設定");
+    assert!(!h.state().settings.auto_preview, "切換單次預覽不得改寫開檔自動預覽設定");
     // 再勾選：重新開啟預覽，且不會複製來源文件
     h.state_mut().pending.push(C::PreviewAuto);
     h.run_steps(3);
@@ -2825,17 +2825,17 @@ fn test_svg_auto_preview_opens_graphic_on_open() {
     assert!(h.state().tabs[0].svg_preview.is_some(), "應已建立圖形預覽");
     h.get_by_label("放大（Ctrl+滾輪）");
 
-    // 取消勾選（等同再點一次選單項）：設定關閉、預覽分頁關閉
+    // 關閉目前分頁預覽：只關閉預覽分頁，不改寫開檔自動預覽選項
     h.state_mut().pending.push(C::PreviewAuto);
     h.run_steps(3);
-    assert!(!h.state().settings.auto_preview, "取消勾選應寫回設定");
-    assert!(h.state().tabs[0].svg_preview.is_none(), "取消勾選後應關閉圖形預覽");
+    assert!(h.state().settings.auto_preview, "關閉單次預覽不應改寫選項設定");
+    assert!(h.state().tabs[0].svg_preview.is_none(), "再點一次應關閉圖形預覽");
     assert!(!h.state().is_svg_preview_tab());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 「以Markdown預覽」勾選狀態：勾選後打開 .md 直接進入預覽；
-/// 取消勾選會關閉預覽分頁。
+/// 開檔自動預覽選項：預設關閉（打開 .md 停留在編輯區）；
+/// 開啟該選項後打開 .md 直接進入預覽；單次切換「預覽」只關開目前分頁，不改寫選項。
 #[test]
 fn test_md_auto_preview_opens_preview_on_open() {
     let dir = std::env::temp_dir().join(format!("madedit-md-auto-{}", std::process::id()));
@@ -2845,17 +2845,25 @@ fn test_md_auto_preview_opens_preview_on_open() {
     std::fs::write(&file, "# 標題\n\n內文\n").unwrap();
 
     let mut h = harness();
+    assert!(!h.state().settings.auto_preview, "開檔自動預覽預設必須關閉");
+    h.state_mut().open_path(&file);
+    h.run_steps(3);
+    assert!(!h.state().is_preview_tab(), "預設打開 .md 不得自動跳到預覽");
+    assert!(h.state().tabs[0].md_preview.is_none());
+    h.state_mut().pending.push(C::Close);
+    h.run_steps(2);
+
     h.state_mut().settings.auto_preview = true;
     h.state_mut().open_path(&file);
     h.run_steps(3);
-    assert!(h.state().is_preview_tab(), "勾選狀態下打開 .md 應直接進入預覽");
+    assert!(h.state().is_preview_tab(), "開啟自動預覽選項後打開 .md 應直接進入預覽");
     assert!(h.state().tabs[0].md_preview.is_some(), "應已建立 Markdown 預覽");
 
-    // 取消勾選（等同再點一次選單項）：設定關閉、預覽分頁關閉
+    // 關閉目前分頁預覽：只關閉預覽分頁，不改寫開檔自動預覽選項
     h.state_mut().pending.push(C::PreviewAuto);
     h.run_steps(3);
-    assert!(!h.state().settings.auto_preview, "取消勾選應寫回設定");
-    assert!(h.state().tabs[0].md_preview.is_none(), "取消勾選後應關閉預覽");
+    assert!(h.state().settings.auto_preview, "關閉單次預覽不應改寫選項設定");
+    assert!(h.state().tabs[0].md_preview.is_none(), "再點一次應關閉預覽");
     assert!(!h.state().is_preview_tab());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2899,11 +2907,11 @@ fn test_img_auto_preview_opens_graphic_on_open() {
     assert!(h.state().is_img_preview_tab(), "勾選狀態下打開 bmp 應直接顯示圖形");
     assert!(h.state().tabs[0].img_preview.is_some(), "應已建立圖片預覽");
 
-    // 取消勾選：設定關閉、預覽分頁關閉
+    // 關閉目前分頁預覽：只關閉預覽分頁，不改寫開檔自動預覽選項
     h.state_mut().pending.push(C::PreviewAuto);
     h.run_steps(3);
-    assert!(!h.state().settings.auto_preview, "取消勾選應寫回設定");
-    assert!(h.state().tabs[0].img_preview.is_none(), "取消勾選後應關閉圖片預覽");
+    assert!(h.state().settings.auto_preview, "關閉單次預覽不應改寫選項設定");
+    assert!(h.state().tabs[0].img_preview.is_none(), "再點一次應關閉圖片預覽");
     assert!(!h.state().is_img_preview_tab());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -3505,7 +3513,7 @@ fn test_svg_preview_shows_and_closes() {
     assert!(h.state().tabs[h.state().active].svg_preview.is_none());
     h.state_mut().pending.push(C::PreviewAuto);
     h.run_steps(4);
-    assert!(h.state().settings.auto_preview, "勾選狀態應寫入設定");
+    assert!(!h.state().settings.auto_preview, "切換預覽不得寫入開檔自動預覽選項");
     let state = h.state();
     let tab = &state.tabs[state.active];
     assert!(tab.svg_preview.is_some(), "the preview exists after the command");
@@ -3518,23 +3526,19 @@ fn test_svg_preview_shows_and_closes() {
     let tab = &state.tabs[state.active];
     assert!(!state.is_svg_preview_tab(), "Esc closes the preview tab");
     assert!(tab.svg_preview.is_none(), "the preview state is dropped");
-    // 再點一次取消勾選：設定關閉
-    h.state_mut().pending.push(C::PreviewAuto);
-    h.run_steps(3);
-    assert!(!h.state().settings.auto_preview, "再點一次應取消勾選");
-    // 非 .svg 檔：勾選只影響設定，不會強制開啟圖形預覽
+    // 非 .svg 檔：不開啟圖形預覽，也不改寫自動預覽選項
     let txt = dir.join("plain.txt");
     std::fs::write(&txt, "hello").unwrap();
     h.state_mut().open_path(&txt);
     h.run_steps(3);
     h.state_mut().pending.push(C::PreviewAuto);
     h.run_steps(3);
-    assert!(h.state().settings.auto_preview);
+    assert!(!h.state().settings.auto_preview);
     assert!(!h.state().is_svg_preview_tab());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 編輯器分頁右鍵選單有「預覽」總開關：點擊切換勾選並自動分發到對應的預覽。
+/// 編輯器分頁右鍵選單有「預覽」項目：勾選狀態反映目前分頁是否正在預覽，且不影響全域自動預覽設定。
 #[test]
 fn test_tab_context_menu_has_preview_entries() {
     let dir = std::env::temp_dir().join(format!("madedit-tab-menu-{}", std::process::id()));
@@ -3554,12 +3558,20 @@ fn test_tab_context_menu_has_preview_entries() {
         h.query_all_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("　 預覽")).count() == 1,
         "menu shows the unified preview toggle"
     );
-    // 點擊 = 勾選總開關，.md 檔自動分發到 Markdown 預覽（未勾選標籤前綴是全形空白）
+    // 點擊開啟此分頁的 Markdown 預覽，不改動開檔自動預覽設定
     h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("　 預覽")).click();
     h.run_steps(4);
-    assert!(h.state().settings.auto_preview, "點擊應勾選並寫入設定");
+    assert!(!h.state().settings.auto_preview, "單次開啟預覽不得改寫開檔自動預覽設定");
     assert!(h.state().tabs[h.state().active].md_preview.is_some(), "Markdown preview opens from the tab menu");
-    // 開啟 .svg：項目顯示 ✔（已勾選），再點一次 = 取消勾選並關閉圖形預覽
+    // 該分頁已開啟預覽：右鍵選單顯示 ✔ 預覽，再點一次關閉預覽
+    h.get_by(|n| n.role() == egui::accesskit::Role::Tab && n.label().as_deref() == Some(tab_label.as_str()))
+        .click_secondary();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("✔ 預覽").is_some(), "分頁正在預覽時右鍵選單應顯示已勾選");
+    h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("✔ 預覽")).click();
+    h.run_steps(4);
+    assert!(h.state().tabs[h.state().active].md_preview.is_none(), "再點一次應關閉 Markdown 預覽");
+    // 新開 .svg 分頁尚未預覽：項目顯示未勾選，點擊後開啟圖形預覽，再點關閉
     let svg = dir.join("pic.svg");
     std::fs::write(&svg, r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#336699"/></svg>"##).unwrap();
     h.state_mut().open_path(&svg);
@@ -3568,11 +3580,18 @@ fn test_tab_context_menu_has_preview_entries() {
     h.get_by(|n| n.role() == egui::accesskit::Role::Tab && n.label().as_deref() == Some(svg_label.as_str()))
         .click_secondary();
     h.run_steps(3);
-    assert!(h.query_by_label_contains("✔ 預覽").is_some(), "勾選狀態要在右鍵選單同步顯示");
+    assert!(h.query_by_label_contains("　 預覽").is_some(), "未預覽的新分頁不應顯示已勾選");
+    h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("　 預覽")).click();
+    h.run_steps(4);
+    assert!(h.state().tabs[h.state().active].svg_preview.is_some(), "點擊應開啟 SVG 預覽");
+    h.get_by(|n| n.role() == egui::accesskit::Role::Tab && n.label().as_deref() == Some(svg_label.as_str()))
+        .click_secondary();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("✔ 預覽").is_some());
     h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("✔ 預覽")).click();
     h.run_steps(4);
-    assert!(!h.state().settings.auto_preview, "再點一次應取消勾選");
-    assert!(h.state().tabs[h.state().active].svg_preview.is_none(), "取消勾選應關閉圖形預覽");
+    assert!(!h.state().settings.auto_preview);
+    assert!(h.state().tabs[h.state().active].svg_preview.is_none(), "再點一次應關閉圖形預覽");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

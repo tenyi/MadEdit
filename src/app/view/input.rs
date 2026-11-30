@@ -850,11 +850,11 @@ pub(super) fn context_menu(
                 ui.close();
             }
         }
-        // 預覽：勾選式總開關，依副檔名自動分發到 Markdown／HTML／圖形預覽
+        // 預覽：依副檔名開啟 Markdown／HTML／圖形預覽
         ui.separator();
         if ui
             .add(egui::Button::new(menus::check_label(
-                settings.auto_preview,
+                false,
                 &i18n::command_text(lang, C::PreviewAuto),
             )))
             .clicked()
