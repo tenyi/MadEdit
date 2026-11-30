@@ -117,6 +117,8 @@ pub enum Confirm {
     Message { title: String, text: String },
     /// A proportional editor font was picked while fixed-width mode is on: offer to turn it off.
     ProportionalFont,
+    /// Tools > Compare Files with a file (`big`) over 10 MiB: compare anyway, in the background.
+    LargeCompare { paths: [PathBuf; 2], binary: bool, big: PathBuf },
 }
 
 pub struct App {
@@ -213,6 +215,8 @@ pub struct App {
     preview: Option<preview::PrintPreview>,
     /// The open Tools > Compare Files window.
     compare: Option<Box<compare::CompareView>>,
+    /// A comparison of large files running in the background.
+    compare_job: Option<compare::CompareJob>,
 }
 
 impl App {
@@ -295,6 +299,7 @@ impl App {
             fav_root_open: true,
             preview: None,
             compare: None,
+            compare_job: None,
         };
         app.load_icons(&cc.egui_ctx);
         app.rebuild_bindings();
@@ -923,7 +928,7 @@ impl App {
         let mut pasted: Option<String> = None;
         let bindings = self.bindings.clone();
         let capturing = matches!(self.dialog, Some(Dialog::Options(ref o)) if o.capturing.is_some());
-        if capturing || self.confirm.is_some() {
+        if capturing || self.confirm.is_some() || self.compare_job.is_some() {
             return;
         }
         // An embedded compare window under the pointer handles its own keys (arrows, Alt+arrows,

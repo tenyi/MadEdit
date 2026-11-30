@@ -373,7 +373,7 @@ impl App {
         }
         // Keys are ignored on the first frame, whose Enter may be the one that opened the dialog,
         // and while a confirmation on top of it takes them.
-        let ignore_keys = opened || self.confirm.is_some();
+        let ignore_keys = opened || self.confirm.is_some() || self.compare_job.is_some();
         // Esc cancels like the close button, unless it is closing a drop-down list or the
         // Options dialog is waiting for a shortcut to bind.
         let capturing = matches!(&dlg, Dialog::Options(st) if st.capturing.is_some());
@@ -1858,6 +1858,28 @@ impl App {
                     }
                 }
             }
+            Confirm::LargeCompare { paths, binary, big } => {
+                let mut choice = None;
+                let name = crate::core::display_path(big);
+                let body = self.tf("confirm.large_compare_body", "「{q}」超過 10 MiB，比較可能需要較長的時間，將在背景進行。仍要比較嗎？", None, Some(&name));
+                modal.show(ctx, |ui| {
+                    confirm_body(ui, opened, self.t("confirm.large_compare_title", "檔案較大"), &[&body]);
+                    footer(ui, |ui| {
+                        if primary_button(ui, self.t("btn.compare_anyway", "仍要比較")).clicked() {
+                            choice = Some(true);
+                        }
+                        if ui.button(self.t("btn.cancel", "取消")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                            choice = Some(false);
+                        }
+                    });
+                });
+                if let Some(c) = choice {
+                    keep = false;
+                    if c {
+                        self.start_compare_job(paths.clone(), *binary);
+                    }
+                }
+            }
         }
         if keep && self.confirm.is_none() {
             self.confirm = Some(confirm);
@@ -1872,6 +1894,25 @@ impl App {
             }
         }
         self.shown_confirm = self.confirm.as_ref().map(|_| kind);
+    }
+
+    /// The modal shown while a large comparison runs in the background (see
+    /// `App::start_compare_job`). Returns true when it is cancelled: its Cancel button, Escape,
+    /// or a click outside it.
+    pub(super) fn compare_progress(&self, ctx: &egui::Context, names: &str) -> bool {
+        let mut cancel = false;
+        let resp = egui::Modal::new(egui::Id::unique("compare-progress")).show(ctx, |ui| {
+            confirm_body(ui, false, self.t("cmp.running", "比較中…"), &[names]);
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(self.t("cmp.running_hint", "正在背景比較檔案，請稍候"));
+            });
+            footer(ui, |ui| {
+                cancel = ui.button(self.t("btn.cancel", "取消")).clicked();
+            });
+        });
+        cancel || resp.should_close()
     }
 
     /// 存檔；若關閉流程正等待這份文件存檔，成功後接續關閉

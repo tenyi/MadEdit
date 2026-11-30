@@ -21,6 +21,8 @@ const REFRESH_DELAY: f64 = 0.3;
 
 /// Both files are held in memory, so larger ones are refused.
 const MAX_COMPARE_SIZE: u64 = 256 * 1024 * 1024;
+/// Larger files are compared only after a warning, and then in the background.
+const WARN_COMPARE_SIZE: u64 = 10 * 1024 * 1024;
 const BYTES_PER_ROW: usize = 16;
 /// Only the start of a very long line is drawn; the diff still compares all of it.
 const MAX_DRAWN_CHARS: usize = 2000;
@@ -1153,10 +1155,38 @@ fn moved_at(moved: &[Range<usize>], off: usize) -> bool {
 
 impl App {
     /// Starts a comparison from the Compare dialog. Returns false (with a message) when a file
-    /// could not be read.
+    /// could not be read, or when a file above `WARN_COMPARE_SIZE` first asks for confirmation
+    /// (`Confirm::LargeCompare`, which then compares in the background).
     pub(super) fn start_compare(&mut self, left: &str, right: &str, binary: bool) -> bool {
         let paths = [PathBuf::from(left.trim()), PathBuf::from(right.trim())];
-        match self.load_compare(&paths, binary) {
+        // A file over the limit is refused at once below, without the warning.
+        let sizes = paths.each_ref().map(|p| std::fs::metadata(p).ok().filter(|m| m.is_file()).map(|m| m.len()));
+        if sizes.iter().all(|s| s.is_none_or(|n| n <= MAX_COMPARE_SIZE))
+            && let Some(big) = (0..2).find(|&i| sizes[i].is_some_and(|n| n > WARN_COMPARE_SIZE))
+        {
+            self.confirm = Some(super::Confirm::LargeCompare { big: paths[big].clone(), paths, binary });
+            return false;
+        }
+        let result = self.load_compare(&paths, binary);
+        self.finish_compare(result)
+    }
+
+    /// Compares in the background (after the large-file warning); a modal shows that it is
+    /// running until it finishes or is cancelled (see `show_compare`).
+    pub(super) fn start_compare_job(&mut self, paths: [PathBuf; 2], binary: bool) {
+        let names = format!("{} ↔ {}", file_name(&crate::core::display_path(&paths[0])), file_name(&crate::core::display_path(&paths[1])));
+        let input = self.compare_input(&paths, binary);
+        let (tx, rx) = std::sync::mpsc::channel();
+        // A cancelled job's thread still finishes; its result is then dropped unread.
+        std::thread::spawn(move || {
+            let _ = tx.send(input.run());
+        });
+        self.compare_job = Some(CompareJob { names, rx });
+    }
+
+    /// Shows a finished comparison, or says why it failed. Returns whether it is shown.
+    fn finish_compare(&mut self, result: Result<CompareView, CompareError>) -> bool {
+        match result {
             Ok(view) => {
                 if view.is_identical() {
                     self.set_status(self.t("cmp.identical", "兩個檔案內容相同"));
@@ -1183,6 +1213,11 @@ impl App {
     /// Compares two files, taking a side's lines (and encoding details) from its tab when it is
     /// open as text.
     fn load_compare(&self, paths: &[PathBuf; 2], binary: bool) -> Result<CompareView, CompareError> {
+        self.compare_input(paths, binary).run()
+    }
+
+    /// What comparing `paths` takes from the open tabs, copied so it can run on another thread.
+    fn compare_input(&self, paths: &[PathBuf; 2], binary: bool) -> CompareInput {
         let open = [0, 1].map(|i| self.text_tab(&paths[i]).map(|t| &self.tabs[t].doc));
         let open_lines = open.map(|d| d.map(|d| d.editor.lines.clone()));
         // A tab with mixed newlines does not keep each line's terminator: not compared.
@@ -1193,24 +1228,8 @@ impl App {
                 NewLineFormat::Mac => Eol::Cr,
             })
         });
-        let mut view = CompareView::load([&paths[0], &paths[1]], binary, open_lines, open_eols, self.compare_text_options(), &self.open_options())?;
-        // A side taken from a tab is matched by that tab's own path from now on: it may be
-        // spelled differently from the canonical path (Save As keeps the dialog's spelling).
-        for (side, doc) in open.iter().enumerate() {
-            if let Some(p) = doc.and_then(|d| d.path.clone()) {
-                view.resolved[side] = p;
-            }
-        }
-        view.sources = self.compare_sources(&view);
-        view.seen = view.sources;
-        if !view.is_binary() {
-            for (side, doc) in open.into_iter().enumerate() {
-                if let Some(d) = doc {
-                    view.set_info(side, text_info(d.encoding.name(), d.has_bom, Some(d.newline)));
-                }
-            }
-        }
-        Ok(view)
+        let tabs = open.map(|d| d.and_then(|d| Some((d.path.clone()?, text_info(d.encoding.name(), d.has_bom, Some(d.newline)), d.version))));
+        CompareInput { paths: paths.clone(), binary, open_lines, open_eols, text: self.compare_text_options(), opts: self.open_options(), tabs }
     }
 
     /// The tab showing a compared side as text, matched by path without asking the file
@@ -1376,6 +1395,7 @@ impl App {
 
     /// Shows the compare window (its own native window where the backend supports it).
     pub fn show_compare(&mut self, ctx: &egui::Context) {
+        self.show_compare_job(ctx);
         // A compared tab was edited, undone, opened or closed: compare again once the changes
         // pause, rather than on every keystroke.
         let now = ctx.input(|i| i.time);
@@ -1414,6 +1434,90 @@ impl App {
                 self.set_compare_text_options(o);
             }
         }
+    }
+}
+
+impl App {
+    /// A background comparison: shows its result once it arrives, and until then a modal
+    /// saying it is running, which cancels it on its Cancel button, Escape or a click outside.
+    fn show_compare_job(&mut self, ctx: &egui::Context) {
+        let Some(job) = self.compare_job.as_ref() else { return };
+        match job.rx.try_recv() {
+            Ok(result) => {
+                self.compare_job = None;
+                // As when compared at once: a shown result closes the Compare dialog.
+                if self.finish_compare(result) && matches!(self.dialog, Some(super::Dialog::Compare { .. })) {
+                    self.dialog = None;
+                    self.focus_editor = true;
+                }
+                return;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                // The worker ended without a result (it panicked).
+                self.compare_job = None;
+                let title = self.t("cmp.fail", "無法比較檔案").to_string();
+                let text = self.t("cmp.job_failed", "比較時發生錯誤").to_string();
+                self.message(&title, text);
+                return;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+        let names = job.names.clone();
+        if self.compare_progress(ctx, &names) {
+            self.compare_job = None;
+            self.set_status(self.t("cmp.cancelled", "已取消比較"));
+        }
+    }
+}
+
+/// What a comparison takes from the open tabs, captured on the UI thread so the comparison
+/// itself can run on another one (`App::start_compare_job`).
+struct CompareInput {
+    paths: [PathBuf; 2],
+    binary: bool,
+    open_lines: [Option<Vec<String>>; 2],
+    open_eols: [Option<Eol>; 2],
+    text: TextOptions,
+    opts: OpenOptions,
+    /// Per side open as text: its tab's path, encoding details and document version.
+    tabs: [Option<(PathBuf, String, u64)>; 2],
+}
+
+impl CompareInput {
+    fn run(self) -> Result<CompareView, CompareError> {
+        let Self { paths, binary, open_lines, open_eols, text, opts, tabs } = self;
+        let mut view = CompareView::load([&paths[0], &paths[1]], binary, open_lines, open_eols, text, &opts)?;
+        // A side taken from a tab is matched by that tab's own path from now on: it may be
+        // spelled differently from the canonical path (Save As keeps the dialog's spelling).
+        // Its version is the one compared, so edits made meanwhile compare again.
+        for (side, tab) in tabs.into_iter().enumerate() {
+            if let Some((path, info, version)) = tab {
+                view.resolved[side] = path;
+                view.sources[side] = Some(version);
+                if !view.is_binary() {
+                    view.set_info(side, info);
+                }
+            }
+        }
+        view.seen = view.sources;
+        Ok(view)
+    }
+}
+
+/// A comparison of large files running in the background.
+pub struct CompareJob {
+    /// The two file names, shown while it runs.
+    names: String,
+    rx: std::sync::mpsc::Receiver<Result<CompareView, CompareError>>,
+}
+
+#[cfg(test)]
+impl CompareJob {
+    /// A job that never finishes, for tests of the running modal; dropping the returned
+    /// sender ends it as failed.
+    pub fn pending(names: &str) -> (Self, std::sync::mpsc::Sender<Result<CompareView, CompareError>>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        (Self { names: names.to_string(), rx }, tx)
     }
 }
 

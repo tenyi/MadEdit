@@ -1869,6 +1869,7 @@ fn test_confirmations_keep_their_buttons_on_a_small_window() {
         (Confirm::CreateNew { path: std::path::PathBuf::from("/tmp/x-new.txt") }, "建立"),
         (Confirm::Message { title: "t".into(), text: "long ".repeat(200) }, "確定"),
         (Confirm::ProportionalFont, "關閉等寬模式"),
+        (Confirm::LargeCompare { paths: [path.clone().unwrap(), path.clone().unwrap()], binary: false, big: path.clone().unwrap() }, "仍要比較"),
     ];
     for (confirm, button) in cases {
         h.state_mut().confirm = Some(confirm);
@@ -4672,4 +4673,92 @@ fn test_compare_binary_and_unreadable_files() {
     assert!(h.state().compare.as_ref().is_some_and(|v| v.is_binary()));
     h.run_steps(2);
     assert!(h.query_all_by(|n| n.value().is_some_and(|l| l.contains("1 個位元組不同"))).next().is_some());
+}
+
+#[test]
+fn test_compare_large_files_warn_then_compare_in_the_background() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.bin");
+    let b = dir.path().join("b.bin");
+    let mut data = vec![0u8; 10 * 1024 * 1024 + 1];
+    std::fs::write(&a, &data).unwrap();
+    data[100] = 1;
+    std::fs::write(&b, &data).unwrap();
+    let mut h = harness();
+    h.state_mut().pending.push(C::CompareBinary);
+    h.run_steps(3);
+    if let Some(Dialog::Compare { left, right, .. }) = &mut h.state_mut().dialog {
+        *left = a.display().to_string();
+        *right = b.display().to_string();
+    }
+    h.run_steps(2);
+    click_button(&mut h, "比較");
+    assert!(matches!(&h.state().confirm, Some(Confirm::LargeCompare { big, binary: true, .. }) if big == &a), "a file over 10 MiB asks first");
+    assert!(h.state().compare.is_none() && h.state().compare_job.is_none());
+    // Escape cancels the warning only: the Compare dialog stays open.
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().confirm.is_none() && h.state().compare_job.is_none());
+    assert!(matches!(h.state().dialog, Some(Dialog::Compare { .. })), "the dialog stays open after cancelling the warning");
+    click_button(&mut h, "比較");
+    click_button(&mut h, "仍要比較");
+    assert!(h.state().confirm.is_none());
+    let start = std::time::Instant::now();
+    while h.state().compare.is_none() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(120), "the background comparison did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        h.run_steps(1);
+    }
+    assert!(h.state().compare_job.is_none());
+    assert!(h.state().dialog.is_none(), "the dialog closes once the result is shown");
+    h.run_steps(2);
+    assert!(h.query_all_by(|n| n.value().is_some_and(|l| l.contains("1 個位元組不同"))).next().is_some());
+}
+
+#[test]
+fn test_compare_running_modal_cancels_and_reports_a_failed_worker() {
+    let mut h = harness();
+    let (job, tx) = super::compare::CompareJob::pending("a.bin ↔ b.bin");
+    h.state_mut().compare_job = Some(job);
+    h.run_steps(3);
+    let shown = |h: &Harness<'static, App>, text: &str| h.query_all_by(|n| n.label().or(n.value()).is_some_and(|l| l.contains(text))).next().is_some();
+    assert!(shown(&h, "比較中…") && shown(&h, "a.bin ↔ b.bin"), "the modal names the files being compared");
+    // The modal is centred in the window (1000 × 700).
+    let title = h.query_all_by(|n| n.label().or(n.value()).as_deref() == Some("比較中…")).next().unwrap().rect();
+    let cancel = h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("取消")).rect();
+    let centre = egui::pos2((title.left() + cancel.right()) / 2.0, (title.top() + cancel.bottom()) / 2.0);
+    assert!((centre.x - 500.0).abs() < 30.0 && (centre.y - 350.0).abs() < 40.0, "modal centred, got {centre:?}");
+    // Shortcuts do not reach the editor behind the modal.
+    h.state_mut().pending.clear();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::N);
+    h.run_steps(2);
+    assert_eq!(h.state().tabs.len(), 1, "Ctrl+N is ignored while comparing");
+    click_button(&mut h, "取消");
+    assert!(h.state().compare_job.is_none() && h.state().compare.is_none());
+    assert!(h.state().status.as_ref().is_some_and(|(s, _)| s == "已取消比較"));
+    drop(tx);
+    // Escape cancels too.
+    let (job, _tx) = super::compare::CompareJob::pending("x ↔ y");
+    h.state_mut().compare_job = Some(job);
+    h.run_steps(3);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().compare_job.is_none());
+    // A worker that ends without a result (a panic) reports an error.
+    let (job, tx) = super::compare::CompareJob::pending("x ↔ y");
+    h.state_mut().compare_job = Some(job);
+    h.run_steps(2);
+    drop(tx);
+    h.run_steps(2);
+    assert!(h.state().compare_job.is_none());
+    assert!(matches!(&h.state().confirm, Some(Confirm::Message { text, .. }) if text == "比較時發生錯誤"));
+    // On a small window its Cancel button stays reachable.
+    let mut h = Harness::builder().allow_missing_glyphs().with_size([400.0, 300.0]).build_eframe(|cc| App::new(cc, Vec::new(), None));
+    h.state_mut().settings.ui_language = crate::core::settings::UiLanguage::ZhTw;
+    h.run_steps(3);
+    let (job, _tx) = super::compare::CompareJob::pending("a-rather-long-file-name.bin ↔ another-long-file-name.bin");
+    h.state_mut().compare_job = Some(job);
+    h.run_steps(4);
+    let r = h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("取消")).rect();
+    assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0)).contains_rect(r), "取消 at {r:?} is off screen");
 }
