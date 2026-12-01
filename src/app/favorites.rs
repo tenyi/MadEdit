@@ -1040,15 +1040,22 @@ pub(crate) fn group_row(
             painter.rect_filled(rect, 4.0, hover_fill);
         }
         let y = rect.center().y;
+        // 箭頭懸停高亮（同 MTT 側欄）：指針落在行首箭頭熱區時用強文字色，表達「可點」。
+        let arrow_zone = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + indent, rect.top()),
+            egui::pos2(rect.left() + indent + ARROW_ZONE_WIDTH, rect.bottom()),
+        );
+        let arrow_color = if ui.rect_contains_pointer(arrow_zone) { strong } else { weak };
         let arrow = painter.text(
             egui::pos2(rect.left() + indent + 6.0, y),
             egui::Align2::LEFT_CENTER,
             if expanded { "▾" } else { "▸" },
             egui::FontId::proportional(12.0),
-            weak,
+            arrow_color,
         );
         // 圖示在箭頭與名稱之間（None 時佔 0 寬，版面與原一致）
-        let icon_w = paint_row_icon(ui, egui::pos2(arrow.right() + 11.0, y), icon);
+        // 圖示與箭頭之間留 16 px：太近會讓人覺得點箭頭容易誤觸圖示。
+        let icon_w = paint_row_icon(ui, egui::pos2(arrow.right() + 16.0, y), icon);
         let x = arrow.right() + 4.0 + icon_w;
         let count_galley = (count > 0).then(|| {
             painter.layout_no_wrap(count.to_string(), egui::FontId::proportional(11.0), weak)
@@ -1078,17 +1085,20 @@ pub(crate) fn group_row(
     response
 }
 
+/// Width of the row-leading arrow hot zone (MFC tree semantics).
+const ARROW_ZONE_WIDTH: f32 = 15.0;
+
 /// Whether a click landed in the row's leading arrow zone (MFC tree semantics: only that
 /// zone toggles expand/collapse; clicks on the label are inert). Mirrors the proven
 /// helper in MTT's `sidebar_panel/list.rs`: `clicked()` pre-check plus a 15 px zone at
 /// the row's left edge (after the indent), tested against `pointer.latest_pos()`.
-fn clicked_arrow(ui: &egui::Ui, response: &egui::Response, indent: f32) -> bool {
+pub(crate) fn clicked_arrow(ui: &egui::Ui, response: &egui::Response, indent: f32) -> bool {
     if !response.clicked() {
         return false;
     }
     let arrow_zone = egui::Rect::from_min_max(
         egui::pos2(response.rect.left() + indent, response.rect.top()),
-        egui::pos2(response.rect.left() + indent + 15.0, response.rect.bottom()),
+        egui::pos2(response.rect.left() + indent + ARROW_ZONE_WIDTH, response.rect.bottom()),
     );
     ui.input(|input| {
         input
