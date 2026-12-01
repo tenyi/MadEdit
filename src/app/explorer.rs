@@ -12,8 +12,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use super::favorites::{self, ROW_HEIGHT};
 use super::App;
+use super::favorites::{self, ROW_HEIGHT};
 
 /// 每層樹節點的縮排步進。
 const INDENT_STEP: f32 = 24.0;
@@ -143,7 +143,11 @@ impl Explorer {
                     Entry { name, dir }
                 })
                 .collect();
-            out.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+            out.sort_by(|a, b| {
+                b.dir
+                    .cmp(&a.dir)
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            });
             out
         });
         self.listed.insert(dir.to_path_buf(), read);
@@ -167,13 +171,26 @@ impl Explorer {
                     let meta = e.metadata().ok();
                     let dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
                     let modified = meta.as_ref().and_then(|m| m.modified().ok()).map(|t| {
-                        t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+                        t.duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs() as i64)
+                            .unwrap_or(0)
                     });
-                    let size = (!dir).then(|| meta.as_ref().and_then(|m| m.len().into())).flatten();
-                    FileRow { name, dir, modified, size }
+                    let size = (!dir)
+                        .then(|| meta.as_ref().and_then(|m| m.len().into()))
+                        .flatten();
+                    FileRow {
+                        name,
+                        dir,
+                        modified,
+                        size,
+                    }
                 })
                 .collect();
-            out.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+            out.sort_by(|a, b| {
+                b.dir
+                    .cmp(&a.dir)
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            });
             out
         });
         self.meta.insert(dir.to_path_buf(), read);
@@ -189,8 +206,15 @@ impl Explorer {
         settings.explorer.split = self.split;
         settings.explorer.ratio = self.ratio;
         settings.explorer.filter = self.filter_applied.clone();
-        settings.explorer.selected = self.selected.as_ref().map(|p| p.to_string_lossy().into_owned());
-        settings.explorer.expanded = self.expanded.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        settings.explorer.selected = self
+            .selected
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned());
+        settings.explorer.expanded = self
+            .expanded
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
         settings.explorer.sort_column = self.sort_column;
         settings.explorer.sort_descending = self.sort_descending;
         settings.explorer.col_widths = self.col_widths.to_vec();
@@ -203,11 +227,20 @@ impl Explorer {
         self.filter = settings.explorer.filter.clone();
         self.filter_applied = settings.explorer.filter.clone();
         self.selected = settings.explorer.selected.as_ref().map(PathBuf::from);
-        self.expanded = settings.explorer.expanded.iter().map(PathBuf::from).collect();
+        self.expanded = settings
+            .explorer
+            .expanded
+            .iter()
+            .map(PathBuf::from)
+            .collect();
         self.sort_column = settings.explorer.sort_column.min(3);
         self.sort_descending = settings.explorer.sort_descending;
         if settings.explorer.col_widths.len() == 4 {
-            for (dst, src) in self.col_widths.iter_mut().zip(settings.explorer.col_widths.iter()) {
+            for (dst, src) in self
+                .col_widths
+                .iter_mut()
+                .zip(settings.explorer.col_widths.iter())
+            {
                 *dst = src.max(0.0);
             }
         }
@@ -239,13 +272,28 @@ impl App {
             } else {
                 apply_tip.clone()
             };
-            let clicked = super::form::icon_button(ui, egui::Button::new(">").selected(active), &tip, &apply_tip).clicked();
+            let clicked = super::form::icon_button(
+                ui,
+                egui::Button::new(">").selected(active),
+                &tip,
+                &apply_tip,
+            )
+            .clicked();
             if enter || clicked {
                 self.explorer.apply_filter();
                 state_changed = true;
             }
-            let split = ui.checkbox(&mut self.explorer.split, "").on_hover_text(&split_tip);
-            split.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), self.explorer.split, &split_tip));
+            let split = ui
+                .checkbox(&mut self.explorer.split, "")
+                .on_hover_text(&split_tip);
+            split.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::Role::CheckBox,
+                    ui.is_enabled(),
+                    self.explorer.split,
+                    &split_tip,
+                )
+            });
             if split.changed() {
                 state_changed = true;
                 // 開啟分欄時確保已有選中資料夾（沒有則退回磁碟機根）。
@@ -268,7 +316,10 @@ impl App {
             let tree_h = (total * self.explorer.ratio).clamp(80.0, total - 110.0);
             self.explorer_tree(ui, &mut action, Some(tree_h));
             let split_tip = self.t("ex.split_tip", "拖曳調整上下高度").to_string();
-            let (srect, sresp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 7.0), egui::Sense::click_and_drag());
+            let (srect, sresp) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), 7.0),
+                egui::Sense::click_and_drag(),
+            );
             // 與左側停靠欄拖拽一致的調整游標風格（垂直方向）
             let sresp = sresp.on_hover_cursor(egui::CursorIcon::ResizeVertical);
             if sresp.dragged() {
@@ -287,17 +338,30 @@ impl App {
                 } else {
                     ui.visuals().widgets.noninteractive.bg_stroke
                 };
-                ui.painter().line_segment([egui::pos2(srect.left(), srect.center().y), egui::pos2(srect.right(), srect.center().y)], stroke);
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(srect.left(), srect.center().y),
+                        egui::pos2(srect.right(), srect.center().y),
+                    ],
+                    stroke,
+                );
             }
             sresp.on_hover_text(split_tip);
             // 列表區以剩餘矩形為界，避免超出面板底部（否則橫向捲軸會被裁掉）
             let rest = ui.available_rect_before_wrap();
-            let mut list_ui = ui.new_child(egui::UiBuilder::new().id_salt("ex-list-area").max_rect(rest));
+            let mut list_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt("ex-list-area")
+                    .max_rect(rest),
+            );
             self.explorer_list(&mut list_ui, &mut action);
         }
 
         // 狀態有變（選中位置、展開節點、篩選、分欄、比例、排序）→ 寫回設定即時保存。
-        let moved_selection = matches!(action, Action::Select(_) | Action::Enter(_) | Action::Focus(_));
+        let moved_selection = matches!(
+            action,
+            Action::Select(_) | Action::Enter(_) | Action::Focus(_)
+        );
         match action {
             Action::None => {}
             Action::Select(p) => {
@@ -343,13 +407,21 @@ impl App {
         let unreadable = self.t("ex.unreadable", "（無法讀取）");
         // 內容以自然寬度排版（長路徑、深縮排撐開），兩個方向都可捲動；
         // 捲軸用 egui 預設的 floating 樣式（滑鼠靠近才現形，界面更乾淨）。
-        let mut area = egui::ScrollArea::both().id_salt("ex-tree").auto_shrink([false, false]);
+        let mut area = egui::ScrollArea::both()
+            .id_salt("ex-tree")
+            .auto_shrink([false, false]);
         if let Some(h) = max_height {
             area = area.max_height(h);
         }
         area.show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            let mut stack: Vec<(PathBuf, f32)> = self.explorer.roots().into_iter().rev().map(|p| (p, 0.0)).collect();
+            let mut stack: Vec<(PathBuf, f32)> = self
+                .explorer
+                .roots()
+                .into_iter()
+                .rev()
+                .map(|p| (p, 0.0))
+                .collect();
             while let Some((path, indent)) = stack.pop() {
                 // 只在展開時讀取目錄內容（懶載入）。
                 if self.explorer.expanded.contains(&path) {
@@ -369,9 +441,23 @@ impl App {
                     None if indent == 0.0 => favorites::RowIcon::Drive,
                     None => favorites::RowIcon::Folder,
                 };
-                let icon_slot = if matches!(icon, favorites::RowIcon::None) { 0.0 } else { 20.0 };
+                let icon_slot = if matches!(icon, favorites::RowIcon::None) {
+                    0.0
+                } else {
+                    20.0
+                };
                 let natural = indent + 6.0 + 12.0 + 4.0 + icon_slot + text_width(ui, &name) + 14.0;
-                let resp = favorites::group_row(ui, &name, 0, expanded, selected, indent, &icon, Some(natural), false);
+                let resp = favorites::group_row(
+                    ui,
+                    &name,
+                    0,
+                    expanded,
+                    selected,
+                    indent,
+                    &icon,
+                    Some(natural),
+                    false,
+                );
                 // Explorer keeps its old row-click semantics: anywhere on the row selects and
                 // toggles the directory. Only the File View tree splits arrow zone from row body.
                 if resp.clicked() {
@@ -403,8 +489,19 @@ impl App {
                                     Some(t) => favorites::RowIcon::Tex(t),
                                     None => favorites::RowIcon::File,
                                 };
-                                let leaf_natural = leaf_indent + 6.0 + 20.0 + text_width(ui, &e.name) + 14.0;
-                                let (fresp, _) = favorites::item_row(ui, &e.name, leaf_indent, false, false, "", &icon, Some(leaf_natural), false);
+                                let leaf_natural =
+                                    leaf_indent + 6.0 + 20.0 + text_width(ui, &e.name) + 14.0;
+                                let (fresp, _) = favorites::item_row(
+                                    ui,
+                                    &e.name,
+                                    leaf_indent,
+                                    false,
+                                    false,
+                                    "",
+                                    &icon,
+                                    Some(leaf_natural),
+                                    false,
+                                );
                                 if fresp.clicked() {
                                     *action = Action::Open(leaf_path);
                                 }
@@ -412,8 +509,10 @@ impl App {
                         }
                     }
                     None => {
-                        let w = (indent + 18.0 + text_width(ui, &unreadable) + 14.0).max(ui.available_width());
-                        let (rect, _) = ui.allocate_exact_size(egui::vec2(w, ROW_HEIGHT), egui::Sense::hover());
+                        let w = (indent + 18.0 + text_width(ui, &unreadable) + 14.0)
+                            .max(ui.available_width());
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(w, ROW_HEIGHT), egui::Sense::hover());
                         ui.painter().text(
                             egui::pos2(rect.left() + indent + 18.0, rect.center().y),
                             egui::Align2::LEFT_CENTER,
@@ -452,9 +551,18 @@ impl App {
         // 欄位寬度：可由表頭邊界以滑鼠拖拽調整（記入設定）；
         // 名稱欄未手動調整過（0）時取最長檔名的自然寬度（上限 600）。
         let full_w = ui.available_width();
-        let (auto_date, auto_type, auto_size) = (self.explorer.col_widths[1], self.explorer.col_widths[2], self.explorer.col_widths[3]);
+        let (auto_date, auto_type, auto_size) = (
+            self.explorer.col_widths[1],
+            self.explorer.col_widths[2],
+            self.explorer.col_widths[3],
+        );
         // 影印一份，避免在繪製閉包內同時可變借用 self（圖示快取）與不可變借用快取。
-        let rows_owned: Option<Vec<FileRow>> = self.explorer.meta.get(&selected).and_then(|e| e.as_ref()).cloned();
+        let rows_owned: Option<Vec<FileRow>> = self
+            .explorer
+            .meta
+            .get(&selected)
+            .and_then(|e| e.as_ref())
+            .cloned();
         let rows = rows_owned.as_ref();
         let mut max_name = 120.0_f32;
         if let Some(list) = rows {
@@ -462,7 +570,11 @@ impl App {
                 max_name = max_name.max(text_width(ui, &r.name) + 28.0);
             }
         }
-        let name_w = if self.explorer.col_widths[0] > 0.0 { self.explorer.col_widths[0] } else { max_name.min(600.0) };
+        let name_w = if self.explorer.col_widths[0] > 0.0 {
+            self.explorer.col_widths[0]
+        } else {
+            max_name.min(600.0)
+        };
         let date_w = auto_date;
         let type_w = auto_type;
         let size_w = auto_size;
@@ -472,9 +584,21 @@ impl App {
         // 表頭固定在垂直捲動之外（列表上下捲動時不跟著動）；
         // 水平方向依列表目前的捲動偏移平移繪製（用上一幀偏移，誤差一幀不可見）。
         let offset = self.explorer.list_offset;
-        let columns = [(0u8, name_w, name_header), (1, date_w, date_header), (2, type_w, type_header), (3, size_w, size_header)];
-        let (hrect, hresp) = ui.allocate_exact_size(egui::vec2(full_w, ROW_HEIGHT), egui::Sense::click());
-        hresp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, format!("{name_header}|{date_header}|{type_header}|{size_header}")));
+        let columns = [
+            (0u8, name_w, name_header),
+            (1, date_w, date_header),
+            (2, type_w, type_header),
+            (3, size_w, size_header),
+        ];
+        let (hrect, hresp) =
+            ui.allocate_exact_size(egui::vec2(full_w, ROW_HEIGHT), egui::Sense::click());
+        hresp.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::accesskit::Role::Button,
+                true,
+                format!("{name_header}|{date_header}|{type_header}|{size_header}"),
+            )
+        });
         if hresp.clicked() {
             if let Some(px) = hresp.interact_pointer_pos() {
                 // 指標位置換算成內容座標（加上橫向偏移）
@@ -499,8 +623,22 @@ impl App {
         for (idx, w, title) in columns {
             let sorted = self.explorer.sort_column == idx;
             let tint = if sorted { sort_color } else { weak };
-            let arrow = if sorted { if self.explorer.sort_descending { " ▼" } else { " ▲" } } else { "" };
-            header_painter.text(egui::pos2(x + 2.0, hrect.center().y), egui::Align2::LEFT_CENTER, format!("{title}{arrow}"), egui::FontId::proportional(12.0), tint);
+            let arrow = if sorted {
+                if self.explorer.sort_descending {
+                    " ▼"
+                } else {
+                    " ▲"
+                }
+            } else {
+                ""
+            };
+            header_painter.text(
+                egui::pos2(x + 2.0, hrect.center().y),
+                egui::Align2::LEFT_CENTER,
+                format!("{title}{arrow}"),
+                egui::FontId::proportional(12.0),
+                tint,
+            );
             x += w;
         }
         // 欄位邊界：拖拽調整欄寬（滑鼠移到邊界時游標變成左右箭頭，與停靠欄一致）。
@@ -514,7 +652,11 @@ impl App {
                 egui::vec2(6.0, hrect.height()),
             );
             let resp = ui
-                .interact(handle, hresp.id.with(("col-resize", i)), egui::Sense::click_and_drag())
+                .interact(
+                    handle,
+                    hresp.id.with(("col-resize", i)),
+                    egui::Sense::click_and_drag(),
+                )
                 .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
             if resp.dragged() {
                 let next = (*w + resp.drag_delta().x).max(40.0);
@@ -530,35 +672,65 @@ impl App {
         // 內容區：雙軸捲動（長檔名靠橫向捲軸看全）；高度以剩餘空間為上限，
         // 捲軸用預設 floating 樣式；捲動偏移回寫給下一幀表頭。
         let list_h = ui.available_height();
-        let out = egui::ScrollArea::both().id_salt("ex-list").auto_shrink([false, false]).max_height(list_h).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
+        let out = egui::ScrollArea::both()
+            .id_salt("ex-list")
+            .auto_shrink([false, false])
+            .max_height(list_h)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
                 // 排序：資料夾永遠在前；欄內依 sort_column 升降冪。副本排序，不動快取。
                 let mut sorted: Vec<&FileRow> = rows.into_iter().flatten().collect();
                 sorted.sort_by(|a, b| {
                     let cmp = match self.explorer.sort_column {
                         1 => a.modified.cmp(&b.modified),
                         2 => {
-                            let ka = if a.dir { folder_type.to_string() } else { std::path::Path::new(&a.name).extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default() };
-                            let kb = if b.dir { folder_type.to_string() } else { std::path::Path::new(&b.name).extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default() };
+                            let ka = if a.dir {
+                                folder_type.to_string()
+                            } else {
+                                std::path::Path::new(&a.name)
+                                    .extension()
+                                    .map(|e| e.to_string_lossy().to_uppercase())
+                                    .unwrap_or_default()
+                            };
+                            let kb = if b.dir {
+                                folder_type.to_string()
+                            } else {
+                                std::path::Path::new(&b.name)
+                                    .extension()
+                                    .map(|e| e.to_string_lossy().to_uppercase())
+                                    .unwrap_or_default()
+                            };
                             ka.cmp(&kb)
                         }
                         3 => a.size.cmp(&b.size),
                         _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
                     };
-                    let primary = if self.explorer.sort_descending { cmp.reverse() } else { cmp };
+                    let primary = if self.explorer.sort_descending {
+                        cmp.reverse()
+                    } else {
+                        cmp
+                    };
                     // 資料夾恆在檔案前（升降冪只影響各群組內的順序）。
                     b.dir.cmp(&a.dir).then_with(|| primary)
                 });
                 // 「…」上層資料夾列：放在所有排序列之前，點擊回上一層。
-                let parent = selected.parent().filter(|p| p != &selected).map(PathBuf::from);
+                let parent = selected
+                    .parent()
+                    .filter(|p| p != &selected)
+                    .map(PathBuf::from);
                 if parent.is_some() {
                     let full_rect = egui::Rect::from_min_size(
                         egui::pos2(ui.clip_rect().left(), ui.cursor().top()),
                         egui::vec2(content_w, ROW_HEIGHT),
                     );
                     if ui.is_rect_visible(full_rect) {
-                        let (row_rect, resp) = ui.allocate_exact_size(egui::vec2(content_w, ROW_HEIGHT), egui::Sense::click());
-                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, ".."));
+                        let (row_rect, resp) = ui.allocate_exact_size(
+                            egui::vec2(content_w, ROW_HEIGHT),
+                            egui::Sense::click(),
+                        );
+                        resp.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, "..")
+                        });
                         let visuals = ui.visuals();
                         let hover_fill = visuals.widgets.hovered.weak_bg_fill;
                         let text_color = visuals.text_color();
@@ -566,7 +738,11 @@ impl App {
                             ui.painter().rect_filled(row_rect, 2.0, hover_fill);
                         }
                         // 「…」固定用向量資料夾圖示（上層可能是磁碟機根，無 Shell 圖示場景）。
-                        let icon_slot = favorites::paint_row_icon(ui, egui::pos2(row_rect.left() + 14.0, row_rect.center().y), &favorites::RowIcon::Folder);
+                        let icon_slot = favorites::paint_row_icon(
+                            ui,
+                            egui::pos2(row_rect.left() + 14.0, row_rect.center().y),
+                            &favorites::RowIcon::Folder,
+                        );
                         ui.painter().text(
                             egui::pos2(row_rect.left() + 6.0 + icon_slot, row_rect.center().y),
                             egui::Align2::LEFT_CENTER,
@@ -605,23 +781,44 @@ impl App {
                         }
                         for row in &sorted {
                             let filtered = self.explorer.filtered();
-                            if !row.dir && filtered && !glob_match(&row.name, &self.explorer.filter_applied) {
+                            if !row.dir
+                                && filtered
+                                && !glob_match(&row.name, &self.explorer.filter_applied)
+                            {
                                 continue;
                             }
                             // 可見性只按縱向判斷：內容可能比視口寬（橫向捲動），
                             // 不能因 x 超出而漏畫整列。
                             let row_top = egui::pos2(ui.clip_rect().left(), ui.cursor().top());
-                            let full_rect = egui::Rect::from_min_size(row_top, egui::vec2(content_w, ROW_HEIGHT));
-                            if ui.cursor().top() + ROW_HEIGHT < ui.clip_rect().top() || ui.cursor().top() > ui.clip_rect().bottom() {
+                            let full_rect = egui::Rect::from_min_size(
+                                row_top,
+                                egui::vec2(content_w, ROW_HEIGHT),
+                            );
+                            if ui.cursor().top() + ROW_HEIGHT < ui.clip_rect().top()
+                                || ui.cursor().top() > ui.clip_rect().bottom()
+                            {
                                 // 仍需推進版面游標，否則捲動計算錯亂。
                                 ui.allocate_rect(full_rect, egui::Sense::hover());
                                 continue;
                             }
-                            let (row_rect, resp) = ui.allocate_exact_size(egui::vec2(content_w, ROW_HEIGHT), egui::Sense::click());
-                            resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, &row.name));
+                            let (row_rect, resp) = ui.allocate_exact_size(
+                                egui::vec2(content_w, ROW_HEIGHT),
+                                egui::Sense::click(),
+                            );
+                            resp.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::accesskit::Role::Button,
+                                    true,
+                                    &row.name,
+                                )
+                            });
                             let visuals = ui.visuals();
                             if resp.hovered() {
-                                ui.painter().rect_filled(row_rect, 2.0, visuals.widgets.hovered.weak_bg_fill);
+                                ui.painter().rect_filled(
+                                    row_rect,
+                                    2.0,
+                                    visuals.widgets.hovered.weak_bg_fill,
+                                );
                             }
                             let color = visuals.text_color();
                             let x0 = row_rect.left() + 6.0;
@@ -632,24 +829,85 @@ impl App {
                             let tex = self.shell_icons.get(ui.ctx(), &row_str, row.dir);
                             let icon = match &tex {
                                 Some(t) => favorites::RowIcon::Tex(t),
-                                None => if row.dir { favorites::RowIcon::Folder } else { favorites::RowIcon::File },
+                                None => {
+                                    if row.dir {
+                                        favorites::RowIcon::Folder
+                                    } else {
+                                        favorites::RowIcon::File
+                                    }
+                                }
                             };
-                            let icon_slot = favorites::paint_row_icon(ui, egui::pos2(x0 + 9.0, y), &icon);
+                            let icon_slot =
+                                favorites::paint_row_icon(ui, egui::pos2(x0 + 9.0, y), &icon);
                             // 名稱（截斷至欄寬）
-                            let mut job = egui::text::LayoutJob { wrap: egui::text::TextWrapping::truncate_at_width(name_w - 12.0 - icon_slot), ..Default::default() };
-                            job.append(&row.name, 0.0, egui::TextFormat::simple(egui::TextStyle::Body.resolve(ui.style()), color));
+                            let mut job = egui::text::LayoutJob {
+                                wrap: egui::text::TextWrapping::truncate_at_width(
+                                    name_w - 12.0 - icon_slot,
+                                ),
+                                ..Default::default()
+                            };
+                            job.append(
+                                &row.name,
+                                0.0,
+                                egui::TextFormat::simple(
+                                    egui::TextStyle::Body.resolve(ui.style()),
+                                    color,
+                                ),
+                            );
                             let galley = ui.painter().layout_job(job);
-                            ui.painter().galley(egui::pos2(x0 + icon_slot, y - galley.size().y / 2.0), galley, color);
+                            ui.painter().galley(
+                                egui::pos2(x0 + icon_slot, y - galley.size().y / 2.0),
+                                galley,
+                                color,
+                            );
                             // 修改日期
-                            let date = row.modified.and_then(|s| chrono::DateTime::from_timestamp(s, 0)).map(|dt| dt.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_else(|| "-".into());
-                            ui.painter().text(egui::pos2(x0 + name_w, y), egui::Align2::LEFT_CENTER, date, egui::FontId::proportional(12.0), color);
+                            let date = row
+                                .modified
+                                .and_then(|s| chrono::DateTime::from_timestamp(s, 0))
+                                .map(|dt| {
+                                    dt.with_timezone(&chrono::Local)
+                                        .format("%Y-%m-%d %H:%M")
+                                        .to_string()
+                                })
+                                .unwrap_or_else(|| "-".into());
+                            ui.painter().text(
+                                egui::pos2(x0 + name_w, y),
+                                egui::Align2::LEFT_CENTER,
+                                date,
+                                egui::FontId::proportional(12.0),
+                                color,
+                            );
                             // 類型
-                            let ext = std::path::Path::new(&row.name).extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
-                            let kind = if row.dir { folder_type.to_string() } else if ext.is_empty() { file_type.to_string() } else { ext };
-                            ui.painter().text(egui::pos2(x0 + name_w + date_w, y), egui::Align2::LEFT_CENTER, kind, egui::FontId::proportional(12.0), color);
+                            let ext = std::path::Path::new(&row.name)
+                                .extension()
+                                .map(|e| e.to_string_lossy().to_uppercase())
+                                .unwrap_or_default();
+                            let kind = if row.dir {
+                                folder_type.to_string()
+                            } else if ext.is_empty() {
+                                file_type.to_string()
+                            } else {
+                                ext
+                            };
+                            ui.painter().text(
+                                egui::pos2(x0 + name_w + date_w, y),
+                                egui::Align2::LEFT_CENTER,
+                                kind,
+                                egui::FontId::proportional(12.0),
+                                color,
+                            );
                             // 大小（人類可讀，右對齊）
-                            let size = row.size.map(|b| human_size(b)).unwrap_or_else(|| "-".into());
-                            ui.painter().text(egui::pos2(row_rect.right() - 6.0, y), egui::Align2::RIGHT_CENTER, size, egui::FontId::proportional(12.0), color);
+                            let size = row
+                                .size
+                                .map(|b| human_size(b))
+                                .unwrap_or_else(|| "-".into());
+                            ui.painter().text(
+                                egui::pos2(row_rect.right() - 6.0, y),
+                                egui::Align2::RIGHT_CENTER,
+                                size,
+                                egui::FontId::proportional(12.0),
+                                color,
+                            );
 
                             let path = selected.join(&row.name);
                             if resp.clicked() && !row.dir {
@@ -666,7 +924,7 @@ impl App {
                         }
                     }
                 }
-        });
+            });
         // 回寫橫向偏移，下一幀表頭跟著列表一起平移。
         self.explorer.list_offset = out.state.clamped_offset().x;
     }
@@ -675,7 +933,11 @@ impl App {
 /// 量測一段文字在目前樣式下的自然寬度（像素）。
 fn text_width(ui: &egui::Ui, text: &str) -> f32 {
     ui.painter()
-        .layout_no_wrap(text.to_string(), egui::TextStyle::Body.resolve(ui.style()), ui.visuals().text_color())
+        .layout_no_wrap(
+            text.to_string(),
+            egui::TextStyle::Body.resolve(ui.style()),
+            ui.visuals().text_color(),
+        )
         .size()
         .x
 }

@@ -19,6 +19,7 @@
 #   MadEdit-<版本>-linux-<架構>/
 #     MadEdit                  執行檔（已 strip）
 #     dictionaries/            拼字字典（en_US 已內嵌，其餘執行時載入）
+#     theme-notices/           Bundled theme attribution and licenses
 #     madedit.desktop          桌面整合項目
 #     madedit-icon.png         圖示
 #     install.sh               安裝到 ~/.local（或以 PREFIX 指定）
@@ -58,11 +59,11 @@ fi
 STAGE="${OUT_DIR}/${NAME}"
 
 # --- 建置 -----------------------------------------------------------------
-(cd "${ROOT}" && cargo zigbuild --release --locked --target "${TARGET}.${GLIBC}")
+(cd "${ROOT}" && cargo fmt --check && cargo zigbuild --release --locked --target "${TARGET}.${GLIBC}")
 BIN="${ROOT}/target/${TARGET}/release/${APP_NAME}"
 
 rm -rf "${STAGE}"
-mkdir -p "${STAGE}/dictionaries"
+mkdir -p "${STAGE}/dictionaries" "${STAGE}/theme-notices"
 
 # --- 內容 -----------------------------------------------------------------
 cp "${BIN}" "${STAGE}/${APP_NAME}"
@@ -72,6 +73,7 @@ elif command -v strip >/dev/null 2>&1 && [[ "$(uname)" == "Linux" ]]; then
     strip "${STAGE}/${APP_NAME}" || true
 fi
 cp "${ROOT}"/assets/dictionaries/* "${STAGE}/dictionaries/"
+cp "${ROOT}"/assets/themes/LICENSE* "${ROOT}/assets/themes/README.md" "${STAGE}/theme-notices/"
 
 # --- 選配：dprint 格式化工具（「帶 DPRINT」版） ---
 FORMATTER_NOTE="未附帶格式化工具：Tools > dprint 格式化需要 PATH 上的 dprint，或改用 -dprint 版的發行包。"
@@ -106,10 +108,10 @@ APP_DIR="${PREFIX}/lib/madedit"
 
 mkdir -p "${APP_DIR}" "${PREFIX}/bin" \
          "${PREFIX}/share/applications" "${PREFIX}/share/icons/hicolor/48x48/apps"
-rm -rf "${APP_DIR}/dictionaries"
+rm -rf "${APP_DIR}/dictionaries" "${APP_DIR}/theme-notices"
 # install 會先移除舊檔再寫入，程式執行中也能升級（cp 會因「文字檔忙碌中」失敗）
 install -m 755 "${SRC}/MadEdit" "${APP_DIR}/MadEdit"
-cp -r "${SRC}/dictionaries" "${APP_DIR}/"
+cp -r "${SRC}/dictionaries" "${SRC}/theme-notices" "${APP_DIR}/"
 # 「帶 DPRINT」版：格式化工具與執行檔放同一層（core/dprint.rs 會在 current_exe 旁找 formatters/）
 if [[ -d "${SRC}/formatters" ]]; then
     rm -rf "${APP_DIR}/formatters"

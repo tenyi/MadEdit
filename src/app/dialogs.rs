@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Key, RichText};
 
-use super::commands::{self, plain_label, C};
+use super::commands::{self, C, plain_label};
 use super::favorites::FavTarget;
 use super::form;
 use super::i18n::{self, Lang};
@@ -10,7 +10,10 @@ use super::{App, Confirm};
 use crate::core::document::EditKind;
 use crate::core::encoding::{self, ALL_ENCODINGS};
 use crate::core::model::EditMode;
-use crate::core::settings::{OpenViewMode, PrintOptions, Settings, ThemeChoice, UiLanguage, WidthOptions};
+use crate::core::settings::{
+    DEFAULT_EDITOR_FONT_SIZE, DEFAULT_UI_FONT_SIZE, OpenViewMode, PrintOptions, Settings,
+    SortOptions, ThemeChoice, ThemeColors, UiLanguage, WidthOptions, theme_presets,
+};
 use crate::core::spell;
 use crate::core::syntax;
 use crate::core::textops::{self, WordCount};
@@ -45,13 +48,36 @@ fn enter_pressed(ui: &egui::Ui, ignore_keys: bool) -> bool {
 /// Accent-filled button for a dialog's main, safe action (OK, Save). Destructive choices such as
 /// Overwrite or Reload use `danger_button` instead, so they never look like the default.
 pub(super) fn primary_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    ui.add(egui::Button::new(RichText::new(text).color(egui::Color32::WHITE)).fill(form::ACCENT).stroke(egui::Stroke::NONE))
+    ui.add(
+        egui::Button::new(RichText::new(text).color(egui::Color32::WHITE))
+            .fill(form::ACCENT)
+            .stroke(egui::Stroke::NONE),
+    )
 }
 
 /// Button for a choice that throws work away (Don't Save, Overwrite, Clear), in the error colour.
 fn danger_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     let color = ui.visuals().error_fg_color;
     ui.add(egui::Button::new(RichText::new(text).color(color)))
+}
+
+/// Space between the parts of the Font dialog: filter, list, size card and note. Matches the
+/// space `form::section` leaves above a card.
+const FONT_DIALOG_GAP: f32 = form::SECTION_GAP;
+
+/// Width of a small button at the end of a form field, such as browse or history: every such
+/// button is this wide and as tall as the field, so the fields before them share one right edge.
+const FIELD_BUTTON_WIDTH: f32 = 30.0;
+
+/// A framed button at the end of a field row, as tall as the field, with `tip` as its tooltip
+/// and `name` as its screen reader name.
+fn field_button(ui: &mut egui::Ui, text: &str, tip: &str, name: &str) -> egui::Response {
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding.x = 4.0;
+        let size = egui::vec2(FIELD_BUTTON_WIDTH, ui.spacing().interact_size.y);
+        form::icon_button(ui, egui::Button::new(text).min_size(size), tip, name)
+    })
+    .inner
 }
 
 /// A dialog's button row below a separator, right-aligned like the Options dialog. `add` lays
@@ -63,14 +89,17 @@ fn footer<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.horizontal(|ui| {
         // Wider buttons, so short labels such as "OK" are still easy targets.
         ui.spacing_mut().button_padding.x = 16.0;
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add).inner
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add)
+            .inner
     })
     .inner
 }
 
 /// A dialog's content width: `width`, or less when the main window is narrower.
 fn dialog_width(ctx: &egui::Context, width: f32) -> f32 {
-    width.min(ctx.content_rect().width() - DIALOG_SIDE_MARGIN).max(240.0)
+    width
+        .min(ctx.content_rect().width() - DIALOG_SIDE_MARGIN)
+        .max(240.0)
 }
 
 /// A dialog's content above its footer. It scrolls when the main window is too short for it,
@@ -80,7 +109,11 @@ fn dialog_body<R>(ui: &mut egui::Ui, opened: bool, add: impl FnOnce(&mut egui::U
     let max_height = (ui.ctx().content_rect().height() - DIALOG_CHROME_HEIGHT).max(80.0);
     // Without the minimum, the window's sizing pass squeezes the area to the default window
     // height and pushes the footer out of the window.
-    let mut area = egui::ScrollArea::vertical().id_salt("dialog-body").auto_shrink([false, true]).min_scrolled_height(max_height).max_height(max_height);
+    let mut area = egui::ScrollArea::vertical()
+        .id_salt("dialog-body")
+        .auto_shrink([false, true])
+        .min_scrolled_height(max_height)
+        .max_height(max_height);
     if opened {
         area = area.vertical_scroll_offset(0.0);
     }
@@ -91,7 +124,11 @@ fn dialog_body<R>(ui: &mut egui::Ui, opened: bool, add: impl FnOnce(&mut egui::U
 /// resizes its dialog.
 fn list_card(ui: &mut egui::Ui, id: &str, height: f32, add: impl FnOnce(&mut egui::Ui)) {
     form::card(ui, egui::Margin::same(4), |ui| {
-        let area = egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).min_scrolled_height(height).max_height(height);
+        let area = egui::ScrollArea::vertical()
+            .id_salt(id)
+            .auto_shrink([false, false])
+            .min_scrolled_height(height)
+            .max_height(height);
         area.show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             add(ui);
@@ -135,38 +172,99 @@ pub struct OptionsState {
     pub capturing: Option<C>,
     selected: Option<C>,
     filter: String,
-    /// Theme and language last seen in the live settings (defaults until the first frame, when
-    /// the draft is a fresh copy anyway). The View menu and toolbar can change them while this
-    /// non-modal dialog is open; the draft follows those changes unless the user already picked
-    /// a different value here, so OK / Apply cannot revert them.
-    live_theme: ThemeChoice,
-    live_language: UiLanguage,
+    /// Appearance chosen with the theme editor's Preview switch. While the Theme Editor page is
+    /// shown, the whole interface follows it; it is never saved.
+    theme_preview_dark: Option<bool>,
+    syntax_preview: syntax::SyntaxCache,
+}
+
+impl OptionsState {
+    pub(super) fn edited<T: PartialEq>(&self, field: impl Fn(&Settings) -> &T) -> Option<&T> {
+        let draft = field(self.draft.as_ref()?);
+        (draft != field(self.base.as_ref()?)).then_some(draft)
+    }
+
+    /// The appearance the Theme Editor page previews, while that page is shown.
+    pub(super) fn previewed_appearance(&self) -> Option<bool> {
+        (self.tab == OPTIONS_THEME_TAB)
+            .then_some(self.theme_preview_dark)
+            .flatten()
+    }
+
+    pub(super) fn set_preview_appearance(&mut self, dark: Option<bool>) {
+        self.theme_preview_dark = dark;
+    }
+
+    pub(super) fn theme_editor() -> Self {
+        Self {
+            tab: OPTIONS_THEME_TAB,
+            ..Self::default()
+        }
+    }
 }
 
 pub enum Dialog {
     Options(Box<OptionsState>),
-    Font { filter: String, family: String, size: f32 },
+    Font {
+        filter: String,
+        family: String,
+        size: f32,
+    },
     PageSetup,
-    RecentFiles { filter: String },
-    Width { full: bool },
+    RecentFiles {
+        filter: String,
+    },
+    /// Convert to half/full width by options. The switches edit `draft`, which is saved to the
+    /// settings only by Convert, so Cancel leaves them as they were.
+    Width {
+        full: bool,
+        draft: WidthOptions,
+    },
     InsertNumbers,
-    Sort,
-    FindInFiles { query: String, replacement: String },
-    TempMacro { script: String, error: Option<String> },
-    Highlighting,
+    /// Sort options. The controls edit `draft`, which is saved to the settings only by Sort,
+    /// so Cancel leaves them as they were.
+    Sort {
+        draft: SortOptions,
+    },
+    FindInFiles {
+        query: String,
+        replacement: String,
+    },
+    TempMacro {
+        script: String,
+        error: Option<String>,
+    },
     SourceFormatter,
     PurgeHistories,
-    ConvertEncoding { encoding: String, bom: bool },
+    ConvertEncoding {
+        encoding: String,
+        bom: bool,
+    },
     WordCount(WordCount, bool),
     /// Tools > Compare Files: the two paths, and whether to compare bytes.
-    Compare { left: String, right: String, binary: bool },
-    WindowList,
+    Compare {
+        left: String,
+        right: String,
+        binary: bool,
+    },
+    /// Window > Window List: the filter typed above the list.
+    WindowList {
+        filter: String,
+    },
     /// 收藏面板：新增群組、重新命名群組或檔案項目
-    FavoriteName { target: FavTarget, value: String, invalid: bool },
+    FavoriteName {
+        target: FavTarget,
+        value: String,
+        invalid: bool,
+    },
     /// `copied_at` is when "Copy info" was last clicked (egui time), for a short confirmation.
-    About { copied_at: Option<f64> },
+    About {
+        copied_at: Option<f64>,
+    },
     /// Help > Keyboard Shortcuts: the current bindings grouped by menu, with a filter.
-    Shortcuts { filter: String },
+    Shortcuts {
+        filter: String,
+    },
 }
 
 /// Fixed size of the Options dialog's sidebar and page area, so switching pages never resizes
@@ -175,6 +273,7 @@ const OPTIONS_SIZE: egui::Vec2 = egui::vec2(720.0, 440.0);
 
 /// Index of the Keys tab in the Options dialog, opened from Help > Keyboard Shortcuts.
 pub(super) const OPTIONS_KEYS_TAB: usize = 4;
+pub(super) const OPTIONS_THEME_TAB: usize = 6;
 
 /// Seconds the About dialog shows "Copied" after "Copy info".
 const COPIED_SECONDS: f64 = 2.0;
@@ -192,9 +291,9 @@ const SHORTCUTS_TWO_COLUMN_WIDTH: f32 = 560.0;
 /// and margins.
 const OPTIONS_CHROME_HEIGHT: f32 = 120.0;
 
-/// Height the Keyboard Shortcuts dialog needs around its list: title bar, filter row,
-/// separators, footer buttons and margins.
-const SHORTCUTS_CHROME_HEIGHT: f32 = 160.0;
+/// Height the Keyboard Shortcuts dialog needs around its list: title bar, filter row, the
+/// list's card, separators, footer buttons and margins.
+const SHORTCUTS_CHROME_HEIGHT: f32 = 170.0;
 
 /// Height a list dialog (Font, Recent Files, Window List, Temporary Macro) needs around its
 /// list: title bar, filter or hint, footer buttons and margins.
@@ -234,17 +333,59 @@ const COMMAND_SECTIONS: &[(C, &str, &str)] = &[
 
 /// The compare window's keys (Tools > Compare Files), listed in Help > Keyboard Shortcuts.
 /// `undo` is how the undo key is written on this platform (Ctrl+Z, ⌘Z).
-fn compare_window_keys(lang: super::i18n::Lang, undo: &str) -> Vec<(String, Vec<egui::KeyboardShortcut>)> {
+fn compare_window_keys(
+    lang: super::i18n::Lang,
+    undo: &str,
+) -> Vec<(String, Vec<egui::KeyboardShortcut>)> {
     use egui::{Key, KeyboardShortcut as K, Modifiers as M};
-    let t = |key: &str, zh: &'static str| super::i18n::fill(super::i18n::translate(lang, key, zh), None, Some(undo));
+    let t = |key: &str, zh: &'static str| {
+        super::i18n::fill(super::i18n::translate(lang, key, zh), None, Some(undo))
+    };
     vec![
-        (t("cmp.next", "下一個差異"), vec![K::new(M::ALT, Key::ArrowDown), K::new(M::NONE, Key::F8)]),
-        (t("cmp.prev", "上一個差異"), vec![K::new(M::ALT, Key::ArrowUp), K::new(M::SHIFT, Key::F8)]),
-        (t("keys.cmp_merge_right", "合併到右側（未開啟的檔案會在分頁中開啟，變更未儲存，可用 {q} 復原）"), vec![K::new(M::ALT, Key::ArrowRight)]),
-        (t("keys.cmp_merge_left", "合併到左側（未開啟的檔案會在分頁中開啟，變更未儲存，可用 {q} 復原）"), vec![K::new(M::ALT, Key::ArrowLeft)]),
-        (t("keys.cmp_scroll", "捲動"), vec![K::new(M::NONE, Key::ArrowUp), K::new(M::NONE, Key::ArrowDown), K::new(M::NONE, Key::PageUp), K::new(M::NONE, Key::PageDown)]),
-        (t("keys.cmp_hscroll", "水平捲動"), vec![K::new(M::NONE, Key::ArrowLeft), K::new(M::NONE, Key::ArrowRight), K::new(M::NONE, Key::Home), K::new(M::NONE, Key::End)]),
-        (t("keys.cmp_ends", "到開頭／結尾"), vec![K::new(M::COMMAND, Key::Home), K::new(M::COMMAND, Key::End)]),
+        (
+            t("cmp.next", "下一個差異"),
+            vec![K::new(M::ALT, Key::ArrowDown), K::new(M::NONE, Key::F8)],
+        ),
+        (
+            t("cmp.prev", "上一個差異"),
+            vec![K::new(M::ALT, Key::ArrowUp), K::new(M::SHIFT, Key::F8)],
+        ),
+        (
+            t(
+                "keys.cmp_merge_right",
+                "合併到右側（未開啟的檔案會在分頁中開啟，變更未儲存，可用 {q} 復原）",
+            ),
+            vec![K::new(M::ALT, Key::ArrowRight)],
+        ),
+        (
+            t(
+                "keys.cmp_merge_left",
+                "合併到左側（未開啟的檔案會在分頁中開啟，變更未儲存，可用 {q} 復原）",
+            ),
+            vec![K::new(M::ALT, Key::ArrowLeft)],
+        ),
+        (
+            t("keys.cmp_scroll", "捲動"),
+            vec![
+                K::new(M::NONE, Key::ArrowUp),
+                K::new(M::NONE, Key::ArrowDown),
+                K::new(M::NONE, Key::PageUp),
+                K::new(M::NONE, Key::PageDown),
+            ],
+        ),
+        (
+            t("keys.cmp_hscroll", "水平捲動"),
+            vec![
+                K::new(M::NONE, Key::ArrowLeft),
+                K::new(M::NONE, Key::ArrowRight),
+                K::new(M::NONE, Key::Home),
+                K::new(M::NONE, Key::End),
+            ],
+        ),
+        (
+            t("keys.cmp_ends", "到開頭／結尾"),
+            vec![K::new(M::COMMAND, Key::Home), K::new(M::COMMAND, Key::End)],
+        ),
         (t("btn.close", "關閉"), vec![K::new(M::NONE, Key::Escape)]),
     ]
 }
@@ -268,7 +409,10 @@ fn command_sections() -> Vec<usize> {
     commands::ALL
         .iter()
         .map(|&c| {
-            if COMMAND_SECTIONS.get(section + 1).is_some_and(|&(first, _, _)| first == c) {
+            if COMMAND_SECTIONS
+                .get(section + 1)
+                .is_some_and(|&(first, _, _)| first == c)
+            {
                 section += 1;
             }
             section
@@ -295,7 +439,11 @@ fn column_split(heights: &[usize]) -> usize {
 
 /// The path with the home directory shown as "~", so copied info does not reveal the user name.
 pub(super) fn tilde_path(path: &std::path::Path) -> String {
-    match dirs::home_dir().and_then(|home| path.strip_prefix(home).ok().map(std::path::Path::to_path_buf)) {
+    match dirs::home_dir().and_then(|home| {
+        path.strip_prefix(home)
+            .ok()
+            .map(std::path::Path::to_path_buf)
+    }) {
         Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
         None => path.display().to_string(),
     }
@@ -311,38 +459,96 @@ fn print_options_ui(ui: &mut egui::Ui, p: &mut PrintOptions, lang: Lang) {
         s.toggle(t("print.eol", "列印行尾字元"), &mut p.end_of_line);
         s.toggle(t("print.tabs", "列印 Tab 字元"), &mut p.tab_chars);
         s.toggle(t("print.spaces", "列印空白字元"), &mut p.space_chars);
-        let choices = [(0, t("print.none", "無")), (1, t("print.first", "第一頁")), (2, t("print.every", "每頁"))];
-        s.row(t("print.hex_header", "十六進位模式位移標頭："), |ui| form::segmented(ui, &mut p.hex_offset_header, &choices));
+        let choices = [
+            (0, t("print.none", "無")),
+            (1, t("print.first", "第一頁")),
+            (2, t("print.every", "每頁")),
+        ];
+        s.row(
+            t("print.hex_header", "十六進位模式位移標頭："),
+            |ui| form::segmented(ui, &mut p.hex_offset_header, &choices),
+        );
     });
+    let parts = [
+        t("print.left", "左"),
+        t("print.center", "中"),
+        t("print.right", "右"),
+    ];
     form::section(ui, t("print.sec.header_footer", "頁首與頁尾"), |s| {
         s.toggle(t("print.header", "頁首"), &mut p.header);
-        s.body(|ui| three_fields(ui, p.header, [&mut p.header_left, &mut p.header_center, &mut p.header_right]));
+        s.body(|ui| {
+            three_fields(
+                ui,
+                p.header,
+                t("print.header", "頁首"),
+                parts,
+                [
+                    &mut p.header_left,
+                    &mut p.header_center,
+                    &mut p.header_right,
+                ],
+            )
+        });
         s.toggle(t("print.footer", "頁尾"), &mut p.footer);
-        s.body(|ui| three_fields(ui, p.footer, [&mut p.footer_left, &mut p.footer_center, &mut p.footer_right]));
-        s.note(t("print.vars", "變數：%f 檔名　%p 路徑　%n 頁碼　%s 總頁數　%d 日期　%t 時間"));
+        s.body(|ui| {
+            three_fields(
+                ui,
+                p.footer,
+                t("print.footer", "頁尾"),
+                parts,
+                [
+                    &mut p.footer_left,
+                    &mut p.footer_center,
+                    &mut p.footer_right,
+                ],
+            )
+        });
+        // Apart from the footer fields: the variables are for the header too.
+        s.space(6.0);
+        s.note(t(
+            "print.vars",
+            "變數：%f 檔名　%p 路徑　%n 頁碼　%s 總頁數　%d 日期　%t 時間",
+        ));
     });
 }
 
-/// The left, centre and right parts of a page header or footer, sharing the row equally.
-fn three_fields(ui: &mut egui::Ui, enabled: bool, fields: [&mut String; 3]) {
+/// The left, centre and right parts of a page header or footer, sharing the row equally. Each
+/// shows its part (`parts`) as placeholder text and is named "`name` part" for screen readers.
+fn three_fields(
+    ui: &mut egui::Ui,
+    enabled: bool,
+    name: &str,
+    parts: [&str; 3],
+    fields: [&mut String; 3],
+) {
     ui.add_enabled_ui(enabled, |ui| {
         ui.horizontal(|ui| {
             let width = ((ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0).floor();
-            for field in fields {
-                ui.add(egui::TextEdit::singleline(field).desired_width(width));
+            for (field, part) in fields.into_iter().zip(parts) {
+                ui.add(
+                    egui::TextEdit::singleline(field)
+                        .desired_width(width)
+                        .hint_text(part),
+                )
+                .accessible_name(format!("{} {part}", form::bare(name)));
             }
         });
     });
 }
 
 fn encoding_combo(ui: &mut egui::Ui, id: &str, value: &mut String) {
-    egui::ComboBox::from_id_salt(id).selected_text(value.as_str()).width(200.0).show_ui(ui, |ui| {
-        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-            for &e in ALL_ENCODINGS {
-                ui.selectable_value(value, e.to_string(), e);
-            }
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(value.as_str())
+        .width(200.0)
+        .show_ui(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .show(ui, |ui| {
+                    for &e in ALL_ENCODINGS {
+                        ui.selectable_value(value, e.to_string(), e);
+                    }
+                });
         });
-    });
 }
 
 fn width_options_ui(ui: &mut egui::Ui, w: &mut WidthOptions, lang: Lang) {
@@ -377,57 +583,111 @@ impl App {
         // Esc cancels like the close button, unless it is closing a drop-down list or the
         // Options dialog is waiting for a shortcut to bind.
         let capturing = matches!(&dlg, Dialog::Options(st) if st.capturing.is_some());
-        let escape = !ignore_keys && !capturing && !egui::Popup::is_any_open(ctx) && ctx.input(|i| i.key_pressed(Key::Escape));
+        let escape = !ignore_keys
+            && !capturing
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.input(|i| i.key_pressed(Key::Escape));
         let mut open = true;
         let mut close = escape;
         // Set when a dialog hands over to another one (About → Shortcuts → Options > Keys).
         let mut switch_to: Option<Dialog> = None;
         match &mut dlg {
             Dialog::Options(st) => self.options_dialog(ctx, st, &mut open),
-            Dialog::Font { filter, family, size } => {
+            Dialog::Font {
+                filter,
+                family,
+                size,
+            } => {
                 let filter_hint = form::bare(self.t("font.filter", "篩選：")).to_string();
-                let l_auto = self.t("font.auto", "（自動選擇等寬字型）");
+                // Named like the editor font choice in Options > General.
+                let l_auto = self.tf(
+                    "opt.font_auto",
+                    "自動（{q}）",
+                    None,
+                    Some(super::fonts::BUNDLED_EDITOR_FAMILY),
+                );
+                let l_reset = self.t("opt.reset_editor_font_size", "重設編輯區字型大小");
                 let l_no_fonts = self.t("font.none", "沒有符合的字型");
                 let l_size = self.t("font.size", "大小：");
                 let l_cjk = self.t("font.cjk", "中文、日文等字元若字型中沒有，會自動以系統的 CJK 字型補字。比例字型請搭配關閉「等寬模式」。");
                 let (l_ok, l_cancel) = (self.t("btn.ok", "確定"), self.t("btn.cancel", "取消"));
-                let fit = fit_to_window(ctx, egui::vec2(440.0, 260.0), LIST_DIALOG_CHROME_HEIGHT + FONT_DIALOG_EXTRA_HEIGHT);
+                let fit = fit_to_window(
+                    ctx,
+                    egui::vec2(440.0, 260.0),
+                    LIST_DIALOG_CHROME_HEIGHT + FONT_DIALOG_EXTRA_HEIGHT,
+                );
                 let mut apply = false;
-                dialog_window(ctx, self.t("dlg.font", "字型")).open(&mut open).resizable(false).show(ctx, |ui| {
-                    begin_dialog(ui, fit.x);
-                    let field = form::search_field(ui, filter, &filter_hint);
-                    if opened {
-                        field.request_focus();
-                    }
-                    ui.add_space(6.0);
-                    list_card(ui, "fonts", fit.y, |ui| {
-                        let f = filter.to_lowercase();
-                        if f.is_empty() && form::list_row(ui, egui::Role::Button, family.is_empty(), l_auto, "").clicked() {
-                            family.clear();
+                dialog_window(ctx, self.t("dlg.font", "字型"))
+                    .open(&mut open)
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        begin_dialog(ui, fit.x);
+                        let field = form::search_field(ui, filter, &filter_hint);
+                        if opened {
+                            field.request_focus();
                         }
-                        let mut any = f.is_empty();
-                        for name in self.fonts.families.iter().filter(|n| f.is_empty() || n.to_lowercase().contains(&f)) {
-                            any = true;
-                            if form::list_row(ui, egui::Role::Button, name == family, name, "").clicked() {
-                                *family = name.clone();
+                        // One gap between every part, the same one `form::section` leaves
+                        // above the size card.
+                        ui.add_space(FONT_DIALOG_GAP);
+                        list_card(ui, "fonts", fit.y, |ui| {
+                            let f = filter.to_lowercase();
+                            if f.is_empty()
+                                && form::list_row(
+                                    ui,
+                                    egui::Role::Button,
+                                    family.is_empty(),
+                                    &l_auto,
+                                    "",
+                                )
+                                .clicked()
+                            {
+                                family.clear();
                             }
-                        }
-                        if !any {
-                            empty_list(ui, l_no_fonts);
-                        }
+                            let mut any = f.is_empty();
+                            for name in self
+                                .fonts
+                                .families
+                                .iter()
+                                .filter(|n| f.is_empty() || n.to_lowercase().contains(&f))
+                            {
+                                any = true;
+                                if form::list_row(ui, egui::Role::Button, name == family, name, "")
+                                    .clicked()
+                                {
+                                    *family = name.clone();
+                                }
+                            }
+                            if !any {
+                                empty_list(ui, l_no_fonts);
+                            }
+                        });
+                        form::section(ui, "", |s| {
+                            s.row(l_size, |ui| {
+                                // The same reset as the editor font size in Options.
+                                if form::icon_button(ui, egui::Button::new("↺"), l_reset, l_reset)
+                                    .clicked()
+                                {
+                                    *size = DEFAULT_EDITOR_FONT_SIZE;
+                                }
+                                let response = form::number_field(
+                                    ui,
+                                    egui::DragValue::new(size).range(6.0..=72.0).speed(0.5),
+                                );
+                                ui.ctx().accesskit_node_builder(response.id, |node| {
+                                    node.set_label(form::bare(l_size))
+                                });
+                            });
+                        });
+                        ui.add_space(FONT_DIALOG_GAP);
+                        hint(ui, l_cjk);
+                        footer(ui, |ui| {
+                            apply = primary_button(ui, l_ok).clicked()
+                                || enter_pressed(ui, ignore_keys);
+                            if ui.button(l_cancel).clicked() {
+                                close = true;
+                            }
+                        });
                     });
-                    ui.add_space(8.0);
-                    form::section(ui, "", |s| {
-                        s.row(l_size, |ui| ui.add(egui::DragValue::new(size).range(6.0..=72.0).speed(0.5)));
-                    });
-                    hint(ui, l_cjk);
-                    footer(ui, |ui| {
-                        apply = primary_button(ui, l_ok).clicked() || enter_pressed(ui, ignore_keys);
-                        if ui.button(l_cancel).clicked() {
-                            close = true;
-                        }
-                    });
-                });
                 if apply {
                     self.settings.font_family = family.clone();
                     self.settings.font_size = *size;
@@ -439,18 +699,24 @@ impl App {
                 let lang = self.ui_lang();
                 let l_browser = self.t("print.browser", "列印時會以瀏覽器開啟排版後的頁面，紙張大小與邊界請在瀏覽器的列印對話框中設定。");
                 let l_close = self.t("btn.close", "關閉");
-                dialog_window(ctx, self.t("dlg.page", "頁面設定")).open(&mut open).resizable(false).show(ctx, |ui| {
-                    begin_dialog(ui, dialog_width(ctx, PAGE_SETUP_WIDTH));
-                    dialog_body(ui, opened, |ui| {
-                        print_options_ui(ui, &mut self.settings.print, lang);
-                        hint(ui, l_browser);
+                dialog_window(ctx, self.t("dlg.page", "頁面設定"))
+                    .open(&mut open)
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        begin_dialog(ui, dialog_width(ctx, PAGE_SETUP_WIDTH));
+                        dialog_body(ui, opened, |ui| {
+                            print_options_ui(ui, &mut self.settings.print, lang);
+                            ui.add_space(form::SECTION_GAP);
+                            hint(ui, l_browser);
+                        });
+                        footer(ui, |ui| {
+                            if primary_button(ui, l_close).clicked()
+                                || enter_pressed(ui, ignore_keys)
+                            {
+                                close = true;
+                            }
+                        });
                     });
-                    footer(ui, |ui| {
-                        if primary_button(ui, l_close).clicked() || enter_pressed(ui, ignore_keys) {
-                            close = true;
-                        }
-                    });
-                });
             }
             Dialog::RecentFiles { filter } => {
                 let mut chosen = None;
@@ -458,82 +724,168 @@ impl App {
                 let l_no_recent = self.t("recent.empty", "還沒有最近使用的檔案");
                 let l_no_match = self.t("recent.none", "沒有符合的檔案");
                 let l_close = self.t("btn.close", "關閉");
+                let l_missing = self.t("confirm.create_title", "檔案不存在");
+                // The current tab's file is marked like the Window List's active tab.
+                let current = self.doc().path.clone();
                 let fit = fit_to_window(ctx, egui::vec2(560.0, 320.0), LIST_DIALOG_CHROME_HEIGHT);
-                dialog_window(ctx, self.t("dlg.recent", "最近使用的檔案")).open(&mut open).resizable(false).show(ctx, |ui| {
-                    begin_dialog(ui, fit.x);
-                    let field = form::search_field(ui, filter, &filter_hint);
-                    // Focused only when the dialog opens, so Tab can still move on to the list.
-                    if opened {
-                        field.request_focus();
-                    }
-                    ui.add_space(6.0);
-                    let f = filter.to_lowercase();
-                    let matches = |p: &std::path::PathBuf| f.is_empty() || p.display().to_string().to_lowercase().contains(&f);
-                    list_card(ui, "recent", fit.y, |ui| {
-                        if !self.settings.recent_files.iter().any(&matches) {
-                            empty_list(ui, if f.is_empty() { l_no_recent } else { l_no_match });
+                dialog_window(ctx, self.t("dlg.recent", "最近使用的檔案"))
+                    .open(&mut open)
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        begin_dialog(ui, fit.x);
+                        let field = form::search_field(ui, filter, &filter_hint);
+                        // Focused only when the dialog opens, so Tab can still move on to the list.
+                        if opened {
+                            field.request_focus();
                         }
-                        for p in self.settings.recent_files.iter().filter(|p| matches(p)) {
-                            // The file name, with its folder dimmed at the right.
-                            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string());
-                            let folder = p.parent().map(tilde_path).unwrap_or_default();
-                            if form::list_row(ui, egui::Role::Button, false, &name, &folder).on_hover_text(p.display().to_string()).clicked() {
-                                chosen = Some(p.clone());
+                        ui.add_space(6.0);
+                        let f = filter.to_lowercase();
+                        let matches = |p: &std::path::PathBuf| {
+                            f.is_empty() || p.display().to_string().to_lowercase().contains(&f)
+                        };
+                        list_card(ui, "recent", fit.y, |ui| {
+                            if !self.settings.recent_files.iter().any(&matches) {
+                                empty_list(
+                                    ui,
+                                    if f.is_empty() {
+                                        l_no_recent
+                                    } else {
+                                        l_no_match
+                                    },
+                                );
                             }
+                            for p in self.settings.recent_files.iter().filter(|p| matches(p)) {
+                                // The file name, with its folder dimmed at the right.
+                                let name = p
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| p.display().to_string());
+                                let folder = p.parent().map(tilde_path).unwrap_or_default();
+                                // A missing file is dimmed but still opens: its drive may only be
+                                // disconnected, and opening it explains what is wrong.
+                                let missing = !p.exists();
+                                let tip = if missing {
+                                    format!("{}\n{l_missing}", p.display())
+                                } else {
+                                    p.display().to_string()
+                                };
+                                if form::faded_list_row(
+                                    ui,
+                                    egui::Role::Button,
+                                    current.as_ref() == Some(p),
+                                    missing,
+                                    &name,
+                                    &folder,
+                                )
+                                .on_hover_text(tip)
+                                .clicked()
+                                {
+                                    chosen = Some(p.clone());
+                                }
+                            }
+                        });
+                        // Enter in the filter opens the first match; Enter on a focused row opens that row.
+                        if chosen.is_none()
+                            && field.lost_focus()
+                            && ui.input(|i| i.key_pressed(Key::Enter))
+                        {
+                            chosen = self
+                                .settings
+                                .recent_files
+                                .iter()
+                                .find(|p| matches(p))
+                                .cloned();
                         }
+                        // Enter belongs to the filter (it opens the first match), so the
+                        // primary button closes on click only.
+                        footer(ui, |ui| {
+                            if primary_button(ui, l_close).clicked() {
+                                close = true;
+                            }
+                        });
                     });
-                    // Enter in the filter opens the first match; Enter on a focused row opens that row.
-                    if chosen.is_none() && field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                        chosen = self.settings.recent_files.iter().find(|p| matches(p)).cloned();
-                    }
-                    footer(ui, |ui| {
-                        if ui.button(l_close).clicked() {
-                            close = true;
-                        }
-                    });
-                });
                 if let Some(p) = chosen {
                     self.open_path(&p);
                     close = true;
                 }
             }
-            Dialog::FavoriteName { target, value, invalid } => {
+            Dialog::FavoriteName {
+                target,
+                value,
+                invalid,
+            } => {
                 let title = match *target {
                     FavTarget::NewGroup => self.t("dlg.fav_group", "新增收藏群組"),
                     FavTarget::Group(_) => self.t("dlg.fav_rename_group", "重新命名收藏群組"),
                     FavTarget::Item(..) => self.t("dlg.fav_rename_item", "重新命名收藏檔案"),
                 };
                 let l_name = self.t("fav.name", "名稱：");
-                let l_hint = self.t("fav.name_hint", "只會改變面板上顯示的名稱，不會更動磁碟上的檔案。");
+                let l_hint = self.t(
+                    "fav.name_hint",
+                    "只會改變面板上顯示的名稱，不會更動磁碟上的檔案。",
+                );
                 let l_required = self.t("fav.name_required", "名稱不能空白。");
                 let (l_ok, l_cancel) = (self.t("btn.ok", "確定"), self.t("btn.cancel", "取消"));
                 // 空白名稱對檔案項目代表恢復預設顯示，只有群組名稱必填。
                 let is_item = matches!(*target, FavTarget::Item(..));
                 let mut ok = false;
                 let mut field = None;
-                dialog_window(ctx, title).open(&mut open).resizable(false).show(ctx, |ui| {
-                    begin_dialog(ui, dialog_width(ctx, 420.0));
-                    form::section(ui, form::bare(l_name), |s| {
-                        field = Some(s.body(|ui| ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY))));
-                    });
-                    if opened
-                        && let Some(field) = field
-                    {
-                        field.request_focus();
-                    }
-                    if is_item {
-                        hint(ui, l_hint);
-                    }
-                    if *invalid {
-                        ui.add(egui::Label::new(RichText::new(l_required).color(ui.visuals().error_fg_color)).wrap());
-                    }
-                    footer(ui, |ui| {
-                        ok = primary_button(ui, l_ok).clicked() || enter_pressed(ui, ignore_keys);
-                        if ui.button(l_cancel).clicked() {
-                            close = true;
+                dialog_window(ctx, title)
+                    .open(&mut open)
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        begin_dialog(ui, dialog_width(ctx, 420.0));
+                        let name = form::bare(l_name);
+                        form::section(ui, name, |s| {
+                            field = Some(s.body(|ui| {
+                                let edit = ui
+                                    .add(
+                                        egui::TextEdit::singleline(value)
+                                            .desired_width(f32::INFINITY),
+                                    )
+                                    .accessible_name(name);
+                                // The blank-name error points at the field until it changes.
+                                if edit.changed() {
+                                    *invalid = false;
+                                }
+                                if *invalid {
+                                    let visuals = ui.visuals();
+                                    let width = visuals.widgets.active.bg_stroke.width.max(1.0);
+                                    ui.painter().rect_stroke(
+                                        edit.rect,
+                                        visuals.widgets.inactive.corner_radius,
+                                        egui::Stroke::new(width, visuals.error_fg_color),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                }
+                                edit
+                            }));
+                        });
+                        if opened && let Some(field) = field {
+                            field.request_focus();
                         }
+                        if is_item || *invalid {
+                            ui.add_space(form::SECTION_GAP);
+                        }
+                        if is_item {
+                            hint(ui, l_hint);
+                        }
+                        if *invalid {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(l_required).color(ui.visuals().error_fg_color),
+                                )
+                                .wrap(),
+                            );
+                        }
+                        footer(ui, |ui| {
+                            ok = primary_button(ui, l_ok).clicked()
+                                || enter_pressed(ui, ignore_keys);
+                            if ui.button(l_cancel).clicked() {
+                                close = true;
+                            }
+                        });
                     });
-                });
                 if ok {
                     if is_item || !value.trim().is_empty() {
                         self.apply_favorite_name(*target, value.as_str());
@@ -543,30 +895,64 @@ impl App {
                     }
                 }
             }
-            Dialog::Width { full } => {
+            Dialog::Width { full, draft } => {
                 let full = *full;
-                let title = if full { self.t("dlg.fullwidth", "依選項轉為全形") } else { self.t("dlg.halfwidth", "依選項轉為半形") };
+                let title = if full {
+                    self.t("dlg.fullwidth", "依選項轉為全形")
+                } else {
+                    self.t("dlg.halfwidth", "依選項轉為半形")
+                };
                 let lang = self.ui_lang();
-                let (l_ok, l_cancel) = (self.t("btn.ok", "確定"), self.t("btn.cancel", "取消"));
+                // Named like Convert Encoding's action: it changes the text, it does not just
+                // close the dialog.
+                let l_convert = self.t("enc.convert", "轉換");
+                let l_cancel = self.t("btn.cancel", "取消");
+                // Says what Convert will change, as nothing else in the dialog does.
+                let l_scope = if self.doc().editor.selection.is_empty() {
+                    self.t("width.scope_all", "未選取文字，將轉換整份文件。")
+                } else {
+                    self.t("width.scope_selection", "將轉換選取的文字。")
+                };
                 let mut convert = false;
-                dialog_window(ctx, title).open(&mut open).resizable(false).show(ctx, |ui| {
-                    begin_dialog(ui, dialog_width(ctx, 360.0));
-                    dialog_body(ui, opened, |ui| {
-                        width_options_ui(ui, &mut self.settings.width, lang);
+                dialog_window(ctx, title)
+                    .open(&mut open)
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        begin_dialog(ui, dialog_width(ctx, 360.0));
+                        dialog_body(ui, opened, |ui| {
+                            width_options_ui(ui, draft, lang);
+                            ui.add_space(form::SECTION_GAP);
+                            hint(ui, l_scope);
+                        });
+                        let any = draft.letters
+                            || draft.digits
+                            || draft.symbols
+                            || draft.space
+                            || draft.katakana;
+                        footer(ui, |ui| {
+                            let button = ui.add_enabled_ui(any, |ui| primary_button(ui, l_convert));
+                            convert =
+                                any && (button.inner.clicked() || enter_pressed(ui, ignore_keys));
+                            if ui.button(l_cancel).clicked() {
+                                close = true;
+                            }
+                        });
                     });
-                    footer(ui, |ui| {
-                        convert = primary_button(ui, l_ok).clicked() || enter_pressed(ui, ignore_keys);
-                        if ui.button(l_cancel).clicked() {
-                            close = true;
-                        }
-                    });
-                });
                 if convert {
-                    let o = self.settings.width.clone();
+                    self.settings.width = draft.clone();
+                    let o = draft.clone();
                     let text = self.doc().editor.selected_text();
                     let all = text.is_empty();
-                    let src = if all { self.doc().editor.lines.join("\n") } else { text };
-                    let out = if full { textops::to_fullwidth(&src, &o) } else { textops::to_halfwidth(&src, &o) };
+                    let src = if all {
+                        self.doc().editor.lines.join("\n")
+                    } else {
+                        text
+                    };
+                    let out = if full {
+                        textops::to_fullwidth(&src, &o)
+                    } else {
+                        textops::to_halfwidth(&src, &o)
+                    };
                     let doc = self.doc_mut();
                     if all {
                         doc.replace_all_text(&out);
@@ -584,85 +970,137 @@ impl App {
                 let l_count = self.t("num.count", "數量（無列塊選取時）：");
                 let l_format = self.t("num.format", "格式：");
                 let l_base = self.t("num.base", "進位：");
-                let bases = [(0, self.t("num.dec", "十進位")), (1, self.t("num.hex", "十六進位")), (2, self.t("num.oct", "八進位")), (3, self.t("num.bin", "二進位"))];
+                let bases = [
+                    (0, self.t("num.dec", "十進位")),
+                    (1, self.t("num.hex", "十六進位")),
+                    (2, self.t("num.oct", "八進位")),
+                    (3, self.t("num.bin", "二進位")),
+                ];
                 let l_affix = self.t("num.affix", "前綴／後綴：");
+                let l_prefix = self.t("num.prefix", "前綴");
+                let l_suffix = self.t("num.suffix", "後綴");
+                let l_values = self.t("num.values", "數字");
                 let l_upper = self.t("num.upper", "十六進位使用大寫");
                 let l_align = self.t("num.align", "對齊：");
-                let aligns = [(false, self.t("num.right", "靠右對齊")), (true, self.t("num.left", "靠左對齊"))];
+                let aligns = [
+                    (false, self.t("num.right", "靠右對齊")),
+                    (true, self.t("num.left", "靠左對齊")),
+                ];
                 let l_pad = self.t("num.pad", "前面補零");
-                let l_hint = self.t("num.hint", "列塊模式下會在矩形選取的每一行插入一個數字；否則自游標處起每行插入一個。");
+                let l_hint = self.t(
+                    "num.hint",
+                    "列塊模式下會在矩形選取的每一行插入一個數字；否則自游標處起每行插入一個。",
+                );
                 let (l_ok, l_cancel) = (self.t("btn.ok", "確定"), self.t("btn.cancel", "取消"));
                 let mut insert = false;
-                dialog_window(ctx, title).open(&mut open).resizable(false).show(ctx, |ui| {
-                    begin_dialog(ui, dialog_width(ctx, 440.0));
-                    dialog_body(ui, opened, |ui| {
-                        let n = &mut self.settings.numbers;
-                        form::section(ui, "", |s| {
-                            s.row(l_initial, |ui| ui.add(egui::DragValue::new(&mut n.initial)));
-                            s.row(l_step, |ui| ui.add(egui::DragValue::new(&mut n.step)));
-                            s.row(l_count, |ui| ui.add(egui::DragValue::new(&mut n.total).range(1..=1_000_000)));
-                        });
-                        form::section(ui, l_format, |s| {
-                            s.row(l_base, |ui| form::segmented(ui, &mut n.format, &bases));
-                            s.toggle(l_upper, &mut n.uppercase_hex);
-                            // Right to left: the suffix field first, so the prefix reads first.
-                            s.row(l_affix, |ui| {
-                                ui.add(egui::TextEdit::singleline(&mut n.postfix).desired_width(60.0));
-                                ui.add(egui::TextEdit::singleline(&mut n.prefix).desired_width(60.0));
+                dialog_window(ctx, title)
+                    .open(&mut open)
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        begin_dialog(ui, dialog_width(ctx, 440.0));
+                        dialog_body(ui, opened, |ui| {
+                            let n = &mut self.settings.numbers;
+                            form::section(ui, l_values, |s| {
+                                s.row(l_initial, |ui| {
+                                    form::number_field(ui, egui::DragValue::new(&mut n.initial))
+                                });
+                                s.row(l_step, |ui| {
+                                    form::number_field(ui, egui::DragValue::new(&mut n.step))
+                                });
+                                s.row(l_count, |ui| {
+                                    form::number_field(
+                                        ui,
+                                        egui::DragValue::new(&mut n.total).range(1..=1_000_000),
+                                    )
+                                });
                             });
-                            s.row(l_align, |ui| form::segmented(ui, &mut n.align_left, &aligns));
-                            s.toggle(l_pad, &mut n.zero_pad);
+                            form::section(ui, l_format, |s| {
+                                s.row(l_base, |ui| form::segmented(ui, &mut n.format, &bases));
+                                // Only hexadecimal has letters to put in upper case.
+                                s.toggle_if(n.format == 1, l_upper, &mut n.uppercase_hex);
+                                // Right to left: the suffix field first, so the prefix reads first.
+                                // Each says which it is, and is as wide as the number fields.
+                                s.row(l_affix, |ui| {
+                                    for (text, part) in
+                                        [(&mut n.postfix, l_suffix), (&mut n.prefix, l_prefix)]
+                                    {
+                                        ui.add(
+                                            egui::TextEdit::singleline(text)
+                                                .desired_width(form::NUMBER_WIDTH)
+                                                .hint_text(part),
+                                        )
+                                        .accessible_name(part);
+                                    }
+                                });
+                                s.row(l_align, |ui| {
+                                    form::segmented(ui, &mut n.align_left, &aligns)
+                                });
+                                s.toggle(l_pad, &mut n.zero_pad);
+                            });
+                            ui.add_space(form::SECTION_GAP);
+                            hint(ui, l_hint);
                         });
-                        hint(ui, l_hint);
+                        footer(ui, |ui| {
+                            insert = primary_button(ui, l_ok).clicked()
+                                || enter_pressed(ui, ignore_keys);
+                            if ui.button(l_cancel).clicked() {
+                                close = true;
+                            }
+                        });
                     });
-                    footer(ui, |ui| {
-                        insert = primary_button(ui, l_ok).clicked() || enter_pressed(ui, ignore_keys);
-                        if ui.button(l_cancel).clicked() {
-                            close = true;
-                        }
-                    });
-                });
                 if insert {
                     self.insert_numbers();
                     close = true;
                 }
             }
-            Dialog::Sort => {
+            Dialog::Sort { draft } => {
                 let title = self.t("dlg.sort", "排序選項");
                 let l_order = self.t("sort.order", "順序：");
-                let orders = [(false, self.t("sort.asc", "遞增")), (true, self.t("sort.desc", "遞減"))];
+                let orders = [
+                    (false, self.t("sort.asc", "遞增")),
+                    (true, self.t("sort.desc", "遞減")),
+                ];
                 let l_case = self.t("sort.case", "區分大小寫");
                 let l_num = self.t("sort.numeric", "依數值排序");
                 let l_dup = self.t("sort.unique", "移除重複行");
                 let l_go = self.t("sort.go", "排序");
-                let l_close = self.t("btn.close", "關閉");
-                dialog_window(ctx, title).open(&mut open).resizable(false).show(ctx, |ui| {
-                    begin_dialog(ui, dialog_width(ctx, 380.0));
-                    dialog_body(ui, opened, |ui| {
-                        let s = &mut self.settings.sort;
-                        form::section(ui, "", |sec| {
-                            sec.row(l_order, |ui| form::segmented(ui, &mut s.descending, &orders));
-                            sec.toggle(l_case, &mut s.case_sensitive);
-                            sec.toggle(l_num, &mut s.numeric);
-                            sec.toggle(l_dup, &mut s.remove_duplicates);
+                // Cancel, not Close: it drops the changes made here.
+                let l_cancel = self.t("btn.cancel", "取消");
+                dialog_window(ctx, title)
+                    .open(&mut open)
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        begin_dialog(ui, dialog_width(ctx, 380.0));
+                        dialog_body(ui, opened, |ui| {
+                            let s = &mut *draft;
+                            form::section(ui, "", |sec| {
+                                sec.row(l_order, |ui| {
+                                    form::segmented(ui, &mut s.descending, &orders)
+                                });
+                                sec.toggle(l_case, &mut s.case_sensitive);
+                                sec.toggle(l_num, &mut s.numeric);
+                                sec.toggle(l_dup, &mut s.remove_duplicates);
+                            });
+                        });
+                        footer(ui, |ui| {
+                            if primary_button(ui, l_go).clicked() || enter_pressed(ui, ignore_keys)
+                            {
+                                self.settings.sort = draft.clone();
+                                self.pending.push(C::SortByOptions);
+                                close = true;
+                            }
+                            if ui.button(l_cancel).clicked() {
+                                close = true;
+                            }
                         });
                     });
-                    footer(ui, |ui| {
-                        if primary_button(ui, l_go).clicked() || enter_pressed(ui, ignore_keys) {
-                            self.pending.push(C::SortByOptions);
-                            close = true;
-                        }
-                        if ui.button(l_close).clicked() {
-                            close = true;
-                        }
-                    });
-                });
             }
             Dialog::FindInFiles { query, replacement } => {
                 let mut start: Option<Option<String>> = None;
                 let title = self.t("dlg.find_files", "在檔案中尋找／取代");
                 let l_find = self.t("fif.find", "尋找：");
                 let l_rep = self.t("fif.replace", "取代為：");
+                let l_what = self.t("fif.what", "搜尋內容");
                 let l_scope = self.t("fif.scope", "搜尋範圍");
                 let l_dir = self.t("fif.folder", "資料夾：");
                 let l_browse = self.t("fif.browse", "選擇資料夾");
@@ -680,89 +1118,207 @@ impl App {
                 let l_find_all = self.t("fif.find_all", "全部尋找");
                 let l_rep_all = self.t("find.replace_all", "全部取代");
                 let l_close = self.t("btn.close", "關閉");
+                let l_find_hist = self.t("find.history", "尋找歷史").to_string();
+                let l_rep_hist = self.t("find.replace_history_tip", "取代歷史").to_string();
+                let l_hist_remove = self.t("find.history_remove", "移除此紀錄").to_string();
+                let l_hist_clear = self.t("find.history_clear", "清空搜尋紀錄").to_string();
                 let width = dialog_width(ctx, 560.0);
                 // Text fields share one width so their left edges line up too.
                 let field = (width * 0.6).floor();
-                dialog_window(ctx, title).open(&mut open).resizable(false).show(ctx, |ui| {
-                    begin_dialog(ui, width);
-                    dialog_body(ui, opened, |ui| {
-                        form::section(ui, "", |s| {
-                            s.row(l_find, |ui| ui.add(egui::TextEdit::singleline(query).desired_width(field)));
-                            s.row(l_rep, |ui| ui.add(egui::TextEdit::singleline(replacement).desired_width(field)));
-                        });
-                        let o = &mut self.settings.find_in_files;
-                        form::section(ui, l_scope, |s| {
-                            s.row(l_dir, |ui| {
-                                if form::icon_button(ui, egui::Button::new("…"), l_browse, l_browse).clicked()
-                                    && let Some(d) = rfd::FileDialog::new().pick_folder()
-                                {
-                                    o.directory = d.display().to_string();
+                dialog_window(ctx, title)
+                    .open(&mut open)
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        begin_dialog(ui, width);
+                        dialog_body(ui, opened, |ui| {
+                            // Each field with the same history button as the find window,
+                            // at its right like the folder row's browse button.
+                            let history_field =
+                                |ui: &mut egui::Ui, text: &mut String, tip: &str| {
+                                    let b = field_button(ui, "🕘", tip, tip);
+                                    ui.add(egui::TextEdit::singleline(text).desired_width(
+                                        field - ui.min_rect().width() - ui.spacing().item_spacing.x,
+                                    ));
+                                    b
+                                };
+                            let (find_hist, rep_hist) = {
+                                let mut out = None;
+                                form::section(ui, l_what, |s| {
+                                    let f =
+                                        s.row(l_find, |ui| history_field(ui, query, &l_find_hist));
+                                    let r = s.row(l_rep, |ui| {
+                                        history_field(ui, replacement, &l_rep_hist)
+                                    });
+                                    // What Replace All does to files that are not open, next
+                                    // to the field it is about.
+                                    s.note(l_warn);
+                                    out = Some((f, r));
+                                });
+                                out.expect("section rows")
+                            };
+                            let lists = [
+                                (
+                                    find_hist,
+                                    &mut self.fif.query_history_open,
+                                    &mut self.settings.recent_finds,
+                                    &mut *query,
+                                ),
+                                (
+                                    rep_hist,
+                                    &mut self.fif.replace_history_open,
+                                    &mut self.settings.recent_replaces,
+                                    &mut *replacement,
+                                ),
+                            ];
+                            for (trigger, open_list, entries, text) in lists {
+                                if trigger.clicked() {
+                                    *open_list = !*open_list;
                                 }
-                                ui.add(egui::TextEdit::singleline(&mut o.directory).desired_width(field - ui.min_rect().width() - ui.spacing().item_spacing.x));
+                                match super::find::history_dropdown(
+                                    ui,
+                                    &trigger,
+                                    open_list,
+                                    entries,
+                                    &l_hist_remove,
+                                    &l_hist_clear,
+                                ) {
+                                    super::find::HistAction::Pick(h) => *text = h,
+                                    super::find::HistAction::Remove(h) => {
+                                        entries.retain(|x| *x != h)
+                                    }
+                                    super::find::HistAction::Clear => entries.clear(),
+                                    super::find::HistAction::None => {}
+                                }
+                            }
+                            let o = &mut self.settings.find_in_files;
+                            form::section(ui, l_scope, |s| {
+                                s.row(l_dir, |ui| {
+                                    if field_button(ui, "…", l_browse, l_browse).clicked()
+                                        && let Some(d) = rfd::FileDialog::new().pick_folder()
+                                    {
+                                        o.directory = d.display().to_string();
+                                    }
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut o.directory).desired_width(
+                                            field
+                                                - ui.min_rect().width()
+                                                - ui.spacing().item_spacing.x,
+                                        ),
+                                    );
+                                });
+                                s.row(l_types, |ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut o.file_filter)
+                                            .desired_width(field)
+                                            .hint_text(l_types_hint),
+                                    )
+                                });
+                                s.row(l_ex, |ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut o.exclude_filter)
+                                            .desired_width(field)
+                                            .hint_text(l_ex_hint),
+                                    )
+                                });
+                                s.toggle(l_sub, &mut o.subdirectories);
+                                s.toggle(l_opened, &mut o.opened_files_only);
                             });
-                            s.row(l_types, |ui| ui.add(egui::TextEdit::singleline(&mut o.file_filter).desired_width(field).hint_text(l_types_hint)));
-                            s.row(l_ex, |ui| ui.add(egui::TextEdit::singleline(&mut o.exclude_filter).desired_width(field).hint_text(l_ex_hint)));
-                            s.toggle(l_sub, &mut o.subdirectories);
-                            s.toggle(l_opened, &mut o.opened_files_only);
+                            form::section(ui, l_match, |s| {
+                                s.toggle(l_case, &mut self.settings.search_match_case);
+                                s.toggle(l_word, &mut self.settings.search_whole_word);
+                                s.toggle(l_regex, &mut self.settings.search_regex);
+                            });
                         });
-                        form::section(ui, l_match, |s| {
-                            s.toggle(l_case, &mut self.settings.search_match_case);
-                            s.toggle(l_word, &mut self.settings.search_whole_word);
-                            s.toggle(l_regex, &mut self.settings.search_regex);
+                        let ready = !self.fif.running && !query.is_empty();
+                        footer(ui, |ui| {
+                            if ui
+                                .add_enabled_ui(ready, |ui| primary_button(ui, l_find_all))
+                                .inner
+                                .clicked()
+                                || (ready && enter_pressed(ui, ignore_keys))
+                            {
+                                start = Some(None);
+                            }
+                            // Writes unopened files without undo: drawn as a risky action.
+                            if ui
+                                .add_enabled_ui(ready, |ui| danger_button(ui, l_rep_all))
+                                .inner
+                                .clicked()
+                            {
+                                start = Some(Some(replacement.clone()));
+                            }
+                            if ui.button(l_close).clicked() {
+                                close = true;
+                            }
                         });
-                        hint(ui, l_warn);
                     });
-                    let ready = !self.fif.running && !query.is_empty();
-                    footer(ui, |ui| {
-                        if ui.add_enabled_ui(ready, |ui| primary_button(ui, l_find_all)).inner.clicked() || (ready && enter_pressed(ui, ignore_keys)) {
-                            start = Some(None);
-                        }
-                        if ui.add_enabled(ready, egui::Button::new(l_rep_all)).clicked() {
-                            start = Some(Some(replacement.clone()));
-                        }
-                        if ui.button(l_close).clicked() {
-                            close = true;
-                        }
-                    });
-                });
                 if let Some(rep) = start {
+                    // Remembered in the same history lists as the find window's searches.
+                    Settings::push_history(&mut self.settings.recent_finds, query.clone());
+                    if let Some(r) = &rep {
+                        Settings::push_history(&mut self.settings.recent_replaces, r.clone());
+                    }
                     self.find.query = query.clone();
                     self.start_find_in_files(query.clone(), rep);
                 }
             }
             Dialog::TempMacro { script, error } => {
-                let l_hint = self.t("macro.hint", "巨集為 JSON 格式的步驟清單（可由「開始錄製」產生後在此修改）：");
+                let l_hint = self.t(
+                    "macro.hint",
+                    "巨集為 JSON 格式的步驟清單（可由「開始錄製」產生後在此修改）：",
+                );
                 let (l_run, l_close) = (self.t("macro.run", "執行"), self.t("btn.close", "關閉"));
                 let fit = fit_to_window(ctx, egui::vec2(560.0, 300.0), LIST_DIALOG_CHROME_HEIGHT);
                 let mut run = false;
-                dialog_window(ctx, self.t("dlg.macro", "執行暫存巨集")).open(&mut open).resizable(false).show(ctx, |ui| {
-                    begin_dialog(ui, fit.x);
-                    hint(ui, l_hint);
-                    ui.add_space(4.0);
-                    // The editor fills the card, so a click anywhere in it starts typing, and the
-                    // card's border shows the focus the frameless editor cannot.
-                    let editor_id = ui.make_persistent_id("macro-script");
-                    if opened {
-                        ui.memory_mut(|m| m.request_focus(editor_id));
-                    }
-                    let visuals = ui.visuals();
-                    let border = if ui.memory(|m| m.has_focus(editor_id)) { visuals.selection.stroke } else { visuals.widgets.noninteractive.bg_stroke };
-                    form::card_with_stroke(ui, egui::Margin::same(4), border, |ui| {
-                        egui::ScrollArea::vertical().auto_shrink([false, false]).min_scrolled_height(fit.y).max_height(fit.y).show(ui, |ui| {
-                            let editor = egui::TextEdit::multiline(script).id(editor_id).code_editor().frame(egui::Frame::NONE);
-                            ui.add_sized([ui.available_width(), fit.y], editor);
+                dialog_window(ctx, self.t("dlg.macro", "執行暫存巨集"))
+                    .open(&mut open)
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        begin_dialog(ui, fit.x);
+                        hint(ui, form::bare(l_hint));
+                        ui.add_space(4.0);
+                        // The project's fixed-height multiline box (see
+                        // docs/multiline-text-input.md), in the code font, with plain Enter
+                        // breaking the line as in any JSON editor.
+                        let rows = ((fit.y - 24.0)
+                            / ui.text_style_height(&egui::TextStyle::Monospace))
+                        .floor()
+                        .max(3.0) as usize;
+                        let editor_id = ui.make_persistent_id("macro-script");
+                        let edit = ui
+                            .scope(|ui| {
+                                ui.style_mut().override_text_style =
+                                    Some(egui::TextStyle::Monospace);
+                                form::scrolling_text_edit(
+                                    ui,
+                                    "macro-script",
+                                    editor_id,
+                                    script,
+                                    "",
+                                    rows,
+                                    Some(egui::KeyboardShortcut::new(
+                                        egui::Modifiers::NONE,
+                                        egui::Key::Enter,
+                                    )),
+                                )
+                            })
+                            .inner;
+                        form::field_border(ui, &edit, error.is_some());
+                        // Ready to type on open: focus the box itself once it is drawn.
+                        if opened {
+                            edit.response.request_focus();
+                        }
+                        if let Some(e) = error {
+                            ui.colored_label(ui.visuals().error_fg_color, e.as_str());
+                        }
+                        footer(ui, |ui| {
+                            run = primary_button(ui, l_run).clicked()
+                                || enter_pressed(ui, ignore_keys);
+                            if ui.button(l_close).clicked() {
+                                close = true;
+                            }
                         });
                     });
-                    if let Some(e) = error {
-                        ui.colored_label(ui.visuals().error_fg_color, e.as_str());
-                    }
-                    footer(ui, |ui| {
-                        run = primary_button(ui, l_run).clicked() || enter_pressed(ui, ignore_keys);
-                        if ui.button(l_close).clicked() {
-                            close = true;
-                        }
-                    });
-                });
                 if run {
                     match super::macros::from_json(script) {
                         Ok(steps) => {
@@ -773,93 +1329,100 @@ impl App {
                     }
                 }
             }
-            Dialog::Highlighting => {
-                let l_light = self.t("hl.light", "淺色主題：");
-                let l_dark = self.t("hl.dark", "深色主題：");
-                let l_ui = self.t("opt.theme", "介面主題：");
-                let ui_themes = [
-                    (ThemeChoice::System, self.t("opt.theme_system", "跟隨系統")),
-                    (ThemeChoice::Light, self.t("opt.theme_light", "淺色")),
-                    (ThemeChoice::Dark, self.t("opt.theme_dark", "深色")),
-                ];
-                let l_close = self.t("btn.close", "關閉");
-                let themes = syntax::theme_names();
-                let mut theme = self.settings.theme;
-                let syntax_before = (self.settings.syntax_theme_light.clone(), self.settings.syntax_theme_dark.clone());
-                dialog_window(ctx, self.t("dlg.syntax", "語法突顯設定")).open(&mut open).resizable(false).show(ctx, |ui| {
-                    begin_dialog(ui, dialog_width(ctx, 440.0));
-                    dialog_body(ui, opened, |ui| {
-                        form::section(ui, "", |s| {
-                            for (label, id, value) in [(l_light, "light-theme", &mut self.settings.syntax_theme_light), (l_dark, "dark-theme", &mut self.settings.syntax_theme_dark)] {
-                                s.row(label, |ui| {
-                                    egui::ComboBox::from_id_salt(id).selected_text(value.as_str()).width(200.0).show_ui(ui, |ui| {
-                                        for t in &themes {
-                                            ui.selectable_value(value, t.clone(), t);
-                                        }
-                                    });
-                                });
-                            }
-                            s.row(l_ui, |ui| form::segmented(ui, &mut theme, &ui_themes));
-                        });
-                    });
-                    footer(ui, |ui| {
-                        if primary_button(ui, l_close).clicked() || enter_pressed(ui, ignore_keys) {
-                            close = true;
-                        }
-                    });
-                });
-                // Saved at once like the UI theme, which `set_theme` saves.
-                if theme != self.settings.theme {
-                    self.set_theme(ctx, theme);
-                } else if (&self.settings.syntax_theme_light, &self.settings.syntax_theme_dark) != (&syntax_before.0, &syntax_before.1) {
-                    let _ = self.settings.save();
-                }
-            }
             Dialog::SourceFormatter => {
                 let l_opt = self.t("fmt.options", "AStyle 命令列選項：");
                 let l_hint = self.t("fmt.hint", "需要系統已安裝 astyle 執行檔。選項說明請見 https://astyle.sourceforge.net/astyle.html");
                 let l_close = self.t("btn.close", "關閉");
-                dialog_window(ctx, self.t("dlg.formatter", "原始碼格式化設定（AStyle）")).open(&mut open).resizable(false).show(ctx, |ui| {
-                    begin_dialog(ui, dialog_width(ctx, 480.0));
-                    dialog_body(ui, opened, |ui| {
-                        form::section(ui, l_opt, |s| {
-                            s.body(|ui| ui.add(egui::TextEdit::singleline(&mut self.settings.astyle_options).code_editor().desired_width(f32::INFINITY)));
-                            s.note(l_hint);
+                dialog_window(ctx, self.t("dlg.formatter", "原始碼格式化設定（AStyle）"))
+                    .open(&mut open)
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        begin_dialog(ui, dialog_width(ctx, 480.0));
+                        dialog_body(ui, opened, |ui| {
+                            form::section(ui, l_opt, |s| {
+                                s.body(|ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(
+                                            &mut self.settings.astyle_options,
+                                        )
+                                        .code_editor()
+                                        .desired_width(f32::INFINITY),
+                                    )
+                                });
+                                s.note(l_hint);
+                            });
+                        });
+                        footer(ui, |ui| {
+                            if primary_button(ui, l_close).clicked()
+                                || enter_pressed(ui, ignore_keys)
+                            {
+                                close = true;
+                            }
                         });
                     });
-                    footer(ui, |ui| {
-                        if primary_button(ui, l_close).clicked() || enter_pressed(ui, ignore_keys) {
-                            close = true;
-                        }
-                    });
-                });
             }
             Dialog::PurgeHistories => {
-                let l_ask = self.t("opt.history_ask", "要清除最近使用的檔案、搜尋與取代紀錄、資料夾紀錄與游標位置紀錄嗎？");
+                let l_ask = self.t("hist.ask", "要清除以下歷史紀錄嗎？");
+                // Each kind with how much of it there is, so nothing is cleared unseen.
+                let st = &self.settings;
+                let kinds = [
+                    (
+                        self.t("dlg.recent", "最近使用的檔案"),
+                        st.recent_files.len(),
+                    ),
+                    (
+                        self.t("hist.finds", "搜尋與取代"),
+                        st.recent_finds.len() + st.recent_replaces.len(),
+                    ),
+                    (self.t("hist.dirs", "資料夾"), st.recent_dirs.len()),
+                    (self.t("hist.carets", "游標位置"), st.caret_positions.len()),
+                ];
+                let anything = kinds.iter().any(|(_, n)| *n > 0);
+                let l_empty = self.t("hist.empty", "沒有可清除的歷史紀錄。");
                 let l_clear = self.t("opt.clear", "清除");
                 let l_done = self.t("msg.history_cleared", "已清除歷史紀錄");
                 let l_cancel = self.t("btn.cancel", "取消");
                 let mut clear = false;
-                dialog_window(ctx, self.t("dlg.history", "清除歷史紀錄")).open(&mut open).resizable(false).show(ctx, |ui| {
-                    begin_dialog(ui, dialog_width(ctx, 380.0));
-                    dialog_body(ui, opened, |ui| {
-                        ui.add(egui::Label::new(l_ask).wrap());
+                dialog_window(ctx, self.t("dlg.history", "清除歷史紀錄"))
+                    .open(&mut open)
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        begin_dialog(ui, dialog_width(ctx, 380.0));
+                        dialog_body(ui, opened, |ui| {
+                            ui.add(egui::Label::new(l_ask).wrap());
+                            form::section(ui, "", |s| {
+                                for (label, n) in &kinds {
+                                    s.row(label, |ui| {
+                                        ui.label(form::row_label(ui, &textops::group_digits(*n)))
+                                    });
+                                }
+                            });
+                            if !anything {
+                                ui.add_space(form::SECTION_GAP);
+                                hint(ui, l_empty);
+                            }
+                        });
+                        footer(ui, |ui| {
+                            if ui.button(l_cancel).clicked() {
+                                close = true;
+                            }
+                            clear = ui
+                                .add_enabled_ui(anything, |ui| danger_button(ui, l_clear))
+                                .inner
+                                .clicked();
+                        });
                     });
-                    footer(ui, |ui| {
-                        if ui.button(l_cancel).clicked() {
-                            close = true;
-                        }
-                        clear = danger_button(ui, l_clear).clicked();
-                    });
-                });
-                if clear {
+                if clear && anything {
                     self.settings.purge_history();
+                    // Written now: history the user cleared must not come back after a crash.
+                    self.save_settings();
                     self.set_status(l_done);
                     close = true;
                 }
             }
             Dialog::ConvertEncoding { encoding, bom } => {
                 let current = self.doc().encoding.name().to_string();
+                let current_bom = self.doc().has_bom;
                 // The "{q}" template without its value is the row label.
                 let l_current = self.tf("enc.current", "目前編碼：{q}", None, Some(""));
                 let l_to = self.t("enc.to", "轉換為：");
@@ -870,32 +1433,59 @@ impl App {
                 let l_fail = self.t("enc.fail", "無法轉換編碼").to_string();
                 let l_cancel = self.t("btn.cancel", "取消");
                 let mut convert = false;
-                dialog_window(ctx, self.t("dlg.encoding", "轉換檔案編碼")).open(&mut open).resizable(false).show(ctx, |ui| {
-                    begin_dialog(ui, dialog_width(ctx, 440.0));
-                    dialog_body(ui, opened, |ui| {
-                        form::section(ui, "", |s| {
-                            s.row(&l_current, |ui| ui.label(RichText::new(&current).weak()));
-                            s.row(l_to, |ui| encoding_combo(ui, "conv-enc", encoding));
-                            if encoding::encoding_for_name(encoding).is_some_and(encoding::supports_bom) {
-                                s.toggle(l_bom, bom);
+                dialog_window(ctx, self.t("dlg.encoding", "轉換檔案編碼"))
+                    .open(&mut open)
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        begin_dialog(ui, dialog_width(ctx, 440.0));
+                        dialog_body(ui, opened, |ui| {
+                            form::section(ui, "", |s| {
+                                // A fact about the file, in the label colour: faint text reads
+                                // as unavailable.
+                                s.row(&l_current, |ui| ui.label(form::row_label(ui, &current)));
+                                s.row(l_to, |ui| encoding_combo(ui, "conv-enc", encoding));
+                                // Always there, so the dialog keeps its height while choosing;
+                                // dimmed for a target that cannot have a BOM.
+                                let supports = encoding::encoding_for_name(encoding)
+                                    .is_some_and(encoding::supports_bom);
+                                s.toggle_if(supports, l_bom, bom);
+                            });
+                            ui.add_space(form::SECTION_GAP);
+                            hint(ui, l_hint);
+                        });
+                        // Nothing to convert while the target is the file's own encoding and BOM.
+                        let target = encoding::encoding_for_name(encoding);
+                        let changes = target.is_some_and(|enc| {
+                            enc.name() != current
+                                || (*bom && encoding::supports_bom(enc)) != current_bom
+                        });
+                        footer(ui, |ui| {
+                            convert = ui
+                                .add_enabled_ui(changes, |ui| primary_button(ui, l_convert))
+                                .inner
+                                .clicked()
+                                || (changes && enter_pressed(ui, ignore_keys));
+                            if ui.button(l_cancel).clicked() {
+                                close = true;
                             }
                         });
-                        hint(ui, l_hint);
                     });
-                    footer(ui, |ui| {
-                        convert = primary_button(ui, l_convert).clicked() || enter_pressed(ui, ignore_keys);
-                        if ui.button(l_cancel).clicked() {
-                            close = true;
-                        }
-                    });
-                });
                 if convert {
                     if let Some(enc) = encoding::encoding_for_name(encoding) {
-                        let r = if self.doc().mode == EditMode::Hex { Err(l_need) } else { self.doc_mut().convert_encoding(enc, *bom) };
+                        let r = if self.doc().mode == EditMode::Hex {
+                            Err(l_need)
+                        } else {
+                            self.doc_mut().convert_encoding(enc, *bom)
+                        };
                         match r {
                             Ok(()) => {
                                 let name = enc.name().to_string();
-                                self.set_status(self.tf("enc.done", "已轉換為 {q}，存檔時生效", None, Some(&name)));
+                                self.set_status(self.tf(
+                                    "enc.done",
+                                    "已轉換為 {q}，存檔時生效",
+                                    None,
+                                    Some(&name),
+                                ));
                             }
                             Err(e) => self.message(&l_fail, e),
                         }
@@ -903,7 +1493,11 @@ impl App {
                     close = true;
                 }
             }
-            Dialog::Compare { left, right, binary } => {
+            Dialog::Compare {
+                left,
+                right,
+                binary,
+            } => {
                 let l_left = self.t("cmp.left", "左側檔案：");
                 let l_right = self.t("cmp.right", "右側檔案：");
                 let l_browse = self.t("cmp.browse", "選擇檔案");
@@ -922,62 +1516,108 @@ impl App {
                 let l_compare = self.t("cmp.compare", "比較");
                 let l_cancel = self.t("btn.cancel", "取消");
                 let l_text = self.t("cmp.text_options", "文字比較");
+                let l_files = self.t("cmp.files", "檔案");
                 let [l_blank, l_case, l_ws, l_eol] = compare_option_labels(self.ui_lang());
                 let mut text = self.compare_text_options();
                 let text_before = text;
                 let width = dialog_width(ctx, 560.0);
                 let field = (width * 0.62).floor();
                 let mut start = false;
-                dialog_window(ctx, self.t("dlg.compare", "比較檔案")).open(&mut open).resizable(false).show(ctx, |ui| {
-                    begin_dialog(ui, width);
-                    dialog_body(ui, opened, |ui| {
-                        form::section(ui, "", |s| {
-                            for (label, path) in [(l_left, &mut *left), (l_right, &mut *right)] {
-                                s.row(label, |ui| {
-                                    let name = format!("{l_browse} {}", form::bare(label));
-                                    if form::icon_button(ui, egui::Button::new("…"), l_browse, &name).clicked()
-                                        && let Some(p) = rfd::FileDialog::new().set_title(l_browse).pick_file()
-                                    {
-                                        *path = crate::core::display_path(&p);
-                                    }
-                                    // Or one of the files already open in tabs.
-                                    let tabs_name = format!("{l_tabs} {}", form::bare(label));
-                                    let tip = if open_files.is_empty() { l_no_tabs } else { l_tabs };
-                                    let tabs = ui.add_enabled_ui(!open_files.is_empty(), |ui| form::icon_button(ui, egui::Button::new("▾"), tip, &tabs_name)).inner;
-                                    egui::Popup::menu(&tabs).show(|ui| {
-                                        for file in &open_files {
-                                            let (name, folder) = super::compare::name_and_folder(file);
-                                            let text = egui::RichText::new(format!("{name}    {folder}"));
-                                            if ui.add(egui::Button::new(text).selected(path == file).truncate()).on_hover_text(file.as_str()).clicked() {
-                                                *path = file.clone();
-                                                ui.close();
+                dialog_window(ctx, self.t("dlg.compare", "比較檔案"))
+                    .open(&mut open)
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        begin_dialog(ui, width);
+                        dialog_body(ui, opened, |ui| {
+                            form::section(ui, l_files, |s| {
+                                for (label, path) in [(l_left, &mut *left), (l_right, &mut *right)]
+                                {
+                                    s.row(label, |ui| {
+                                        let name = format!("{l_browse} {}", form::bare(label));
+                                        if field_button(ui, "…", l_browse, &name).clicked()
+                                            && let Some(p) = rfd::FileDialog::new()
+                                                .set_title(l_browse)
+                                                .pick_file()
+                                        {
+                                            *path = crate::core::display_path(&p);
+                                        }
+                                        // Or one of the files already open in tabs.
+                                        let tabs_name = format!("{l_tabs} {}", form::bare(label));
+                                        let tip = if open_files.is_empty() {
+                                            l_no_tabs
+                                        } else {
+                                            l_tabs
+                                        };
+                                        let tabs = ui
+                                            .add_enabled_ui(!open_files.is_empty(), |ui| {
+                                                field_button(ui, "▾", tip, &tabs_name)
+                                            })
+                                            .inner;
+                                        egui::Popup::menu(&tabs).show(|ui| {
+                                            for file in &open_files {
+                                                let (name, folder) =
+                                                    super::compare::name_and_folder(file);
+                                                let text = egui::RichText::new(format!(
+                                                    "{name}    {folder}"
+                                                ));
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(text)
+                                                            .selected(path == file)
+                                                            .truncate(),
+                                                    )
+                                                    .on_hover_text(file.as_str())
+                                                    .clicked()
+                                                {
+                                                    *path = file.clone();
+                                                    ui.close();
+                                                }
                                             }
+                                        });
+                                        let edit =
+                                            ui.add(egui::TextEdit::singleline(path).desired_width(
+                                                field
+                                                    - ui.min_rect().width()
+                                                    - ui.spacing().item_spacing.x,
+                                            ));
+                                        // Named by its row, so the hover text below stays a
+                                        // description rather than becoming the field's name.
+                                        let edit = edit.accessible_name(form::bare(label));
+                                        // A long path is cut at the end, where the file name is:
+                                        // show it whole on hover.
+                                        if !path.is_empty() {
+                                            edit.on_hover_text(path.as_str());
                                         }
                                     });
-                                    ui.add(egui::TextEdit::singleline(path).desired_width(field - ui.min_rect().width() - ui.spacing().item_spacing.x));
-                                });
-                            }
-                            s.toggle(l_binary, binary);
-                        });
-                        // What a text comparison ignores (not used for binary comparisons).
-                        ui.add_enabled_ui(!*binary, |ui| {
-                            form::section(ui, l_text, |s| {
-                                s.toggle(&l_blank, &mut text.ignore_blank_lines);
-                                s.toggle(&l_case, &mut text.ignore_case);
-                                s.toggle(&l_ws, &mut text.ignore_whitespace);
-                                s.toggle(&l_eol, &mut text.ignore_eol);
+                                }
+                                s.toggle(l_binary, binary);
                             });
+                            // What a text comparison ignores (not used for binary comparisons).
+                            // Its card is the first in this child `Ui`, so it adds no gap itself.
+                            ui.add_space(form::SECTION_GAP);
+                            ui.add_enabled_ui(!*binary, |ui| {
+                                form::section(ui, l_text, |s| {
+                                    s.toggle(&l_blank, &mut text.ignore_blank_lines);
+                                    s.toggle(&l_case, &mut text.ignore_case);
+                                    s.toggle(&l_ws, &mut text.ignore_whitespace);
+                                    s.toggle(&l_eol, &mut text.ignore_eol);
+                                });
+                            });
+                            ui.add_space(form::SECTION_GAP);
+                            hint(ui, l_hint);
                         });
-                        hint(ui, l_hint);
+                        let ready = !left.trim().is_empty() && !right.trim().is_empty();
+                        footer(ui, |ui| {
+                            start = ui
+                                .add_enabled_ui(ready, |ui| primary_button(ui, l_compare))
+                                .inner
+                                .clicked()
+                                || (ready && enter_pressed(ui, ignore_keys));
+                            if ui.button(l_cancel).clicked() {
+                                close = true;
+                            }
+                        });
                     });
-                    let ready = !left.trim().is_empty() && !right.trim().is_empty();
-                    footer(ui, |ui| {
-                        start = ui.add_enabled_ui(ready, |ui| primary_button(ui, l_compare)).inner.clicked() || (ready && enter_pressed(ui, ignore_keys));
-                        if ui.button(l_cancel).clicked() {
-                            close = true;
-                        }
-                    });
-                });
                 if text != text_before {
                     self.set_compare_text_options(text);
                 }
@@ -987,65 +1627,135 @@ impl App {
                 }
             }
             Dialog::WordCount(wc, sel) => {
-                let scope = if *sel { self.t("wc.selection", "（選取範圍）") } else { self.t("wc.document", "（整份文件）") };
+                let scope = if *sel {
+                    self.t("wc.selection", "（選取範圍）")
+                } else {
+                    self.t("wc.document", "（整份文件）")
+                };
                 let scope = scope.trim_matches(['（', '）', '(', ')', ' ']);
-                let rows = [
+                // The totals, then what the characters are made of.
+                let totals = [
                     (self.t("wc.words", "字數"), wc.words),
                     (self.t("wc.chars", "字元數（不含換行）"), wc.chars),
+                    (self.t("wc.lines", "行數"), wc.lines),
+                ];
+                let l_kinds = self.t("wc.kinds", "字元組成");
+                let kinds = [
                     (self.t("wc.spaces", "空白字元"), wc.spaces),
                     (self.t("wc.half", "半形字元"), wc.halfwidth),
                     (self.t("wc.full", "全形字元"), wc.fullwidth),
                     (self.t("wc.cjk", "中日韓文字"), wc.cjk),
-                    (self.t("wc.lines", "行數"), wc.lines),
                 ];
                 let l_close = self.t("btn.close", "關閉");
-                dialog_window(ctx, self.t("dlg.words", "字數統計")).open(&mut open).resizable(false).show(ctx, |ui| {
-                    begin_dialog(ui, dialog_width(ctx, 360.0));
-                    dialog_body(ui, opened, |ui| {
-                        form::section(ui, scope, |s| {
-                            for (label, value) in rows {
-                                s.row(label, |ui| ui.label(RichText::new(value.to_string()).monospace().strong()));
+                dialog_window(ctx, self.t("dlg.words", "字數統計"))
+                    .open(&mut open)
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        begin_dialog(ui, dialog_width(ctx, 360.0));
+                        dialog_body(ui, opened, |ui| {
+                            for (title, rows) in [(scope, &totals[..]), (l_kinds, &kinds[..])] {
+                                form::section(ui, title, |s| {
+                                    for (label, value) in rows {
+                                        s.row(label, |ui| {
+                                            ui.label(
+                                                RichText::new(textops::group_digits(*value))
+                                                    .monospace()
+                                                    .strong(),
+                                            )
+                                        });
+                                    }
+                                });
+                            }
+                        });
+                        footer(ui, |ui| {
+                            if primary_button(ui, l_close).clicked()
+                                || enter_pressed(ui, ignore_keys)
+                            {
+                                close = true;
                             }
                         });
                     });
-                    footer(ui, |ui| {
-                        if primary_button(ui, l_close).clicked() || enter_pressed(ui, ignore_keys) {
-                            close = true;
-                        }
-                    });
-                });
             }
-            Dialog::WindowList => {
+            Dialog::WindowList { filter } => {
                 let mut go = None;
                 let mut close_ids = Vec::new();
                 let l_close_one = self.t("btn.close", "關閉");
                 let l_close_list = self.t("btn.close_list", "關閉清單");
+                let filter_hint = form::bare(self.t("font.filter", "篩選：")).to_string();
+                let l_no_match = self.t("recent.none", "沒有符合的檔案");
                 let fit = fit_to_window(ctx, egui::vec2(520.0, 300.0), LIST_DIALOG_CHROME_HEIGHT);
-                dialog_window(ctx, self.t("dlg.windows", "視窗清單")).open(&mut open).resizable(false).show(ctx, |ui| {
-                    begin_dialog(ui, fit.x);
-                    list_card(ui, "windows", fit.y, |ui| {
-                        for (i, t) in self.tabs.iter().enumerate() {
-                            let size = egui::vec2(ui.available_width(), 28.0);
-                            ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                // Named like the tab bar's close buttons; the file name tells the rows apart.
-                                let close_name = format!("{l_close_one} {}", t.doc.display_name());
-                                if form::icon_button(ui, egui::Button::new("×").small(), l_close_one, &close_name).clicked() {
-                                    close_ids.push(t.doc.id);
-                                }
-                                let name = format!("{}{}", t.doc.display_name(), if t.doc.is_modified() { " *" } else { "" });
-                                let folder = t.doc.path.as_ref().and_then(|p| p.parent()).map(tilde_path).unwrap_or_default();
-                                if form::list_row(ui, egui::Role::Button, i == self.active, &name, &folder).clicked() {
-                                    go = Some(i);
-                                }
-                            });
+                dialog_window(ctx, self.t("dlg.windows", "視窗清單"))
+                    .open(&mut open)
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        begin_dialog(ui, fit.x);
+                        // The same filter as the other list dialogs, ready to type on open.
+                        let field = form::search_field(ui, filter, &filter_hint);
+                        if opened {
+                            field.request_focus();
                         }
+                        ui.add_space(6.0);
+                        let f = filter.to_lowercase();
+                        let folder_of = |t: &super::Tab| {
+                            t.doc
+                                .path
+                                .as_ref()
+                                .and_then(|p| p.parent())
+                                .map(tilde_path)
+                                .unwrap_or_default()
+                        };
+                        let matches = |t: &super::Tab| {
+                            f.is_empty()
+                                || t.doc.display_name().to_lowercase().contains(&f)
+                                || folder_of(t).to_lowercase().contains(&f)
+                        };
+                        list_card(ui, "windows", fit.y, |ui| {
+                            if !self.tabs.iter().any(&matches) {
+                                empty_list(ui, l_no_match);
+                            }
+                            for (i, t) in self.tabs.iter().enumerate().filter(|(_, t)| matches(t)) {
+                                let size = egui::vec2(ui.available_width(), 28.0);
+                                ui.allocate_ui_with_layout(
+                                    size,
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        // Named like the tab bar's close buttons; the file name tells the rows apart.
+                                        let close_name =
+                                            format!("{l_close_one} {}", t.doc.display_name());
+                                        if form::remove_button(ui, l_close_one, &close_name)
+                                            .clicked()
+                                        {
+                                            close_ids.push(t.doc.id);
+                                        }
+                                        let name = format!(
+                                            "{}{}",
+                                            t.doc.display_name(),
+                                            if t.doc.is_modified() { " *" } else { "" }
+                                        );
+                                        let folder = folder_of(t);
+                                        if form::list_row(
+                                            ui,
+                                            egui::Role::Button,
+                                            i == self.active,
+                                            &name,
+                                            &folder,
+                                        )
+                                        .clicked()
+                                        {
+                                            go = Some(i);
+                                        }
+                                    },
+                                );
+                            }
+                        });
+                        footer(ui, |ui| {
+                            if primary_button(ui, l_close_list).clicked()
+                                || enter_pressed(ui, ignore_keys)
+                            {
+                                close = true;
+                            }
+                        });
                     });
-                    footer(ui, |ui| {
-                        if primary_button(ui, l_close_list).clicked() || enter_pressed(ui, ignore_keys) {
-                            close = true;
-                        }
-                    });
-                });
                 if let Some(i) = go {
                     self.activate(i);
                 }
@@ -1057,76 +1767,132 @@ impl App {
                 let version = env!("CARGO_PKG_VERSION");
                 let repo = env!("CARGO_PKG_REPOSITORY");
                 let platform = format!("{} / {}", std::env::consts::OS, std::env::consts::ARCH);
-                let settings_path = Settings::path().map(|p| tilde_path(&p)).unwrap_or_else(|| "—".into());
+                let settings_path = Settings::path()
+                    .map(|p| tilde_path(&p))
+                    .unwrap_or_else(|| "—".into());
                 let now = ctx.input(|i| i.time);
                 let copied = copied_at.is_some_and(|t| now - t < COPIED_SECONDS);
                 if let Some(t) = *copied_at
                     && copied
                 {
-                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(COPIED_SECONDS - (now - t)));
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                        COPIED_SECONDS - (now - t),
+                    ));
                 }
                 let l_version = self.tf("about.version", "版本 {q}", None, Some(version));
-                let l_tag = self.t("about.tagline", "以 Rust 與 egui 重製的文字／十六進位編輯器。");
+                let l_tag = self.t(
+                    "about.tagline",
+                    "以 Rust 與 egui 重製的文字／十六進位編輯器。",
+                );
                 let l_platform = self.t("about.platform", "平台");
                 let l_built = self.t("about.built_with", "使用技術");
                 let l_settings = self.t("about.settings", "設定檔");
                 let l_project = self.t("about.project", "專案網頁");
-                let l_credit = self.t("about.credit", "原版 MadEdit 由 Alston Chen 開發，MadEdit-Mod 由 Minggang Li 維護（GPL）。");
+                // One sentence per line, so a wrap never strands part of one.
+                let l_credit = self
+                    .t(
+                        "about.credit",
+                        "原版 MadEdit 由 Alston Chen 開發。\\nMadEdit-Mod 由 Minggang Li 維護，以 GPL 授權。",
+                    )
+                    .replace("\\n", "\n");
                 let l_assets = self.t("about.assets", "工具列圖示、簡繁對照表與拼字字典取自原版。");
-                let l_copy = if copied { self.t("about.copied", "已複製") } else { self.t("about.copy_info", "複製資訊") };
+                let l_copied = self.t("about.copied", "已複製");
+                let l_copy_info = self.t("about.copy_info", "複製資訊");
+                let l_copy = if copied { l_copied } else { l_copy_info };
                 let l_keys = plain_label(&self.cmd_text(C::KeyboardShortcuts));
                 let l_ok = self.t("btn.ok", "確定");
                 // Plain-text summary for bug reports.
                 let info = format!("MadEdit {version}\n{platform}\n{settings_path}");
                 let icon = self.icons.get("app").map(|(t, _)| t.id());
-                dialog_window(ctx, self.t("about.title", "關於 MadEdit")).open(&mut open).resizable(false).show(ctx, |ui| {
-                    begin_dialog(ui, dialog_width(ctx, 440.0));
-                    dialog_body(ui, opened, |ui| {
-                        ui.horizontal(|ui| {
-                            if let Some(id) = icon {
-                                ui.add(egui::Image::new((id, egui::vec2(56.0, 56.0))));
-                            }
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new("MadEdit").size(24.0).strong());
-                                ui.label(RichText::new(&l_version).weak());
-                                ui.label(l_tag);
+                dialog_window(ctx, self.t("about.title", "關於 MadEdit"))
+                    .open(&mut open)
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        begin_dialog(ui, dialog_width(ctx, 440.0));
+                        dialog_body(ui, opened, |ui| {
+                            ui.horizontal(|ui| {
+                                if let Some(id) = icon {
+                                    ui.add(egui::Image::new((id, egui::vec2(56.0, 56.0))));
+                                }
+                                ui.vertical(|ui| {
+                                    ui.label(RichText::new("MadEdit").size(24.0).strong());
+                                    ui.label(RichText::new(&l_version).weak());
+                                    ui.label(l_tag);
+                                });
                             });
+                            // The same card rows as the other dialogs, values at the right;
+                            // `section` leaves the usual gap above the card.
+                            form::section(ui, "", |s| {
+                                s.row(l_platform, |ui| ui.label(&platform));
+                                s.row(l_built, |ui| {
+                                    ui.label("Rust · egui / eframe · syntect · encoding_rs")
+                                });
+                                s.row(l_settings, |ui| {
+                                    // A long path is cut short, whole on hover; the label keeps
+                                    // its room at the left.
+                                    let max = ui.available_width() * 0.7;
+                                    ui.scope(|ui| {
+                                        ui.set_max_width(max);
+                                        ui.add(egui::Label::new(&settings_path).truncate())
+                                            .on_hover_text(&settings_path)
+                                    })
+                                    .inner
+                                });
+                                s.row(l_project, |ui| {
+                                    ui.hyperlink_to(repo.trim_start_matches("https://"), repo)
+                                });
+                            });
+                            ui.add_space(form::SECTION_GAP);
+                            hint(ui, &l_credit);
+                            // Apart from the credit, so the two notes do not read as one.
+                            ui.add_space(6.0);
+                            hint(ui, l_assets);
                         });
-                        ui.add_space(8.0);
-                        form::card(ui, egui::Margin::symmetric(12, 8), |ui| egui::Grid::new("about-info").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
-                            ui.label(RichText::new(l_platform).weak());
-                            ui.label(&platform);
-                            ui.end_row();
-                            ui.label(RichText::new(l_built).weak());
-                            ui.label("Rust · egui / eframe · syntect · encoding_rs");
-                            ui.end_row();
-                            ui.label(RichText::new(l_settings).weak());
-                            ui.add(egui::Label::new(RichText::new(&settings_path).small()).wrap());
-                            ui.end_row();
-                            ui.label(RichText::new(l_project).weak());
-                            ui.hyperlink_to(repo.trim_start_matches("https://"), repo);
-                            ui.end_row();
-                        }));
-                        ui.add_space(8.0);
-                        hint(ui, l_credit);
-                        hint(ui, l_assets);
-                    });
-                    footer(ui, |ui| {
-                        if primary_button(ui, l_ok).clicked() || enter_pressed(ui, ignore_keys) {
-                            close = true;
-                        }
-                        // Secondary actions start at the left edge.
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            if ui.button(l_copy).clicked() {
-                                ui.ctx().copy_text(info.clone());
-                                *copied_at = Some(now);
+                        footer(ui, |ui| {
+                            if primary_button(ui, l_ok).clicked() || enter_pressed(ui, ignore_keys)
+                            {
+                                close = true;
                             }
-                            if ui.button(&l_keys).clicked() {
-                                switch_to = Some(Dialog::Shortcuts { filter: String::new() });
-                            }
+                            // Secondary actions start at the left edge.
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    // As wide as its longer label, so the button beside it
+                                    // stays put while "Copied" shows.
+                                    let text_w = [l_copy_info, l_copied]
+                                        .iter()
+                                        .map(|l| {
+                                            egui::WidgetText::from(*l)
+                                                .into_galley(
+                                                    ui,
+                                                    Some(egui::TextWrapMode::Extend),
+                                                    f32::INFINITY,
+                                                    egui::TextStyle::Button,
+                                                )
+                                                .size()
+                                                .x
+                                        })
+                                        .fold(0.0, f32::max);
+                                    let min_w = text_w + 2.0 * ui.spacing().button_padding.x;
+                                    if ui
+                                        .add(
+                                            egui::Button::new(l_copy)
+                                                .min_size(egui::vec2(min_w, 0.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        ui.ctx().copy_text(info.clone());
+                                        *copied_at = Some(now);
+                                    }
+                                    if ui.button(&l_keys).clicked() {
+                                        switch_to = Some(Dialog::Shortcuts {
+                                            filter: String::new(),
+                                        });
+                                    }
+                                },
+                            );
                         });
                     });
-                });
             }
             Dialog::Shortcuts { filter } => {
                 let title = plain_label(&self.cmd_text(C::KeyboardShortcuts));
@@ -1134,23 +1900,39 @@ impl App {
                 let l_none = self.t("keys.none", "沒有符合的快捷鍵");
                 let l_customize = self.t("keys.customize", "自訂快捷鍵…");
                 let l_close = self.t("btn.close", "關閉");
-                let titles: Vec<String> = COMMAND_SECTIONS.iter().map(|&(_, key, zh)| plain_label(self.t(key, zh))).collect();
+                let titles: Vec<String> = COMMAND_SECTIONS
+                    .iter()
+                    .map(|&(_, key, zh)| plain_label(self.t(key, zh)))
+                    .collect();
                 // Each menu with its (command name, keys one per line) rows, in menu order. The
                 // filter also matches the spelled-out key names, so "ctrl" or "cmd" finds "⌘F".
                 let f = filter.to_lowercase();
-                let mut sections: Vec<(&str, Vec<(String, String)>)> = titles.iter().map(|t| (t.as_str(), Vec::new())).collect();
+                let mut sections: Vec<(&str, Vec<(String, String)>)> =
+                    titles.iter().map(|t| (t.as_str(), Vec::new())).collect();
                 for (&c, s) in commands::ALL.iter().zip(command_sections()) {
-                    let bound: Vec<&egui::KeyboardShortcut> = self.bindings.iter().filter(|(_, b)| *b == c).map(|(sc, _)| sc).collect();
+                    let bound: Vec<&egui::KeyboardShortcut> = self
+                        .bindings
+                        .iter()
+                        .filter(|(_, b)| *b == c)
+                        .map(|(sc, _)| sc)
+                        .collect();
                     if bound.is_empty() {
                         continue;
                     }
                     let name = plain_label(&self.cmd_text(c));
-                    let keys: Vec<String> = bound.iter().map(|sc| ctx.format_shortcut(sc)).collect();
+                    let keys: Vec<String> =
+                        bound.iter().map(|sc| ctx.format_shortcut(sc)).collect();
                     let hit = f.is_empty()
                         || name.to_lowercase().contains(&f)
                         || bound.iter().zip(&keys).any(|(sc, shown)| {
                             let names = egui::ModifierNames::NAMES;
-                            [shown.clone(), sc.format(&names, true), sc.format(&names, false)].iter().any(|k| k.to_lowercase().contains(&f))
+                            [
+                                shown.clone(),
+                                sc.format(&names, true),
+                                sc.format(&names, false),
+                            ]
+                            .iter()
+                            .any(|k| k.to_lowercase().contains(&f))
                         });
                     if hit {
                         sections[s].1.push((name, keys.join("\n")));
@@ -1159,11 +1941,22 @@ impl App {
                 // The compare window's own keys: fixed, not rebindable, so not in the command table.
                 let compare_title = plain_label(self.t("keys.compare", "比較視窗"));
                 let mut compare_rows = Vec::new();
-                let undo = ctx.format_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Z));
+                let undo = ctx.format_shortcut(&egui::KeyboardShortcut::new(
+                    egui::Modifiers::COMMAND,
+                    egui::Key::Z,
+                ));
                 for (name, keys) in compare_window_keys(self.ui_lang(), &undo) {
-                    let shown: Vec<String> = keys.iter().map(|sc| ctx.format_shortcut(sc)).collect();
+                    let shown: Vec<String> =
+                        keys.iter().map(|sc| ctx.format_shortcut(sc)).collect();
                     let names = egui::ModifierNames::NAMES;
-                    let hit = f.is_empty() || compare_title.to_lowercase().contains(&f) || name.to_lowercase().contains(&f) || keys.iter().zip(&shown).any(|(sc, s)| [s.clone(), sc.format(&names, true), sc.format(&names, false)].iter().any(|k| k.to_lowercase().contains(&f)));
+                    let hit = f.is_empty()
+                        || compare_title.to_lowercase().contains(&f)
+                        || name.to_lowercase().contains(&f)
+                        || keys.iter().zip(&shown).any(|(sc, s)| {
+                            [s.clone(), sc.format(&names, true), sc.format(&names, false)]
+                                .iter()
+                                .any(|k| k.to_lowercase().contains(&f))
+                        });
                     if hit {
                         compare_rows.push((name, shown.join("\n")));
                     }
@@ -1172,67 +1965,148 @@ impl App {
                 sections.retain(|(_, rows)| !rows.is_empty());
                 // Height in lines: a command with several shortcuts takes one line per key, and
                 // a menu title about two.
-                let heights: Vec<usize> = sections.iter().map(|(_, rows)| rows.iter().map(|(_, keys)| keys.lines().count()).sum::<usize>() + 2).collect();
+                let heights: Vec<usize> = sections
+                    .iter()
+                    .map(|(_, rows)| {
+                        rows.iter()
+                            .map(|(_, keys)| keys.lines().count())
+                            .sum::<usize>()
+                            + 2
+                    })
+                    .collect();
                 let size = fit_to_window(ctx, SHORTCUTS_SIZE, SHORTCUTS_CHROME_HEIGHT);
                 let two_columns = size.x >= SHORTCUTS_TWO_COLUMN_WIDTH;
-                let split = if two_columns { column_split(&heights) } else { sections.len() };
+                let split = if two_columns {
+                    column_split(&heights)
+                } else {
+                    sections.len()
+                };
                 let (left, right) = sections.split_at(split);
                 let show_column = |ui: &mut egui::Ui, column: &[(&str, Vec<(String, String)>)]| {
+                    // Names and headings sit this far inside the striped rows.
+                    const ROW_PAD: f32 = 6.0;
+                    // Space between the key caps of a command with several shortcuts.
+                    const CAP_GAP: f32 = 2.0;
                     let name_width = (ui.available_width() * 0.58).floor();
-                    for (title, rows) in column {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(*title).strong());
-                        egui::Grid::new(("keys", *title)).num_columns(2).striped(true).min_col_width(ui.available_width() - name_width - 8.0).show(ui, |ui| {
-                            for (cmd, keys) in rows {
-                                ui.scope(|ui| {
-                                    ui.set_width(name_width);
-                                    ui.add(egui::Label::new(cmd.as_str()).wrap());
-                                });
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 2.0;
-                                    for key in keys.lines() {
-                                        form::keycap(ui, key);
-                                    }
-                                });
-                                ui.end_row();
-                            }
+                    // A key cap is a monospace line inside a 1 pt margin and a 1 pt border.
+                    let cap_h = ui.text_style_height(&egui::TextStyle::Monospace) + 4.0;
+                    let body_h = ui.text_style_height(&egui::TextStyle::Body);
+                    // The first key cap is centered in a one-line row, and the name is level
+                    // with it; a command with several keys grows downward by the same inset.
+                    let cap_top = ((ui.spacing().interact_size.y - cap_h) / 2.0).max(0.0);
+                    let name_top = (cap_top + (cap_h - body_h) / 2.0).max(0.0);
+                    let gap = ui.spacing().item_spacing.y;
+                    for (i, (title, rows)) in column.iter().enumerate() {
+                        // Like `form::section`: a menu's heading sits well clear of the menu
+                        // above it and close to its own rows.
+                        ui.add_space(if i == 0 { 4.0 } else { form::SECTION_GAP - gap });
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.horizontal(|ui| {
+                            ui.add_space(ROW_PAD);
+                            ui.label(RichText::new(*title).strong());
                         });
+                        ui.add_space(2.0);
+                        ui.spacing_mut().item_spacing.y = gap;
+                        egui::Grid::new(("keys", *title))
+                            .num_columns(2)
+                            .striped(true)
+                            .min_col_width(ui.available_width() - name_width - 8.0)
+                            .show(ui, |ui| {
+                                for (cmd, keys) in rows {
+                                    // Both cells are as tall as the key cap stack: the grid
+                                    // centers each cell in its row, so equal heights keep the
+                                    // name level with the first key cap.
+                                    let n = keys.lines().count().max(1) as f32;
+                                    let keys_h = 2.0 * cap_top + n * cap_h + (n - 1.0) * CAP_GAP;
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 0.0;
+                                        ui.set_width(name_width);
+                                        ui.set_min_height(keys_h);
+                                        ui.add_space(name_top);
+                                        // A margin, not a horizontal row: that would take the
+                                        // full control height and push the name down.
+                                        egui::Frame::new()
+                                            .inner_margin(egui::Margin {
+                                                left: ROW_PAD as i8,
+                                                ..Default::default()
+                                            })
+                                            .show(ui, |ui| {
+                                                ui.add(egui::Label::new(cmd.as_str()).wrap());
+                                            });
+                                    });
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 0.0;
+                                        ui.set_min_height(keys_h);
+                                        ui.add_space(cap_top);
+                                        for (i, key) in keys.lines().enumerate() {
+                                            if i > 0 {
+                                                ui.add_space(CAP_GAP);
+                                            }
+                                            form::keycap(ui, key);
+                                        }
+                                    });
+                                    ui.end_row();
+                                }
+                            });
                     }
                 };
-                dialog_window(ctx, title).open(&mut open).resizable(false).show(ctx, |ui| {
-                    begin_dialog(ui, size.x);
-                    let field = form::search_field(ui, filter, &filter_hint);
-                    if opened {
-                        field.request_focus();
-                    }
-                    ui.add_space(6.0);
-                    // Fixed height so filtering does not resize the window; `min_scrolled_height`
-                    // keeps the area from eating the footer's room on the window's sizing pass.
-                    egui::ScrollArea::vertical().auto_shrink([false, false]).min_scrolled_height(size.y).max_height(size.y).show(ui, |ui| {
-                        if sections.is_empty() {
-                            empty_list(ui, l_none);
+                dialog_window(ctx, title)
+                    .open(&mut open)
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        begin_dialog(ui, size.x);
+                        let field = form::search_field(ui, filter, &filter_hint);
+                        if opened {
+                            field.request_focus();
                         }
-                        if two_columns {
-                            ui.columns(2, |cols| {
-                                show_column(&mut cols[0], left);
-                                show_column(&mut cols[1], right);
-                            });
-                        } else {
-                            show_column(ui, left);
-                        }
-                    });
-                    footer(ui, |ui| {
-                        if primary_button(ui, l_close).clicked() || enter_pressed(ui, ignore_keys) {
-                            close = true;
-                        }
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            if ui.button(l_customize).clicked() {
-                                let options = OptionsState { tab: OPTIONS_KEYS_TAB, ..Default::default() };
-                                switch_to = Some(Dialog::Options(Box::new(options)));
+                        ui.add_space(6.0);
+                        // In a card like the other list dialogs, so a row cut off at the bottom
+                        // reads as the list's edge. Its fixed height keeps filtering from
+                        // resizing the window.
+                        let spacing_y = ui.spacing().item_spacing.y;
+                        list_card(ui, "shortcuts", size.y, |ui| {
+                            // `list_card` packs list rows tight; these rows keep the
+                            // dialog's spacing.
+                            ui.spacing_mut().item_spacing.y = spacing_y;
+                            if sections.is_empty() {
+                                empty_list(ui, l_none);
+                            }
+                            if two_columns {
+                                // A clear gap, so the striped rows of the two columns do
+                                // not read as one band.
+                                let spacing = ui.spacing().item_spacing.x;
+                                ui.spacing_mut().item_spacing.x = 16.0;
+                                ui.columns(2, |cols| {
+                                    for col in cols.iter_mut() {
+                                        col.spacing_mut().item_spacing.x = spacing;
+                                    }
+                                    show_column(&mut cols[0], left);
+                                    show_column(&mut cols[1], right);
+                                });
+                            } else {
+                                show_column(ui, left);
                             }
                         });
+                        footer(ui, |ui| {
+                            if primary_button(ui, l_close).clicked()
+                                || enter_pressed(ui, ignore_keys)
+                            {
+                                close = true;
+                            }
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    if ui.button(l_customize).clicked() {
+                                        let options = OptionsState {
+                                            tab: OPTIONS_KEYS_TAB,
+                                            ..Default::default()
+                                        };
+                                        switch_to = Some(Dialog::Options(Box::new(options)));
+                                    }
+                                },
+                            );
+                        });
                     });
-                });
             }
         }
         if let Some(next) = switch_to {
@@ -1242,6 +2116,9 @@ impl App {
         } else if self.dialog.is_none() {
             // Back to the document, unless an action replaced this dialog with another.
             self.focus_editor = true;
+            if matches!(dlg, Dialog::Options(_)) {
+                ctx.request_repaint();
+            }
         }
         // The kind drawn this frame, not a replacement set meanwhile (About handing over to
         // Keyboard Shortcuts), so the replacement counts as opened on its first frame.
@@ -1260,7 +2137,10 @@ impl App {
             doc.edit(EditKind::Other, hint, |ed| {
                 ed.delete_selection();
                 for (k, l) in (b.min_line..=b.max_line).enumerate() {
-                    let line_v = crate::core::editor::char_col_to_visual_col(&ed.lines[l], ed.line_char_count(l));
+                    let line_v = crate::core::editor::char_col_to_visual_col(
+                        &ed.lines[l],
+                        ed.line_char_count(l),
+                    );
                     if line_v < b.min_vcol {
                         ed.lines[l].push_str(&" ".repeat(b.min_vcol - line_v));
                     }
@@ -1275,13 +2155,17 @@ impl App {
             let head = sel.head;
             let hint = head.line..doc.editor.lines.len();
             doc.edit(EditKind::Other, hint, |ed| {
-                let vcol = crate::core::editor::char_col_to_visual_col(&ed.lines[head.line], head.col);
+                let vcol =
+                    crate::core::editor::char_col_to_visual_col(&ed.lines[head.line], head.col);
                 for (k, n) in nums.iter().enumerate() {
                     let l = head.line + k;
                     if l >= ed.lines.len() {
                         ed.lines.push(String::new());
                     }
-                    let line_v = crate::core::editor::char_col_to_visual_col(&ed.lines[l], ed.line_char_count(l));
+                    let line_v = crate::core::editor::char_col_to_visual_col(
+                        &ed.lines[l],
+                        ed.line_char_count(l),
+                    );
                     if line_v < vcol {
                         ed.lines[l].push_str(&" ".repeat(vcol - line_v));
                     }
@@ -1294,19 +2178,204 @@ impl App {
         }
     }
 
+    fn theme_editor_ui(
+        &self,
+        ui: &mut egui::Ui,
+        dark: &mut bool,
+        draft: &mut Settings,
+        preview: &mut syntax::SyntaxCache,
+    ) {
+        let choices = [
+            (false, self.t("opt.theme_light", "淺色")),
+            (true, self.t("opt.theme_dark", "深色")),
+        ];
+        let mut reset = false;
+        form::section(ui, self.t("opt.sec.appearance", "外觀"), |s| {
+            let preset_label = self.t("theme.preset", "預設配色");
+            s.row(preset_label, |ui| {
+                let current = draft.preset();
+                let default = self.t("theme.default_preset", "MadEdit 預設");
+                let width = (ui.available_width() * 0.6).min(200.0);
+                let combo = egui::ComboBox::from_id_salt("theme-preset")
+                    .width(width)
+                    .height(240.0)
+                    .truncate()
+                    .selected_text(current.map_or(default, |p| p.name.as_str()))
+                    .show_ui(ui, |ui| {
+                        let default_clicked =
+                            ui.selectable_label(current.is_none(), default).clicked();
+                        let mut selection = default_clicked.then_some("");
+                        for preset in theme_presets() {
+                            let selected = current.is_some_and(|p| p.name == preset.name);
+                            if ui.selectable_label(selected, &preset.name).clicked() {
+                                selection = Some(&preset.name);
+                            }
+                        }
+                        if let Some(name) = selection.filter(|&name| name != draft.theme_preset) {
+                            draft.select_preset(name);
+                        }
+                    });
+                ui.ctx()
+                    .accesskit_node_builder(combo.response.id, |node| node.set_label(preset_label));
+            });
+            // A settings row centers the label and both controls vertically.
+            s.row(self.t("md.preview_title", "預覽"), |ui| {
+                reset = ui.button(self.t("theme.reset", "還原預設色彩")).clicked();
+                form::segmented(ui, dark, &choices);
+            });
+        });
+        if reset {
+            draft.select_preset("");
+        }
+        let preset = draft.preset();
+        let syntax = preset.map_or("", |preset| preset.name.as_str());
+        let base = preset.map_or_else(ThemeColors::default, |preset| {
+            if *dark { preset.dark } else { preset.light }
+        });
+        let colors = if *dark {
+            &mut draft.theme_colors_dark
+        } else {
+            &mut draft.theme_colors_light
+        };
+        let mut defaults = if *dark {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        };
+        super::apply_theme_colors(&mut defaults, &base);
+        form::section(ui, self.t("opt.theme_editor", "主題編輯器"), |s| {
+            for (label, value, default) in [
+                (
+                    self.t("theme.panel", "面板背景"),
+                    &mut colors.panel,
+                    defaults.panel_fill,
+                ),
+                (
+                    self.t("theme.window", "視窗背景"),
+                    &mut colors.window,
+                    defaults.window_fill,
+                ),
+                (
+                    self.t("theme.text", "介面文字"),
+                    &mut colors.text,
+                    defaults.text_color(),
+                ),
+                (
+                    self.t("theme.selection", "選取背景"),
+                    &mut colors.selection,
+                    defaults.selection.bg_fill,
+                ),
+                (
+                    self.t("theme.border", "邊框"),
+                    &mut colors.border,
+                    defaults.window_stroke.color,
+                ),
+            ] {
+                s.row(label, |ui| {
+                    let [r, g, b, _] = default.to_array();
+                    let mut rgb = value.unwrap_or([r, g, b]);
+                    let response = ui.color_edit_button_srgb(&mut rgb);
+                    response
+                        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+                    if response.on_hover_text(label).changed() {
+                        *value = (rgb != [r, g, b]).then_some(rgb);
+                    }
+                });
+            }
+        });
+        super::apply_theme_colors(&mut defaults, &base.with_overrides(*colors));
+        ui.add_space(form::SECTION_GAP);
+        let editor = syntax::theme_colors(syntax, *dark);
+        let rgb = |(r, g, b)| egui::Color32::from_rgb(r, g, b);
+        // Same outer shape and edges as the setting cards above; the panel color shows as the
+        // card's fill around a rounded window sample.
+        egui::Frame::new()
+            .fill(defaults.panel_fill)
+            .stroke(defaults.widgets.noninteractive.bg_stroke)
+            .corner_radius(8.0)
+            .inner_margin(6)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                egui::Frame::new()
+                    .fill(defaults.window_fill)
+                    .stroke(defaults.window_stroke)
+                    .corner_radius(6.0)
+                    .inner_margin(6)
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.colored_label(
+                                defaults.text_color(),
+                                self.t("md.preview_title", "預覽"),
+                            );
+                            ui.label(
+                                RichText::new(self.t("theme.selection", "選取背景"))
+                                    .background_color(defaults.selection.bg_fill)
+                                    .color(defaults.selection.stroke.color),
+                            );
+                        });
+                        egui::Frame::new()
+                            .fill(super::view::text_background(
+                                &defaults,
+                                syntax,
+                                editor.background,
+                            ))
+                            .corner_radius(4.0)
+                            .inner_margin(4)
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                let font = egui::FontId::new(
+                                    draft.font_size,
+                                    egui::FontFamily::Name(super::fonts::EDITOR_FAMILY.into()),
+                                );
+                                let sample = [r#"let name = "MadEdit"; // 123"#.into()];
+                                let spans =
+                                    preview.highlight_full(&sample, 0, 1, "Rust", syntax, *dark);
+                                let mut job = egui::text::LayoutJob::default();
+                                if let Some(line) = spans.first() {
+                                    for span in line.iter() {
+                                        job.append(
+                                            &span.text,
+                                            0.0,
+                                            egui::TextFormat::simple(
+                                                font.clone(),
+                                                rgb(span.color_rgb),
+                                            ),
+                                        );
+                                    }
+                                }
+                                ui.label(job);
+                            });
+                    });
+            });
+    }
+
     fn options_dialog(&mut self, ctx: &egui::Context, st: &mut OptionsState, open: &mut bool) {
         if st.draft.is_none() {
             st.base = Some(self.settings.clone());
         }
         let draft = st.draft.get_or_insert_with(|| self.settings.clone());
-        if draft.theme == st.live_theme {
-            draft.theme = self.settings.theme;
+        // Untouched fields follow changes made through the menus while Options is open.
+        if let Some(base) = &mut st.base {
+            macro_rules! follow_live {
+                ($($field:ident),+ $(,)?) => {
+                    $(if draft.$field == base.$field {
+                        base.$field = self.settings.$field.clone();
+                        draft.$field = base.$field.clone();
+                    })+
+                };
+            }
+            follow_live!(
+                theme,
+                ui_language,
+                font_family,
+                ui_font_family,
+                font_size,
+                ui_font_size
+            );
         }
-        if draft.ui_language == st.live_language {
-            draft.ui_language = self.settings.ui_language;
-        }
-        st.live_theme = self.settings.theme;
-        st.live_language = self.settings.ui_language;
+        let previous_editor_size = draft.font_size;
+        let previous_preset = draft.theme_preset.clone();
         let mut apply = false;
         let mut ok = false;
         let mut cancel = false;
@@ -1314,7 +2383,14 @@ impl App {
         if let Some(c) = st.capturing {
             let pressed = ctx.input(|i| {
                 i.events.iter().find_map(|e| match e {
-                    egui::Event::Key { key, pressed: true, modifiers, .. } if !matches!(key, Key::Escape) => Some(egui::KeyboardShortcut::new(*modifiers, *key)),
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if !matches!(key, Key::Escape) => {
+                        Some(egui::KeyboardShortcut::new(*modifiers, *key))
+                    }
                     _ => None,
                 })
             });
@@ -1322,9 +2398,21 @@ impl App {
                 st.capturing = None;
             } else if let Some(mut sc) = pressed.filter(commands::is_bindable) {
                 // 只保留邏輯修飾鍵（macOS 的 ⌘ 視為 Ctrl）
-                sc.modifiers = egui::Modifiers { mac_cmd: false, ..sc.modifiers };
+                sc.modifiers = egui::Modifiers {
+                    mac_cmd: false,
+                    ..sc.modifiers
+                };
                 let text = commands::shortcut_to_string(&sc);
-                let list = draft.key_bindings.entry(c.id().to_string()).or_insert_with(|| c.default_keys().split('|').filter(|k| !k.is_empty()).map(str::to_string).collect());
+                let list = draft
+                    .key_bindings
+                    .entry(c.id().to_string())
+                    .or_insert_with(|| {
+                        c.default_keys()
+                            .split('|')
+                            .filter(|k| !k.is_empty())
+                            .map(str::to_string)
+                            .collect()
+                    });
                 if !list.contains(&text) {
                     list.push(text);
                 }
@@ -1339,6 +2427,7 @@ impl App {
             self.t("opt.print", "列印"),
             self.t("opt.keys", "按鍵"),
             self.t("opt.spell", "拼字檢查"),
+            self.t("opt.theme_editor", "主題編輯器"),
         ];
         let l_open = self.t("opt.open_mode", "開檔模式：");
         let l_auto = self.t("opt.open_auto", "自動（二進位檔用十六進位）");
@@ -1346,9 +2435,17 @@ impl App {
         let l_column = self.t("opt.open_column", "列塊模式");
         let l_hex = self.t("opt.open_hex", "十六進位模式");
         // "every {n} minutes" around the auto-save interval field, in the language's own order.
-        let (every_before, every_after) = self.t("opt.autosave_interval", "每 {n} 分鐘").split_once("{n}").unwrap_or(("", ""));
+        let (every_before, every_after) = self
+            .t("opt.autosave_interval", "每 {n} 分鐘")
+            .split_once("{n}")
+            .unwrap_or(("", ""));
         let l_remove = self.t("btn.remove", "移除");
-        let font_auto = self.tf("opt.font_auto", "自動（{q}）", None, Some(&self.fonts.editor_family));
+        let font_auto = self.tf(
+            "opt.font_auto",
+            "自動（{q}）",
+            None,
+            Some(super::fonts::BUNDLED_EDITOR_FAMILY),
+        );
         let ui_font_auto = self.t("opt.ui_font_auto", "自動（預設）");
         let ui_fonts = self.fonts.families.clone();
         // Fixed size: the window used to shrink and grow with each page's content.
@@ -1360,18 +2457,20 @@ impl App {
                 ui.allocate_ui_with_layout(egui::vec2(nav_width, size.y), egui::Layout::top_down(egui::Align::LEFT), |ui| {
                     ui.set_min_size(egui::vec2(nav_width, size.y));
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    for (i, name) in tabs.iter().enumerate() {
-                        if form::nav_item(ui, st.tab == i, name).clicked() && st.tab != i {
-                            st.tab = i;
-                            // A pending key capture would silently bind the next shortcut.
-                            st.capturing = None;
+                    egui::ScrollArea::vertical().id_salt("options-nav").max_height(size.y).show(ui, |ui| {
+                        for (i, name) in tabs.iter().enumerate() {
+                            if form::nav_item(ui, st.tab == i, name).clicked() && st.tab != i {
+                                st.tab = i;
+                                // A pending key capture would silently bind the next shortcut.
+                                st.capturing = None;
+                            }
                         }
-                    }
+                    });
                 });
                 // Sized separator: a plain one would take all the height on offer and the
                 // auto-sized window would grow every frame.
                 ui.add_sized([8.0, size.y], egui::Separator::default().vertical());
-                let area = egui::ScrollArea::vertical().auto_shrink([false, false]).min_scrolled_height(size.y).max_height(size.y);
+                let area = egui::ScrollArea::vertical().id_salt(st.tab).auto_shrink([false, false]).min_scrolled_height(size.y).max_height(size.y);
                 // Right margin keeps the cards clear of the floating scroll bar.
                 let page_margin = egui::Margin { left: 4, right: 12, top: 0, bottom: 0 };
                 ui.vertical(|ui| area.show(ui, |ui| egui::Frame::new().inner_margin(page_margin).show(ui, |ui| match st.tab {
@@ -1391,18 +2490,40 @@ impl App {
                                 (ThemeChoice::Dark, self.t("opt.theme_dark", "深色")),
                             ];
                             s.row(self.t("opt.theme", "介面主題："), |ui| form::segmented(ui, &mut draft.theme, &themes));
-                            let font = if draft.font_family.is_empty() { font_auto.as_str() } else { draft.font_family.as_str() };
-                            s.row(self.t("opt.editor_font", "編輯區字型："), |ui| ui.label(RichText::new(font).weak()));
-                            // 介面字型：選單、對話框、分頁與狀態列；編輯區與「執行輸出」不受影響
-                            s.row(self.t("opt.ui_font", "介面字型："), |ui| {
-                                let current = if draft.ui_font_family.is_empty() { ui_font_auto.to_string() } else { draft.ui_font_family.clone() };
-                                egui::ComboBox::from_id_salt("ui-font").selected_text(current).width(200.0).show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut draft.ui_font_family, String::new(), ui_font_auto);
-                                    for name in &ui_fonts {
-                                        ui.selectable_value(&mut draft.ui_font_family, name.clone(), name);
-                                    }
+                            for (label, id, auto, family) in [
+                                (self.t("opt.ui_font", "介面字型："), "ui-font", ui_font_auto, &mut draft.ui_font_family),
+                                (self.t("opt.editor_font", "編輯區字型："), "editor-font", font_auto.as_str(), &mut draft.font_family),
+                            ] {
+                                s.row(label, |ui| {
+                                    let current = if family.is_empty() { auto.to_string() } else { family.clone() };
+                                    let width = (ui.available_width() * 0.5).min(200.0);
+                                    // `width` is only a minimum: cap the space too, so a long font
+                                    // name is cut with "…" and the box lines up with the others.
+                                    let size = egui::vec2(width, ui.available_height());
+                                    ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        egui::ComboBox::from_id_salt(id).selected_text(&current).truncate().width(width).show_ui(ui, |ui| {
+                                            ui.selectable_value(family, String::new(), auto);
+                                            for name in &ui_fonts {
+                                                ui.selectable_value(family, name.clone(), name);
+                                            }
+                                        })
+                                        .response
+                                        .on_hover_text(current);
+                                    });
                                 });
-                            });
+                            }
+                            for (label, reset, size, range, default) in [
+                                (self.t("opt.ui_font_size", "介面字型大小："), self.t("opt.reset_ui_font_size", "重設介面字型大小"), &mut draft.ui_font_size, 10.0..=18.0, DEFAULT_UI_FONT_SIZE),
+                                (self.t("opt.editor_font_size", "編輯區字型大小："), self.t("opt.reset_editor_font_size", "重設編輯區字型大小"), &mut draft.font_size, 6.0..=72.0, DEFAULT_EDITOR_FONT_SIZE),
+                            ] {
+                                s.row(label, |ui| {
+                                    if form::icon_button(ui, egui::Button::new("↺"), reset, reset).clicked() {
+                                        *size = default;
+                                    }
+                                    let response = form::number_field(ui, egui::DragValue::new(size).range(range).speed(0.5));
+                                    ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(form::bare(label)));
+                                });
+                            }
                         });
                         form::section(ui, self.t("opt.sec.open", "開啟檔案"), |s| {
                             s.row(self.t("opt.default_enc", "預設編碼："), |ui| encoding_combo(ui, "def-enc", &mut draft.default_encoding));
@@ -1415,14 +2536,21 @@ impl App {
                                     OpenViewMode::Column => l_column,
                                     OpenViewMode::Hex => l_hex,
                                 };
-                                egui::ComboBox::from_id_salt("open-mode").selected_text(open_label).width(200.0).show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut draft.open_view_mode, OpenViewMode::Auto, l_auto);
-                                    ui.selectable_value(&mut draft.open_view_mode, OpenViewMode::Text, l_text);
-                                    ui.selectable_value(&mut draft.open_view_mode, OpenViewMode::Column, l_column);
-                                    ui.selectable_value(&mut draft.open_view_mode, OpenViewMode::Hex, l_hex);
+                                // As wide as the other drop-downs: a longer choice is cut with "…"
+                                // (full text on hover) instead of widening the box.
+                                let size = egui::vec2(200.0, ui.available_height());
+                                ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    egui::ComboBox::from_id_salt("open-mode").selected_text(open_label).truncate().width(200.0).show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut draft.open_view_mode, OpenViewMode::Auto, l_auto);
+                                        ui.selectable_value(&mut draft.open_view_mode, OpenViewMode::Text, l_text);
+                                        ui.selectable_value(&mut draft.open_view_mode, OpenViewMode::Column, l_column);
+                                        ui.selectable_value(&mut draft.open_view_mode, OpenViewMode::Hex, l_hex);
+                                    })
+                                    .response
+                                    .on_hover_text(open_label);
                                 });
                             });
-                            s.row(self.t("opt.max_mb", "文字模式檔案大小上限（MB）："), |ui| ui.add(egui::DragValue::new(&mut draft.max_text_file_mb).range(1..=4096)));
+                            s.row(self.t("opt.max_mb", "文字模式檔案大小上限（MB）："), |ui| form::number_field(ui, egui::DragValue::new(&mut draft.max_text_file_mb).range(1..=4096)));
                             s.toggle(self.t("opt.auto_preview", "開啟檔案時自動顯示預覽（Markdown、SVG、圖片）"), &mut draft.auto_preview);
                         });
                         form::section(ui, self.t("opt.sec.session", "工作階段與存檔"), |s| {
@@ -1431,24 +2559,24 @@ impl App {
                             s.toggle(self.t("opt.auto_reload", "其他程式修改時自動重新載入"), &mut draft.auto_reload_external);
                             s.note(self.t("opt.auto_reload_note", "僅在檔案沒有未儲存的修改時自動載入；有未儲存修改時仍會顯示提示。"));
                             s.toggle_with(self.t("opt.autosave_label", "自動儲存"), &mut draft.auto_save, |ui| {
-                                ui.add(egui::DragValue::new(&mut draft.auto_save_minutes).range(1..=120).prefix(every_before).suffix(every_after));
+                                form::number_field(ui, egui::DragValue::new(&mut draft.auto_save_minutes).range(1..=120).prefix(every_before).suffix(every_after));
                             });
                             s.toggle(self.t("opt.backup", "存檔時保留備份（檔名.bak）"), &mut draft.auto_backup);
                             s.toggle(self.t("opt.purge_exit", "結束時清除歷史紀錄"), &mut draft.purge_history_on_exit);
                         });
                         form::section(ui, self.t("opt.sec.search", "搜尋"), |s| {
-                            s.row(self.t("opt.search_chars", "搜尋結果每行最多字元："), |ui| ui.add(egui::DragValue::new(&mut draft.max_search_result_chars).range(20..=1000)));
+                            s.row(self.t("opt.search_chars", "搜尋結果每行最多字元："), |ui| form::number_field(ui, egui::DragValue::new(&mut draft.max_search_result_chars).range(20..=1000)));
                         });
                     }
                     1 => {
                         form::section(ui, self.t("opt.sec.layout", "排版與縮排"), |s| {
-                            s.row(self.t("opt.tab_size", "Tab 欄數："), |ui| ui.add(egui::DragValue::new(&mut draft.tab_size).range(1..=16)));
-                            s.row(self.t("opt.indent", "縮排欄數："), |ui| ui.add(egui::DragValue::new(&mut draft.indent_size).range(1..=16)));
+                            s.row(self.t("opt.tab_size", "Tab 欄數："), |ui| form::number_field(ui, egui::DragValue::new(&mut draft.tab_size).range(1..=16)));
+                            s.row(self.t("opt.indent", "縮排欄數："), |ui| form::number_field(ui, egui::DragValue::new(&mut draft.indent_size).range(1..=16)));
                             s.toggle(self.t("opt.spaces_for_tab", "以空白取代 Tab"), &mut draft.insert_spaces_for_tab);
                             s.toggle(self.t("opt.auto_indent", "自動縮排"), &mut draft.auto_indent);
-                            s.row(self.t("opt.wrap_col", "依欄數換行的欄數："), |ui| ui.add(egui::DragValue::new(&mut draft.wrap_column).range(10..=1000)));
-                            s.row(self.t("opt.guide", "欄位提示線位置："), |ui| ui.add(egui::DragValue::new(&mut draft.col_hint_position).range(1..=1000)));
-                            s.row(self.t("opt.spacing", "行距（%）："), |ui| ui.add(egui::DragValue::new(&mut draft.line_spacing).range(100..=250)));
+                            s.row(self.t("opt.wrap_col", "依欄數換行的欄數："), |ui| form::number_field(ui, egui::DragValue::new(&mut draft.wrap_column).range(10..=1000)));
+                            s.row(self.t("opt.guide", "欄位提示線位置："), |ui| form::number_field(ui, egui::DragValue::new(&mut draft.col_hint_position).range(1..=1000)));
+                            s.row(self.t("opt.spacing", "行距（%）："), |ui| form::number_field(ui, egui::DragValue::new(&mut draft.line_spacing).range(100..=250)));
                             s.toggle(self.t("opt.fixed", "等寬模式"), &mut draft.fixed_width);
                             s.toggle(self.t("opt.typewriter", "打字機模式（游標保持在畫面中央）"), &mut draft.typewriter_mode);
                             s.toggle(self.t("opt.code_folding", "啟用代碼折疊（C/C++、Java、JS、Squirrel 等的 { } 區塊）"), &mut draft.code_folding);
@@ -1468,7 +2596,7 @@ impl App {
                         });
                     }
                     2 => {
-                        form::section(ui, "", |s| {
+                        form::section(ui, self.t("opt.sec.new_defaults", "新文件預設值"), |s| {
                             s.row(self.t("opt.encoding", "編碼："), |ui| encoding_combo(ui, "new-enc", &mut draft.new_doc_encoding));
                             s.toggle(self.t("opt.add_bom", "加入 BOM"), &mut draft.new_doc_bom);
                             let newlines = ["CRLF", "LF", "CR"].map(|n| (n.to_string(), n));
@@ -1500,7 +2628,7 @@ impl App {
                                         let label = self.cmd_text(c);
                                         if f.is_empty() || label.to_lowercase().contains(&f) || c.id().to_lowercase().contains(&f) {
                                             let keys = draft.key_bindings.get(c.id()).map(|v| v.join(", ")).unwrap_or_else(|| c.default_keys().replace('|', ", "));
-                                            if form::list_row(ui, egui::Role::Button, st.selected == Some(c), &plain_label(&label), &keys).clicked() && st.selected != Some(c) {
+                                            if form::key_row(ui, egui::Role::Button, st.selected == Some(c), &plain_label(&label), &keys).clicked() && st.selected != Some(c) {
                                                 st.selected = Some(c);
                                                 st.capturing = None;
                                             }
@@ -1530,7 +2658,7 @@ impl App {
                                     for (i, k) in list.iter().enumerate() {
                                         ui.horizontal(|ui| {
                                             form::keycap(ui, k);
-                                            if form::icon_button(ui, egui::Button::new("×").small(), l_remove, &format!("{l_remove} {k}")).clicked() {
+                                            if form::remove_button(ui, l_remove, &format!("{l_remove} {k}")).clicked() {
                                                 remove = Some(i);
                                             }
                                         });
@@ -1571,6 +2699,16 @@ impl App {
                             });
                         });
                     }
+                    OPTIONS_THEME_TAB => {
+                        // Show the current appearance until the switch is used; only a choice
+                        // made there overrides it, so the System theme keeps following the OS.
+                        let mut dark = st.theme_preview_dark.unwrap_or_else(|| App::is_dark(ctx));
+                        let before = dark;
+                        self.theme_editor_ui(ui, &mut dark, draft, &mut st.syntax_preview);
+                        if dark != before {
+                            st.theme_preview_dark = Some(dark);
+                        }
+                    }
                     _ => {
                         form::section(ui, self.t("opt.sec.dictionary", "字典"), |s| {
                             s.row(self.t("opt.spell_lang", "字典語言："), |ui| {
@@ -1595,7 +2733,7 @@ impl App {
                             }
                             for (i, w) in draft.personal_dictionary.iter().enumerate() {
                                 s.row(w, |ui| {
-                                    if form::icon_button(ui, egui::Button::new("×").small(), l_remove, &format!("{l_remove} {w}")).clicked() {
+                                    if form::remove_button(ui, l_remove, &format!("{l_remove} {w}")).clicked() {
                                         remove = Some(i);
                                     }
                                 });
@@ -1614,22 +2752,32 @@ impl App {
             });
         });
         if ok || apply {
-            let (Some(base), Some(draft)) = (&st.base, &st.draft) else { return };
+            let (Some(base), Some(draft)) = (&st.base, &st.draft) else {
+                return;
+            };
             let new = self.settings.with_edits(base, draft);
-            let spell_changed = new.spell_language != self.settings.spell_language || new.personal_dictionary != self.settings.personal_dictionary;
-            let theme_changed = new.theme != self.settings.theme;
+            let spell_changed = new.spell_language != self.settings.spell_language
+                || new.personal_dictionary != self.settings.personal_dictionary;
+            // A previewed editor family may already be installed. Check fixed-width
+            // compatibility once the family becomes a saved preference.
+            let editor_font_saved = new.font_family != self.settings.font_family;
+            self.fonts_changed |= editor_font_saved;
+            self.editor_font_changed |= editor_font_saved;
             self.settings = new;
             self.rebuild_bindings();
-            if theme_changed {
-                self.apply_theme(ctx);
-            }
             if spell_changed && self.settings.spell_check {
                 self.load_spell();
             }
-            let _ = self.settings.save();
+            self.save_settings();
             // Later edits are measured from what was just applied.
             st.base = Some(self.settings.clone());
             st.draft = Some(self.settings.clone());
+        }
+        if st.draft.as_ref().is_some_and(|draft| {
+            previous_editor_size != draft.font_size || previous_preset != draft.theme_preset
+        }) || self.fonts_changed
+        {
+            ctx.request_repaint();
         }
         if ok || cancel {
             *open = false;
@@ -1651,7 +2799,8 @@ impl App {
                     confirm_body(ui, opened, title, &[text]);
                     // Keys are ignored on the first frame: the Enter that opened a missing recent
                     // file would otherwise dismiss its error before it is ever drawn.
-                    let key = !opened && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Escape));
+                    let key = !opened
+                        && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Escape));
                     footer(ui, |ui| {
                         if primary_button(ui, self.t("btn.ok", "確定")).clicked() || key {
                             keep = false;
@@ -1685,7 +2834,14 @@ impl App {
                 let id = ids[0];
                 let Some(idx) = self.index_of(id) else {
                     let rest: Vec<u64> = ids[1..].to_vec();
-                    self.confirm = if rest.is_empty() { None } else { Some(Confirm::Close { ids: rest, exit: *exit }) };
+                    self.confirm = if rest.is_empty() {
+                        None
+                    } else {
+                        Some(Confirm::Close {
+                            ids: rest,
+                            exit: *exit,
+                        })
+                    };
                     if rest_empty_and_exit(&self.confirm, *exit) {
                         self.allow_close = true;
                     }
@@ -1693,14 +2849,21 @@ impl App {
                 };
                 let name = self.tabs[idx].doc.display_name();
                 let mut choice = None;
-                let ask = self.tf("confirm.save_ask", "「{q}」已修改，要儲存嗎？", None, Some(&name));
+                let ask = self.tf(
+                    "confirm.save_ask",
+                    "「{q}」已修改，要儲存嗎？",
+                    None,
+                    Some(&name),
+                );
                 modal.show(ctx, |ui| {
                     confirm_body(ui, opened, self.t("confirm.unsaved", "尚未儲存"), &[&ask]);
                     footer(ui, |ui| {
                         if primary_button(ui, self.t("btn.save", "儲存")).clicked() {
                             choice = Some(0);
                         }
-                        if ui.button(self.t("btn.cancel", "取消")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        if ui.button(self.t("btn.cancel", "取消")).clicked()
+                            || ui.input(|i| i.key_pressed(Key::Escape))
+                        {
                             choice = Some(2);
                         }
                         if danger_button(ui, self.t("btn.dont_save", "不儲存")).clicked() {
@@ -1713,7 +2876,9 @@ impl App {
                         self.activate(idx);
                         self.active = idx;
                         if self.save_tab(idx, false) {
-                            if !*exit { self.close_now(id); }
+                            if !*exit {
+                                self.close_now(id);
+                            }
                             self.continue_close(ids, *exit);
                         } else if self.confirm.is_some() {
                             // 存檔需要再確認：記下關閉流程，確認後存檔成功再接續關閉
@@ -1723,7 +2888,9 @@ impl App {
                         return;
                     }
                     Some(1) => {
-                        if !*exit { self.close_now(id); }
+                        if !*exit {
+                            self.close_now(id);
+                        }
                         self.continue_close(ids, *exit);
                         return;
                     }
@@ -1758,13 +2925,27 @@ impl App {
             Confirm::SaveUnmappable { id, path, message } => {
                 let mut choice = None;
                 modal.show(ctx, |ui| {
-                    confirm_body(ui, opened, self.t("confirm.unmappable_title", "無法以目前編碼存檔"), &[message]);
-                    hint(ui, self.t("confirm.unmappable_hint", "可改用 UTF-8 存檔，或取消後修改內容。"));
+                    confirm_body(
+                        ui,
+                        opened,
+                        self.t("confirm.unmappable_title", "無法以目前編碼存檔"),
+                        &[message],
+                    );
+                    hint(
+                        ui,
+                        self.t(
+                            "confirm.unmappable_hint",
+                            "可改用 UTF-8 存檔，或取消後修改內容。",
+                        ),
+                    );
                     footer(ui, |ui| {
-                        if primary_button(ui, self.t("btn.save_utf8", "改用 UTF-8 存檔")).clicked() {
+                        if primary_button(ui, self.t("btn.save_utf8", "改用 UTF-8 存檔")).clicked()
+                        {
                             choice = Some(true);
                         }
-                        if ui.button(self.t("btn.cancel", "取消")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        if ui.button(self.t("btn.cancel", "取消")).clicked()
+                            || ui.input(|i| i.key_pressed(Key::Escape))
+                        {
                             choice = Some(false);
                         }
                     });
@@ -1773,7 +2954,11 @@ impl App {
                     keep = false;
                     if c && let Some(i) = self.index_of(*id) {
                         let bom = self.tabs[i].doc.has_bom;
-                        if self.tabs[i].doc.convert_encoding(encoding_rs::UTF_8, bom).is_ok() {
+                        if self.tabs[i]
+                            .doc
+                            .convert_encoding(encoding_rs::UTF_8, bom)
+                            .is_ok()
+                        {
                             let (id, path) = (*id, path.clone());
                             self.save_and_continue_close(id, path, false);
                             return;
@@ -1784,13 +2969,28 @@ impl App {
             Confirm::OverwriteExternal { id, path } => {
                 let mut choice = None;
                 modal.show(ctx, |ui| {
-                    let body = self.t("confirm.external_body", "磁碟上的檔案在開啟後已被修改。覆寫會遺失其他程式所做的變更。");
-                    confirm_body(ui, opened, self.t("confirm.external_title", "檔案已被其他程式修改"), &[body]);
+                    let body = self.t(
+                        "confirm.external_body",
+                        "磁碟上的檔案在開啟後已被修改。覆寫會遺失其他程式所做的變更。",
+                    );
+                    confirm_body(
+                        ui,
+                        opened,
+                        self.t("confirm.external_title", "檔案已被其他程式修改"),
+                        &[body],
+                    );
                     footer(ui, |ui| {
-                        if ui.button(self.t("btn.cancel", "取消")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        if ui.button(self.t("btn.cancel", "取消")).clicked()
+                            || ui.input(|i| i.key_pressed(Key::Escape))
+                        {
                             choice = Some(2);
                         }
-                        if danger_button(ui, self.t("btn.reload_discard", "重新載入（放棄我的修改）")).clicked() {
+                        if danger_button(
+                            ui,
+                            self.t("btn.reload_discard", "重新載入（放棄我的修改）"),
+                        )
+                        .clicked()
+                        {
                             choice = Some(1);
                         }
                         if danger_button(ui, self.t("btn.overwrite", "覆寫")).clicked() {
@@ -1814,10 +3014,20 @@ impl App {
             Confirm::ReloadModified { id } => {
                 let mut choice = None;
                 modal.show(ctx, |ui| {
-                    let body = self.t("confirm.reload_body", "重新載入會放棄目前未存檔的修改，確定嗎？");
-                    confirm_body(ui, opened, self.t("confirm.reload_title", "重新載入"), &[body]);
+                    let body = self.t(
+                        "confirm.reload_body",
+                        "重新載入會放棄目前未存檔的修改，確定嗎？",
+                    );
+                    confirm_body(
+                        ui,
+                        opened,
+                        self.t("confirm.reload_title", "重新載入"),
+                        &[body],
+                    );
                     footer(ui, |ui| {
-                        if ui.button(self.t("btn.cancel", "取消")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        if ui.button(self.t("btn.cancel", "取消")).clicked()
+                            || ui.input(|i| i.key_pressed(Key::Escape))
+                        {
                             choice = Some(false);
                         }
                         if danger_button(ui, self.t("btn.reload", "重新載入")).clicked() {
@@ -1835,14 +3045,26 @@ impl App {
             Confirm::CreateNew { path } => {
                 let mut choice = None;
                 let name = crate::core::display_path(path);
-                let body = self.tf("confirm.create_body", "「{q}」不存在，是否要建立新的檔案？", None, Some(&name));
+                let body = self.tf(
+                    "confirm.create_body",
+                    "「{q}」不存在，是否要建立新的檔案？",
+                    None,
+                    Some(&name),
+                );
                 modal.show(ctx, |ui| {
-                    confirm_body(ui, opened, self.t("confirm.create_title", "檔案不存在"), &[&body]);
+                    confirm_body(
+                        ui,
+                        opened,
+                        self.t("confirm.create_title", "檔案不存在"),
+                        &[&body],
+                    );
                     footer(ui, |ui| {
                         if primary_button(ui, self.t("btn.create", "建立")).clicked() {
                             choice = Some(true);
                         }
-                        if ui.button(self.t("btn.cancel", "取消")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        if ui.button(self.t("btn.cancel", "取消")).clicked()
+                            || ui.input(|i| i.key_pressed(Key::Escape))
+                        {
                             choice = Some(false);
                         }
                     });
@@ -1861,14 +3083,27 @@ impl App {
             Confirm::LargeCompare { paths, binary, big } => {
                 let mut choice = None;
                 let name = crate::core::display_path(big);
-                let body = self.tf("confirm.large_compare_body", "「{q}」超過 10 MiB，比較可能需要較長的時間，將在背景進行。仍要比較嗎？", None, Some(&name));
+                let body = self.tf(
+                    "confirm.large_compare_body",
+                    "「{q}」超過 10 MiB，比較可能需要較長的時間，將在背景進行。仍要比較嗎？",
+                    None,
+                    Some(&name),
+                );
                 modal.show(ctx, |ui| {
-                    confirm_body(ui, opened, self.t("confirm.large_compare_title", "檔案較大"), &[&body]);
+                    confirm_body(
+                        ui,
+                        opened,
+                        self.t("confirm.large_compare_title", "檔案較大"),
+                        &[&body],
+                    );
                     footer(ui, |ui| {
-                        if primary_button(ui, self.t("btn.compare_anyway", "仍要比較")).clicked() {
+                        if primary_button(ui, self.t("btn.compare_anyway", "仍要比較")).clicked()
+                        {
                             choice = Some(true);
                         }
-                        if ui.button(self.t("btn.cancel", "取消")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        if ui.button(self.t("btn.cancel", "取消")).clicked()
+                            || ui.input(|i| i.key_pressed(Key::Escape))
+                        {
                             choice = Some(false);
                         }
                     });
@@ -1916,12 +3151,19 @@ impl App {
     }
 
     /// 存檔；若關閉流程正等待這份文件存檔，成功後接續關閉
-    fn save_and_continue_close(&mut self, id: u64, path: Option<std::path::PathBuf>, allow_lossy: bool) {
+    fn save_and_continue_close(
+        &mut self,
+        id: u64,
+        path: Option<std::path::PathBuf>,
+        allow_lossy: bool,
+    ) {
         if !self.save_with(id, path, allow_lossy) {
             return;
         }
         if let Some((ids, exit)) = self.pending_close.take_if(|(ids, _)| ids[0] == id) {
-            if !exit { self.close_now(id); }
+            if !exit {
+                self.close_now(id);
+            }
             self.continue_close(&ids, exit);
         }
     }
@@ -1965,7 +3207,12 @@ mod tests {
             (C::About, 7),
         ];
         for (c, s) in expected {
-            assert_eq!(section_of(c), s, "{c:?} is listed under {}", COMMAND_SECTIONS[section_of(c)].2);
+            assert_eq!(
+                section_of(c),
+                s,
+                "{c:?} is listed under {}",
+                COMMAND_SECTIONS[section_of(c)].2
+            );
         }
         for (i, &(first, _, _)) in COMMAND_SECTIONS.iter().enumerate() {
             assert_eq!(section_of(first), i, "{first:?} must start its own section");
@@ -1977,7 +3224,11 @@ mod tests {
         assert_eq!(column_split(&[10, 10, 10, 10]), 2);
         assert_eq!(column_split(&[30, 5, 5, 5, 5]), 1);
         assert_eq!(column_split(&[5, 5, 5, 5, 30]), 4);
-        assert_eq!(column_split(&[50, 1]), 1, "the left column always gets a block");
+        assert_eq!(
+            column_split(&[50, 1]),
+            1,
+            "the left column always gets a block"
+        );
         assert_eq!(column_split(&[7]), 1);
         assert_eq!(column_split(&[]), 0);
     }
@@ -1986,7 +3237,10 @@ mod tests {
     fn test_tilde_path_hides_the_home_directory() {
         let Some(home) = dirs::home_dir() else { return };
         let shown = tilde_path(&home.join("cfg").join("settings.json"));
-        assert!(shown.starts_with('~') && shown.ends_with("settings.json"), "{shown}");
+        assert!(
+            shown.starts_with('~') && shown.ends_with("settings.json"),
+            "{shown}"
+        );
         assert!(!shown.contains(&*home.to_string_lossy()));
         let elsewhere = std::path::Path::new("/opt/madedit/settings.json");
         assert_eq!(tilde_path(elsewhere), elsewhere.display().to_string());

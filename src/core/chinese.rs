@@ -17,7 +17,8 @@ pub enum ChineseConversion {
 
 /// 依轉換方向與安全模式建立對照表（安全模式不轉換易誤轉的字，如「于」→「於」）
 fn table(conv: ChineseConversion, safe: bool) -> &'static HashMap<char, char> {
-    static CACHE: OnceLock<HashMap<(ChineseConversion, bool), HashMap<char, char>>> = OnceLock::new();
+    static CACHE: OnceLock<HashMap<(ChineseConversion, bool), HashMap<char, char>>> =
+        OnceLock::new();
     let all = CACHE.get_or_init(|| {
         let build = |base: &[(u32, u32)], unsafe_extra: Option<&[(u32, u32)]>| {
             let mut m: HashMap<char, char> = base
@@ -42,11 +43,26 @@ fn table(conv: ChineseConversion, safe: bool) -> &'static HashMap<char, char> {
         let mut all = HashMap::new();
         for safe in [true, false] {
             let pick = |t: &'static [(u32, u32)]| (!safe).then_some(t);
-            all.insert((ChineseConversion::SimpToTrad, safe), phrase_only(build(SIMP2TRAD, pick(SIMP2TRAD_UNSAFE))));
-            all.insert((ChineseConversion::TradToSimp, safe), build(TRAD2SIMP, pick(TRAD2SIMP_UNSAFE)));
-            all.insert((ChineseConversion::KanjiToTrad, safe), build(KANJI2TRAD, None));
-            all.insert((ChineseConversion::KanjiToSimp, safe), build(KANJI2SIMP, None));
-            all.insert((ChineseConversion::ChineseToKanji, safe), build(CHINESE2KANJI, None));
+            all.insert(
+                (ChineseConversion::SimpToTrad, safe),
+                phrase_only(build(SIMP2TRAD, pick(SIMP2TRAD_UNSAFE))),
+            );
+            all.insert(
+                (ChineseConversion::TradToSimp, safe),
+                build(TRAD2SIMP, pick(TRAD2SIMP_UNSAFE)),
+            );
+            all.insert(
+                (ChineseConversion::KanjiToTrad, safe),
+                build(KANJI2TRAD, None),
+            );
+            all.insert(
+                (ChineseConversion::KanjiToSimp, safe),
+                build(KANJI2SIMP, None),
+            );
+            all.insert(
+                (ChineseConversion::ChineseToKanji, safe),
+                build(CHINESE2KANJI, None),
+            );
         }
         all
     });
@@ -63,8 +79,15 @@ impl PhraseSet {
     fn new(entries: &'static [(&'static str, &'static str)]) -> Self {
         Self {
             map: entries.iter().copied().collect(),
-            first: entries.iter().filter_map(|(k, _)| k.chars().next()).collect(),
-            max_chars: entries.iter().map(|(k, _)| k.chars().count()).max().unwrap_or(0),
+            first: entries
+                .iter()
+                .filter_map(|(k, _)| k.chars().next())
+                .collect(),
+            max_chars: entries
+                .iter()
+                .map(|(k, _)| k.chars().count())
+                .max()
+                .unwrap_or(0),
         }
     }
 
@@ -74,7 +97,10 @@ impl PhraseSet {
         for (i, c) in text.char_indices().take(self.max_chars) {
             ends.push(i + c.len_utf8());
         }
-        ends.iter().skip(1).rev().find_map(|&e| self.map.get_key_value(&text[..e]).map(|(k, v)| (*k, *v)))
+        ends.iter()
+            .skip(1)
+            .rev()
+            .find_map(|&e| self.map.get_key_value(&text[..e]).map(|(k, v)| (*k, *v)))
     }
 }
 
@@ -97,9 +123,16 @@ pub fn convert(text: &str, conv: ChineseConversion, safe: bool) -> (String, usiz
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
-        if let Some((key, val)) = ph.filter(|p| p.first.contains(&c)).and_then(|p| p.longest(rest)) {
+        if let Some((key, val)) = ph
+            .filter(|p| p.first.contains(&c))
+            .and_then(|p| p.longest(rest))
+        {
             for (k, v) in key.chars().zip(val.chars()) {
-                let r = if v == '=' { t.get(&k).copied().unwrap_or(k) } else { v };
+                let r = if v == '=' {
+                    t.get(&k).copied().unwrap_or(k)
+                } else {
+                    v
+                };
                 count += usize::from(r != k);
                 out.push(r);
             }
@@ -124,8 +157,14 @@ mod tests {
 
     #[test]
     fn test_simp_trad_roundtrip() {
-        assert_eq!(convert("简体中文", ChineseConversion::SimpToTrad, true).0, "簡體中文");
-        assert_eq!(convert("繁體中文", ChineseConversion::TradToSimp, true).0, "繁体中文");
+        assert_eq!(
+            convert("简体中文", ChineseConversion::SimpToTrad, true).0,
+            "簡體中文"
+        );
+        assert_eq!(
+            convert("繁體中文", ChineseConversion::TradToSimp, true).0,
+            "繁体中文"
+        );
         // 安全模式不轉換「于」
         assert_eq!(convert("于", ChineseConversion::SimpToTrad, true).0, "于");
         assert_eq!(convert("于", ChineseConversion::SimpToTrad, false).0, "於");
@@ -146,10 +185,16 @@ mod tests {
     fn test_phrases_resolve_ambiguous_chars() {
         let s2t = |s: &str, safe| convert(s, ChineseConversion::SimpToTrad, safe).0;
         for safe in [true, false] {
-            assert_eq!(s2t("开发者预览软件，用于生产环境", safe), "開發者預覽軟件，用於生產環境");
+            assert_eq!(
+                s2t("开发者预览软件，用于生产环境", safe),
+                "開發者預覽軟件，用於生產環境"
+            );
             assert_eq!(s2t("头发和皇后", safe), "頭髮和皇后");
             assert_eq!(s2t("面条、方便面、方面", safe), "麵條、方便麵、方面");
-            assert_eq!(s2t("干净、干部、干涉、饼干", safe), "乾淨、幹部、干涉、餅乾");
+            assert_eq!(
+                s2t("干净、干部、干涉、饼干", safe),
+                "乾淨、幹部、干涉、餅乾"
+            );
             assert_eq!(s2t("关系、联系、系统", safe), "關係、聯繫、系統");
             assert_eq!(s2t("一只猫，只有它", safe), "一隻貓，只有它");
             assert_eq!(s2t("复制、制度、控制", safe), "複製、制度、控制");

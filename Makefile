@@ -12,7 +12,7 @@ ARCH ?= $(HOST_ARCH)
 export MADEDIT_WITH_FORMATTER
 export MADEDIT_FORMATTERS_DIR
 
-.PHONY: help check test test-core test-ui test-visual test-large test-tools bench run build formatters dist dist-linux dist-appimage dist-macos dist-windows release-notes clean
+.PHONY: help fmt-check check test test-core test-ui test-visual test-large test-tools bench run build formatters dist dist-linux dist-appimage dist-macos dist-windows release-notes clean
 
 .DEFAULT_GOAL := help
 
@@ -20,6 +20,7 @@ help:
 	@echo "MadEdit $(VERSION)"
 	@echo ""
 	@echo "開發："
+	@echo "  make fmt-check          cargo fmt --check"
 	@echo "  make check              cargo check"
 	@echo "  make test               cargo test"
 	@echo "  make test-core          core regression and model tests"
@@ -28,8 +29,8 @@ help:
 	@echo "  make test-large         stream and verify a 1 GiB file"
 	@echo "  make test-tools         benchmark report/comparison tests"
 	@echo "  make bench              save release benchmark samples and metadata"
-	@echo "  make run                cargo run"
-	@echo "  make build              cargo build --release --locked"
+	@echo "  make run                check formatting, then cargo run"
+	@echo "  make build              check formatting, then cargo build --release --locked"
 	@echo "  make formatters         下載固定版本 dprint 與插件到 target/formatters"
 	@echo ""
 	@echo "打包（ARCH 預設為本機 $(HOST_ARCH)；可設 x86_64 或 aarch64）："
@@ -44,6 +45,9 @@ help:
 	@echo ""
 	@echo "正式發行：把 ChangeLog.md 的 [Unreleased] 移到新版本、升版號、"
 	@echo "推上 vX.Y.Z 標籤。GitHub Actions 會建置並以該章節作為發行說明。"
+
+fmt-check:
+	$(CARGO) fmt --check
 
 check:
 	$(CARGO) check
@@ -69,10 +73,10 @@ test-tools:
 bench:
 	$(PYTHON) scripts/benchmark.py --cargo "$(CARGO)" $(BENCH_ARGS)
 
-run:
+run: fmt-check
 	$(CARGO) run
 
-build:
+build: fmt-check
 	$(CARGO) build --release --locked
 
 formatters:

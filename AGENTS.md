@@ -6,7 +6,7 @@ Repository-wide instructions for coding agents. MadEdit is a Rust text, column/b
 
 - Work on a new `feat/<name>` branch based on the current `main`, not on `main` itself. Preserve unrelated changes and untracked files.
 - Never run `git commit` or `git push` on your own. Leave changes in the working tree, report what changed and how it was verified, and wait until the maintainer has verified the work and explicitly asks for a commit or a push.
-- After every code change, run `cargo build --release --locked` so the maintainer can restart into the new build. If the link fails with "failed to remove ... MadEdit.exe", stop the running `MadEdit` process directly, then rebuild and report the exe's size and timestamp.
+- After every code change, run `cargo fmt --check` before `cargo build --release --locked`, or use `make build` to run both, so the maintainer can restart into the new build. If the link fails with "failed to remove ... MadEdit.exe", stop the running `MadEdit` process directly, then rebuild and report the exe's size and timestamp.
 - Push the working branch to the contributor's fork and open a PR against `tenyi/MadEdit:main`. Do not push directly to upstream, merge a PR or create release tags unless explicitly requested. Check remote URLs before pushing; remote names alone are not authority.
 - Write this guide, new documentation, code comments, commit messages and PR titles/descriptions in **English**. Use Conventional Commits (`feat:`, `fix:`, `docs:`, `refactor:`, etc.). Reply to the maintainer in the language they use.
 - Leave existing Traditional Chinese comments alone unless changing the surrounding code. Runtime UI strings follow the localization rules below, not the documentation language rule.
@@ -40,12 +40,13 @@ Use Rust **1.99 or newer** (Edition 2024; see `rust-version` in `Cargo.toml`) an
 
 | Task | Command | Notes |
 | --- | --- | --- |
+| Check formatting | `make fmt-check` | `cargo fmt --check` |
 | Type check | `cargo check --locked` | `make check` runs `cargo check`, without `--locked` |
 | Default Rust suite | `make test` | `cargo test --locked`; includes headless egui interaction tests |
 | Core / app tests | `make test-core` / `make test-ui` | Filters `core::` / `app::` respectively |
 | Focused regression | `cargo test --locked <test_name>` | Confirm the filter actually runs the intended test |
 | Run the app | `cargo run --locked -- README.md` | Use an isolated `MADEDIT_CONFIG_DIR` for manual testing |
-| Release build | `make build` | `cargo build --release --locked` |
+| Release build | `make build` | Runs `cargo fmt --check` before `cargo build --release --locked` |
 | Visual comparisons | `make test-visual` | Ignored by default; needs a wgpu adapter and reviewed OS-specific baselines |
 | Large-file streaming | `make test-large` | Ignored 1 GiB regression; allow at least 2 GiB of temporary space |
 | Benchmark tooling / measurements | `make test-tools` / `make bench` | Python standard library; measurements run serially in release mode |

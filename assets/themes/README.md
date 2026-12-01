@@ -35,6 +35,8 @@ light syntax palette of Ocean.
 
 ## Attribution and licenses
 
+Release packages include this README and the theme licenses in `theme-notices/`.
+
 - Paper, Slate, Ocean, Lavender, Blue & Orange, and Teal & Rose come from
   OxideMerge, copyright Kuoping Hsu, under the [MIT license](LICENSE). The last
   two are interface adaptations of OxideMerge's color-vision palettes.

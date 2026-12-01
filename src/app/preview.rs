@@ -6,13 +6,15 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use eframe::egui::{self, Color32, FontFamily, FontId, Galley, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use eframe::egui::text::{LayoutJob, TextFormat};
+use eframe::egui::{
+    self, Color32, FontFamily, FontId, Galley, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
+};
 
 use crate::app::fonts::EDITOR_FAMILY;
 use crate::app::form;
 use crate::app::i18n::{self, Lang};
-use crate::app::print::{PrintContent, SpanKind, PAGE_NO_MARK, PAGE_TOTAL_MARK};
+use crate::app::print::{PAGE_NO_MARK, PAGE_TOTAL_MARK, PrintContent, SpanKind};
 use crate::core::editor::{char_visual_columns, tab_columns_at};
 
 /// A4 紙張寬度（CSS 像素，96 DPI；與 HTML 列印一致）
@@ -70,7 +72,16 @@ pub struct PrintPreview {
 
 impl PrintPreview {
     pub fn new(doc_id: u64, title: String, content: PrintContent, font_size: f32) -> Self {
-        Self { doc_id, title, content, font_size, zoom: 1.0, page: 0, pages: Vec::new(), paged_zoom: None }
+        Self {
+            doc_id,
+            title,
+            content,
+            font_size,
+            zoom: 1.0,
+            page: 0,
+            pages: Vec::new(),
+            paged_zoom: None,
+        }
     }
 
     /// 總頁數（尚未分頁時視為 1）
@@ -80,12 +91,20 @@ impl PrintPreview {
 
     /// 頁首區高度（未縮放）
     fn header_h(&self) -> f32 {
-        if self.content.header.is_some() { HF_FONT * 1.4 + HF_GAP } else { 0.0 }
+        if self.content.header.is_some() {
+            HF_FONT * 1.4 + HF_GAP
+        } else {
+            0.0
+        }
     }
 
     /// 頁尾區高度（未縮放）
     fn footer_h(&self) -> f32 {
-        if self.content.footer.is_some() { HF_FONT * 1.4 + HF_GAP } else { 0.0 }
+        if self.content.footer.is_some() {
+            HF_FONT * 1.4 + HF_GAP
+        } else {
+            0.0
+        }
     }
 
     /// 內文區寬度（未縮放）
@@ -100,7 +119,10 @@ impl PrintPreview {
 
     /// 內文字型（已套用縮放）
     fn body_font(&self) -> FontId {
-        FontId::new(self.font_size * self.zoom, FontFamily::Name(EDITOR_FAMILY.into()))
+        FontId::new(
+            self.font_size * self.zoom,
+            FontFamily::Name(EDITOR_FAMILY.into()),
+        )
     }
 
     /// 建立某一行的排版工作：Tab 依視覺欄展開為空白，超過內文寬度時任意處換行（同 HTML 的 break-all）
@@ -142,7 +164,11 @@ impl PrintPreview {
     /// 十六進位位移標頭的排版工作
     fn hex_header_job(&self) -> LayoutJob {
         let text = self.content.hex_header.clone().unwrap_or_default();
-        let mut job = LayoutJob::simple_singleline(text, self.body_font(), Color32::from_rgb(0x33, 0x66, 0xcc));
+        let mut job = LayoutJob::simple_singleline(
+            text,
+            self.body_font(),
+            Color32::from_rgb(0x33, 0x66, 0xcc),
+        );
         job.wrap.max_width = Self::body_w() * self.zoom;
         job.wrap.break_anywhere = true;
         job
@@ -151,7 +177,11 @@ impl PrintPreview {
     /// 依目前縮放重新分頁（以實際排版後的列高計算）
     fn paginate(&mut self, painter: &egui::Painter) {
         let body_h = self.body_h() * self.zoom;
-        let hex_h = if self.content.hex_header.is_some() { painter.layout_job(self.hex_header_job()).size().y } else { 0.0 };
+        let hex_h = if self.content.hex_header.is_some() {
+            painter.layout_job(self.hex_header_job()).size().y
+        } else {
+            0.0
+        };
         let mut pages: Vec<Vec<Block>> = Vec::new();
         // 目前頁已使用的高度
         let mut y = 0.0;
@@ -161,7 +191,9 @@ impl PrintPreview {
         let new_page = |pages: &mut Vec<Vec<Block>>, y: &mut f32, has_rows: &mut bool| {
             let mut page = Vec::new();
             *y = 0.0;
-            if self.content.hex_header.is_some() && (pages.is_empty() || self.content.hex_header_every_page) {
+            if self.content.hex_header.is_some()
+                && (pages.is_empty() || self.content.hex_header_every_page)
+            {
                 page.push(Block::HexHeader);
                 *y = hex_h;
             }
@@ -191,7 +223,10 @@ impl PrintPreview {
                 y += galley.rows[r - 1].rect().max.y - y0;
                 has_rows = true;
                 if let Some(page) = pages.last_mut() {
-                    page.push(Block::Rows { line: idx, rows: start..r });
+                    page.push(Block::Rows {
+                        line: idx,
+                        rows: start..r,
+                    });
                 }
                 if r < n {
                     new_page(&mut pages, &mut y, &mut has_rows);
@@ -204,13 +239,22 @@ impl PrintPreview {
     }
 
     /// 繪製頁首或頁尾的三欄文字
-    fn paint_header_footer(&self, painter: &egui::Painter, cols: &[String; 3], left: f32, right: f32, top: f32) {
+    fn paint_header_footer(
+        &self,
+        painter: &egui::Painter,
+        cols: &[String; 3],
+        left: f32,
+        right: f32,
+        top: f32,
+    ) {
         let font = FontId::new(HF_FONT * self.zoom, FontFamily::Proportional);
         let color = Color32::from_rgb(0x55, 0x55, 0x55);
         let page_no = (self.page + 1).to_string();
         let total = self.page_count().to_string();
         for (i, s) in cols.iter().enumerate() {
-            let text = s.replace(PAGE_NO_MARK, &page_no).replace(PAGE_TOTAL_MARK, &total);
+            let text = s
+                .replace(PAGE_NO_MARK, &page_no)
+                .replace(PAGE_TOTAL_MARK, &total);
             if text.is_empty() {
                 continue;
             }
@@ -228,9 +272,18 @@ impl PrintPreview {
     fn paint_page(&self, painter: &egui::Painter, rect: Rect) {
         let z = self.zoom;
         // 紙張陰影與白底
-        painter.rect_filled(rect.translate(Vec2::splat(3.0)), 0.0, Color32::from_black_alpha(60));
+        painter.rect_filled(
+            rect.translate(Vec2::splat(3.0)),
+            0.0,
+            Color32::from_black_alpha(60),
+        );
         painter.rect_filled(rect, 0.0, Color32::WHITE);
-        painter.rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::from_gray(160)), StrokeKind::Outside);
+        painter.rect_stroke(
+            rect,
+            0.0,
+            Stroke::new(1.0, Color32::from_gray(160)),
+            StrokeKind::Outside,
+        );
 
         let left = rect.left() + MARGIN * z;
         let right = rect.right() - MARGIN * z;
@@ -244,7 +297,9 @@ impl PrintPreview {
 
         // 內文
         let mut y = rect.top() + (MARGIN + self.header_h()) * z;
-        let Some(blocks) = self.pages.get(self.page) else { return };
+        let Some(blocks) = self.pages.get(self.page) else {
+            return;
+        };
         for block in blocks {
             match block {
                 Block::HexHeader => {
@@ -256,14 +311,25 @@ impl PrintPreview {
                 Block::Rows { line, rows } => {
                     // 排版結果由 epaint 快取，逐幀重排成本很低
                     let galley: Arc<Galley> = painter.layout_job(self.line_job(*line));
-                    let (Some(first), Some(last)) = (galley.rows.get(rows.start), galley.rows.get(rows.end.saturating_sub(1))) else {
+                    let (Some(first), Some(last)) = (
+                        galley.rows.get(rows.start),
+                        galley.rows.get(rows.end.saturating_sub(1)),
+                    ) else {
                         continue;
                     };
                     let y0 = first.rect().min.y;
                     let h = last.rect().max.y - y0;
                     // 只顯示本頁負責的列：以裁切範圍遮掉其他列
-                    let clip = Rect::from_min_max(Pos2::new(rect.left(), y), Pos2::new(rect.right(), y + h)).intersect(painter.clip_rect());
-                    painter.with_clip_rect(clip).galley(Pos2::new(left, y - y0), galley, Color32::BLACK);
+                    let clip = Rect::from_min_max(
+                        Pos2::new(rect.left(), y),
+                        Pos2::new(rect.right(), y + h),
+                    )
+                    .intersect(painter.clip_rect());
+                    painter.with_clip_rect(clip).galley(
+                        Pos2::new(left, y - y0),
+                        galley,
+                        Color32::BLACK,
+                    );
                     y += h;
                 }
             }
@@ -273,7 +339,10 @@ impl PrintPreview {
     /// 繪製預覽視窗內容，回傳使用者要求的動作
     pub fn ui(&mut self, ui: &mut egui::Ui, lang: Lang) -> PreviewAction {
         let mut action = PreviewAction::None;
-        if ui.ctx().input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)) {
+        if ui
+            .ctx()
+            .input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape))
+        {
             return PreviewAction::Close;
         }
         if self.paged_zoom != Some(self.zoom) {
@@ -302,30 +371,61 @@ impl PrintPreview {
         let (first, last) = (t("pv.first", "第一頁"), t("pv.last", "最後一頁"));
         egui::Panel::top("print-preview-toolbar").show(ui, |ui| {
             ui.horizontal(|ui| {
-                if ui.button(t("pv.print", "列印...")).clicked() {
+                // Printing is the window's main action, drawn like a dialog's primary button.
+                if super::dialogs::primary_button(ui, t("pv.print", "列印...")).clicked() {
                     action = PreviewAction::Print;
                 }
                 ui.separator();
-                if ui.add_enabled_ui(self.page > 0, |ui| form::icon_button(ui, egui::Button::new("⏮"), first, first)).inner.clicked() {
+                if ui
+                    .add_enabled_ui(self.page > 0, |ui| {
+                        form::icon_button(ui, egui::Button::new("⏮"), first, first)
+                    })
+                    .inner
+                    .clicked()
+                {
                     self.page = 0;
                 }
-                if ui.add_enabled(self.page > 0, egui::Button::new(format!("◀ {}", t("pv.prev", "上一頁")))).clicked() {
+                if ui
+                    .add_enabled(
+                        self.page > 0,
+                        egui::Button::new(format!("◀ {}", t("pv.prev", "上一頁"))),
+                    )
+                    .clicked()
+                {
                     self.page -= 1;
                 }
-                ui.label(i18n::fill(t("pv.page", "第 {n} / {q} 頁"), Some(self.page + 1), Some(&total.to_string())));
-                if ui.add_enabled(self.page + 1 < total, egui::Button::new(format!("{} ▶", t("pv.next", "下一頁")))).clicked() {
+                ui.label(i18n::fill(
+                    t("pv.page", "第 {n} / {q} 頁"),
+                    Some(self.page + 1),
+                    Some(&total.to_string()),
+                ));
+                if ui
+                    .add_enabled(
+                        self.page + 1 < total,
+                        egui::Button::new(format!("{} ▶", t("pv.next", "下一頁"))),
+                    )
+                    .clicked()
+                {
                     self.page += 1;
                 }
-                if ui.add_enabled_ui(self.page + 1 < total, |ui| form::icon_button(ui, egui::Button::new("⏭"), last, last)).inner.clicked() {
+                if ui
+                    .add_enabled_ui(self.page + 1 < total, |ui| {
+                        form::icon_button(ui, egui::Button::new("⏭"), last, last)
+                    })
+                    .inner
+                    .clicked()
+                {
                     self.page = total - 1;
                 }
                 ui.separator();
-                ui.label(t("pv.zoom", "縮放："));
-                egui::ComboBox::from_id_salt("print-preview-zoom").selected_text(format!("{:.0}%", self.zoom * 100.0)).show_ui(ui, |ui| {
-                    for &z in ZOOMS {
-                        ui.selectable_value(&mut self.zoom, z, format!("{:.0}%", z * 100.0));
-                    }
-                });
+                ui.label(form::bare(t("pv.zoom", "縮放：")));
+                egui::ComboBox::from_id_salt("print-preview-zoom")
+                    .selected_text(format!("{:.0}%", self.zoom * 100.0))
+                    .show_ui(ui, |ui| {
+                        for &z in ZOOMS {
+                            ui.selectable_value(&mut self.zoom, z, format!("{:.0}%", z * 100.0));
+                        }
+                    });
                 ui.separator();
                 if ui.button(t("btn.close", "關閉")).clicked() {
                     action = PreviewAction::Close;
@@ -333,18 +433,33 @@ impl PrintPreview {
             });
         });
 
-        let desk = if ui.visuals().dark_mode { Color32::from_gray(22) } else { Color32::from_gray(214) };
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(desk)).show(ui, |ui| {
-            egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
-                let page_size = Vec2::new(PAGE_W, PAGE_H) * self.zoom;
-                // 四周留白，紙張水平置中
-                let pad = 16.0;
-                let avail_w = ui.available_width();
-                let (rect, _) = ui.allocate_exact_size(Vec2::new(avail_w.max(page_size.x + 2.0 * pad), page_size.y + 2.0 * pad), Sense::hover());
-                let page_rect = Rect::from_min_size(Pos2::new(rect.center().x - page_size.x / 2.0, rect.top() + pad), page_size);
-                self.paint_page(ui.painter(), page_rect);
+        let desk = if ui.visuals().dark_mode {
+            Color32::from_gray(22)
+        } else {
+            Color32::from_gray(214)
+        };
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(desk))
+            .show(ui, |ui| {
+                egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+                    let page_size = Vec2::new(PAGE_W, PAGE_H) * self.zoom;
+                    // 四周留白，紙張水平置中
+                    let pad = 16.0;
+                    let avail_w = ui.available_width();
+                    let (rect, _) = ui.allocate_exact_size(
+                        Vec2::new(
+                            avail_w.max(page_size.x + 2.0 * pad),
+                            page_size.y + 2.0 * pad,
+                        ),
+                        Sense::hover(),
+                    );
+                    let page_rect = Rect::from_min_size(
+                        Pos2::new(rect.center().x - page_size.x / 2.0, rect.top() + pad),
+                        page_size,
+                    );
+                    self.paint_page(ui.painter(), page_rect);
+                });
             });
-        });
         action
     }
 }
@@ -365,9 +480,12 @@ mod tests {
         // 測試環境沒有自訂字型，改用內建等寬字型家族名稱註冊 editor 家族
         let mut defs = egui::FontDefinitions::default();
         let mono = defs.families[&FontFamily::Monospace].clone();
-        defs.families.insert(FontFamily::Name(EDITOR_FAMILY.into()), mono);
+        defs.families
+            .insert(FontFamily::Name(EDITOR_FAMILY.into()), mono);
         ctx.set_fonts(defs);
-        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .textures_delta
+            .clear();
         ctx.run_ui(egui::RawInput::default(), |ui| {
             let painter = ui.painter().clone();
             pv.paginate(&painter);
@@ -390,14 +508,31 @@ mod tests {
         let pv = paginate(&text.join("\n"), &PrintOptions::default());
         assert!(pv.page_count() > 1);
         // 每一行都恰好出現一次（短行不會被拆開）
-        let lines: Vec<usize> = pv.pages.iter().flatten().filter_map(|b| if let Block::Rows { line, .. } = b { Some(*line) } else { None }).collect();
+        let lines: Vec<usize> = pv
+            .pages
+            .iter()
+            .flatten()
+            .filter_map(|b| {
+                if let Block::Rows { line, .. } = b {
+                    Some(*line)
+                } else {
+                    None
+                }
+            })
+            .collect();
         assert_eq!(lines, (0..500).collect::<Vec<_>>());
     }
 
     #[test]
     fn test_very_long_line_wraps_across_pages() {
         let text = "x".repeat(200_000);
-        let pv = paginate(&text, &PrintOptions { line_numbers: false, ..Default::default() });
+        let pv = paginate(
+            &text,
+            &PrintOptions {
+                line_numbers: false,
+                ..Default::default()
+            },
+        );
         assert!(pv.page_count() > 1);
         // 各頁的列範圍首尾相接
         let mut next = 0;

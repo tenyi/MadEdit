@@ -10,18 +10,20 @@ use std::collections::HashMap;
 
 use egui::TextureHandle;
 #[cfg(windows)]
-use windows::core::PCWSTR;
-#[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
-    BITMAPINFOHEADER, DIB_RGB_COLORS,
+    BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
+    DeleteObject, GetDIBits, GetObjectW,
 };
 #[cfg(windows)]
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
 #[cfg(windows)]
-use windows::Win32::UI::Shell::{SHGetFileInfoW, SHGFI_FLAGS, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_USEFILEATTRIBUTES, SHFILEINFOW};
+use windows::Win32::UI::Shell::{
+    SHFILEINFOW, SHGFI_FLAGS, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW,
+};
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO};
+#[cfg(windows)]
+use windows::core::PCWSTR;
 
 /// 非 Windows 平台的空實作（呼叫端回退到向量圖示）。
 #[cfg(not(windows))]
@@ -30,7 +32,12 @@ pub(crate) struct IconCache;
 
 #[cfg(not(windows))]
 impl IconCache {
-    pub(crate) fn get(&mut self, _ctx: &egui::Context, _path: &str, _is_dir: bool) -> Option<TextureHandle> {
+    pub(crate) fn get(
+        &mut self,
+        _ctx: &egui::Context,
+        _path: &str,
+        _is_dir: bool,
+    ) -> Option<TextureHandle> {
         None
     }
 }
@@ -47,7 +54,12 @@ pub(crate) struct IconCache {
 #[cfg(windows)]
 impl IconCache {
     /// 取得某路徑／類型的系統圖示貼圖；取得失敗時回傳 None（呼叫端畫向量備援圖示）。
-    pub(crate) fn get(&mut self, ctx: &egui::Context, path: &str, is_dir: bool) -> Option<TextureHandle> {
+    pub(crate) fn get(
+        &mut self,
+        ctx: &egui::Context,
+        path: &str,
+        is_dir: bool,
+    ) -> Option<TextureHandle> {
         let key = if is_dir {
             format!("d|{}", path.to_lowercase())
         } else {
@@ -65,7 +77,13 @@ impl IconCache {
         tex
     }
 
-    fn load(&mut self, ctx: &egui::Context, key: &str, path: &str, is_dir: bool) -> Option<TextureHandle> {
+    fn load(
+        &mut self,
+        ctx: &egui::Context,
+        key: &str,
+        path: &str,
+        is_dir: bool,
+    ) -> Option<TextureHandle> {
         unsafe {
             // 檔案用假路徑「C:\icon.<ext>」＋ USEFILEATTRIBUTES：副檔名即可對應系統圖示。
             let query = if is_dir {
@@ -75,15 +93,29 @@ impl IconCache {
                     .extension()
                     .map(|e| e.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                if ext.is_empty() { "C:\\icon".to_string() } else { format!(r"C:\icon.{ext}") }
+                if ext.is_empty() {
+                    "C:\\icon".to_string()
+                } else {
+                    format!(r"C:\icon.{ext}")
+                }
             };
             let mut wide: Vec<u16> = query.encode_utf16().collect();
             wide.push(0);
             let mut info = SHFILEINFOW::default();
-            let flags = SHGFI_ICON | SHGFI_LARGEICON | if is_dir { SHGFI_FLAGS(0) } else { SHGFI_USEFILEATTRIBUTES };
+            let flags = SHGFI_ICON
+                | SHGFI_LARGEICON
+                | if is_dir {
+                    SHGFI_FLAGS(0)
+                } else {
+                    SHGFI_USEFILEATTRIBUTES
+                };
             let ok = SHGetFileInfoW(
                 PCWSTR(wide.as_ptr()),
-                if is_dir { windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(0) } else { FILE_ATTRIBUTE_NORMAL },
+                if is_dir {
+                    windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(0)
+                } else {
+                    FILE_ATTRIBUTE_NORMAL
+                },
                 Some(&mut info as *mut _ as _),
                 std::mem::size_of::<SHFILEINFOW>() as u32,
                 flags,
@@ -95,7 +127,11 @@ impl IconCache {
             let _ = DestroyIcon(info.hIcon);
             let (w, h, rgba) = pixels?;
             let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
-            Some(ctx.load_texture(format!("shell-icon-{key}"), image, egui::TextureOptions::LINEAR))
+            Some(ctx.load_texture(
+                format!("shell-icon-{key}"),
+                image,
+                egui::TextureOptions::LINEAR,
+            ))
         }
     }
 }
@@ -103,7 +139,9 @@ impl IconCache {
 /// HICON → (寬, 高, RGBA)。透明度：32 位圖示直接用 alpha；若全為 0（舊式圖示）則視為不透明。
 #[cfg(windows)]
 #[allow(unsafe_op_in_unsafe_fn)]
-unsafe fn hicon_to_rgba(hicon: windows::Win32::UI::WindowsAndMessaging::HICON) -> Option<(usize, usize, Vec<u8>)> {
+unsafe fn hicon_to_rgba(
+    hicon: windows::Win32::UI::WindowsAndMessaging::HICON,
+) -> Option<(usize, usize, Vec<u8>)> {
     let mut info = ICONINFO::default();
     GetIconInfo(hicon, &mut info).ok()?;
     let mut bm = BITMAP::default();
@@ -130,7 +168,15 @@ unsafe fn hicon_to_rgba(hicon: windows::Win32::UI::WindowsAndMessaging::HICON) -
         ..Default::default()
     };
     let mut buf = vec![0u8; w * h * 4];
-    GetDIBits(hdc, info.hbmColor.into(), 0, h as u32, Some(buf.as_mut_ptr() as *mut _), &mut bmi, DIB_RGB_COLORS);
+    GetDIBits(
+        hdc,
+        info.hbmColor.into(),
+        0,
+        h as u32,
+        Some(buf.as_mut_ptr() as *mut _),
+        &mut bmi,
+        DIB_RGB_COLORS,
+    );
     let _ = DeleteDC(hdc);
     let _ = DeleteObject(info.hbmColor.into());
     let _ = DeleteObject(info.hbmMask.into());

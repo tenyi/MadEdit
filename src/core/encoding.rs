@@ -96,7 +96,11 @@ pub struct Decoded {
 /// 以指定編碼解碼（BOM 只在與編碼相符時去除）
 pub fn decode_with(bytes: &[u8], enc: &'static Encoding) -> Decoded {
     let has_bom = matches!(Encoding::for_bom(bytes), Some((bom_enc, _)) if bom_enc == enc);
-    let body = if has_bom { &bytes[bom_bytes(enc).len()..] } else { bytes };
+    let body = if has_bom {
+        &bytes[bom_bytes(enc).len()..]
+    } else {
+        bytes
+    };
     let (text, had_errors) = enc.decode_without_bom_handling(body);
     Decoded {
         text: text.into_owned(),
@@ -122,7 +126,12 @@ fn guess_utf16(sample: &[u8]) -> Option<&'static Encoding> {
     }
     let pairs = sample.len() / 2;
     let even_zero = sample.iter().step_by(2).filter(|&&b| b == 0).count();
-    let odd_zero = sample.iter().skip(1).step_by(2).filter(|&&b| b == 0).count();
+    let odd_zero = sample
+        .iter()
+        .skip(1)
+        .step_by(2)
+        .filter(|&&b| b == 0)
+        .count();
     if odd_zero * 10 > pairs * 4 && even_zero * 50 < pairs {
         Some(encoding_rs::UTF_16LE)
     } else if even_zero * 10 > pairs * 4 && odd_zero * 50 < pairs {
@@ -138,7 +147,12 @@ fn guess_utf16(sample: &[u8]) -> Option<&'static Encoding> {
 /// Shift_JIS 等）→ fallback 編碼 → 預設編碼 → 常見東亞編碼中第一個可無誤解碼者 → fallback 編碼（含錯誤）。
 ///
 /// `default` 是新文件與「強制使用預設編碼」採用的編碼；`fallback` 只在無法自動判斷時才派上用場。
-pub fn detect_and_decode(bytes: &[u8], default: &'static Encoding, fallback: &'static Encoding, enforce_default: bool) -> Decoded {
+pub fn detect_and_decode(
+    bytes: &[u8],
+    default: &'static Encoding,
+    fallback: &'static Encoding,
+    enforce_default: bool,
+) -> Decoded {
     if let Some((enc, _)) = Encoding::for_bom(bytes) {
         return decode_with(bytes, enc);
     }
@@ -151,7 +165,9 @@ pub fn detect_and_decode(bytes: &[u8], default: &'static Encoding, fallback: &'s
             return d;
         }
     }
-    if let Some(text) = encoding_rs::UTF_8.decode_without_bom_handling_and_without_replacement(bytes) {
+    if let Some(text) =
+        encoding_rs::UTF_8.decode_without_bom_handling_and_without_replacement(bytes)
+    {
         return Decoded {
             text: text.into_owned(),
             encoding: encoding_rs::UTF_8,
@@ -164,7 +180,10 @@ pub fn detect_and_decode(bytes: &[u8], default: &'static Encoding, fallback: &'s
     let mut detector = chardetng::EncodingDetector::new();
     detector.feed(sample, true);
     let guessed = detector.guess(None, false);
-    if guessed != encoding_rs::UTF_8 && guessed != encoding_rs::UTF_16LE && guessed != encoding_rs::UTF_16BE {
+    if guessed != encoding_rs::UTF_8
+        && guessed != encoding_rs::UTF_16LE
+        && guessed != encoding_rs::UTF_16BE
+    {
         let d = decode_with(bytes, guessed);
         if !d.had_errors {
             return d;
@@ -203,7 +222,11 @@ pub struct UnmappableChars {
 ///
 /// 目標編碼無法表示某些字元時回傳 Err，不會像 encoding_rs 預設行為那樣
 /// 默默寫入 `&#NNNN;` 形式的數字字元參照。
-pub fn encode_text(text: &str, enc: &'static Encoding, with_bom: bool) -> Result<Vec<u8>, UnmappableChars> {
+pub fn encode_text(
+    text: &str,
+    enc: &'static Encoding,
+    with_bom: bool,
+) -> Result<Vec<u8>, UnmappableChars> {
     let mut out = Vec::with_capacity(text.len() + 3);
     if with_bom {
         out.extend_from_slice(bom_bytes(enc));
@@ -288,7 +311,10 @@ pub fn detect_newlines(text: &str) -> NewlineInfo {
     } else {
         Some(NewLineFormat::Mac)
     };
-    NewlineInfo { dominant, mixed: kinds > 1 }
+    NewlineInfo {
+        dominant,
+        mixed: kinds > 1,
+    }
 }
 
 #[cfg(test)]
@@ -297,12 +323,22 @@ mod tests {
 
     #[test]
     fn test_detect_bom_utf8_and_fallback() {
-        let d = detect_and_decode(&[0xFF, 0xFE, b'H', 0, b'i', 0], encoding_rs::UTF_8, encoding_rs::BIG5, false);
+        let d = detect_and_decode(
+            &[0xFF, 0xFE, b'H', 0, b'i', 0],
+            encoding_rs::UTF_8,
+            encoding_rs::BIG5,
+            false,
+        );
         assert_eq!(d.encoding, encoding_rs::UTF_16LE);
         assert!(d.has_bom);
         assert_eq!(d.text, "Hi");
 
-        let d = detect_and_decode("中文".as_bytes(), encoding_rs::UTF_8, encoding_rs::BIG5, false);
+        let d = detect_and_decode(
+            "中文".as_bytes(),
+            encoding_rs::UTF_8,
+            encoding_rs::BIG5,
+            false,
+        );
         assert_eq!(d.encoding, encoding_rs::UTF_8);
 
         let (big5, _, _) = encoding_rs::BIG5.encode("繁體中文");
@@ -319,7 +355,12 @@ mod tests {
         assert_eq!(d.encoding, encoding_rs::GBK);
         assert_eq!(d.text, "简体中文测试");
 
-        let d = detect_and_decode("中文".as_bytes(), encoding_rs::UTF_8, encoding_rs::GBK, false);
+        let d = detect_and_decode(
+            "中文".as_bytes(),
+            encoding_rs::UTF_8,
+            encoding_rs::GBK,
+            false,
+        );
         assert_eq!(d.encoding, encoding_rs::UTF_8);
     }
 
@@ -330,12 +371,19 @@ mod tests {
         let d = detect_and_decode(&gbk, encoding_rs::UTF_8, encoding_rs::BIG5, false);
         assert_eq!(d.text, "D:项目路径 简体中文测试");
         assert!(!d.had_errors);
-        assert!(d.encoding == encoding_rs::GBK || d.encoding == encoding_rs::GB18030, "detected {:?}", d.encoding.name());
+        assert!(
+            d.encoding == encoding_rs::GBK || d.encoding == encoding_rs::GB18030,
+            "detected {:?}",
+            d.encoding.name()
+        );
     }
 
     #[test]
     fn test_utf16_without_bom_guess() {
-        let bytes: Vec<u8> = "hello world".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        let bytes: Vec<u8> = "hello world"
+            .encode_utf16()
+            .flat_map(|u| u.to_le_bytes())
+            .collect();
         let d = detect_and_decode(&bytes, encoding_rs::UTF_8, encoding_rs::BIG5, false);
         assert_eq!(d.encoding, encoding_rs::UTF_16LE);
         assert_eq!(d.text, "hello world");
@@ -348,7 +396,10 @@ mod tests {
         let err = encode_text("A中文", encoding_rs::WINDOWS_1252, false).unwrap_err();
         assert_eq!(err.count, 2);
         assert_eq!(err.samples, vec!['中', '文']);
-        assert_eq!(encode_text("Hi", encoding_rs::UTF_16BE, true).unwrap(), vec![0xFE, 0xFF, 0, b'H', 0, b'i']);
+        assert_eq!(
+            encode_text("Hi", encoding_rs::UTF_16BE, true).unwrap(),
+            vec![0xFE, 0xFF, 0, b'H', 0, b'i']
+        );
     }
 
     #[test]

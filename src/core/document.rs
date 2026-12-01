@@ -94,7 +94,11 @@ impl std::fmt::Display for SaveError {
             ),
             SaveError::Unmappable(u) => {
                 let samples: String = u.samples.iter().collect();
-                write!(f, "目前編碼無法表示 {} 個字元（例如「{}」）", u.count, samples)
+                write!(
+                    f,
+                    "目前編碼無法表示 {} 個字元（例如「{}」）",
+                    u.count, samples
+                )
             }
         }
     }
@@ -151,13 +155,23 @@ pub struct Document {
 
 impl Default for Document {
     fn default() -> Self {
-        Self::new_untitled(encoding_rs::UTF_8, false, NewLineFormat::default_for_platform(), syntax::PLAIN_TEXT)
+        Self::new_untitled(
+            encoding_rs::UTF_8,
+            false,
+            NewLineFormat::default_for_platform(),
+            syntax::PLAIN_TEXT,
+        )
     }
 }
 
 impl Document {
     /// 建立新的未命名文件
-    pub fn new_untitled(encoding: &'static Encoding, has_bom: bool, newline: NewLineFormat, syntax: &str) -> Self {
+    pub fn new_untitled(
+        encoding: &'static Encoding,
+        has_bom: bool,
+        newline: NewLineFormat,
+        syntax: &str,
+    ) -> Self {
         Self {
             id: NEXT_DOC_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             path: None,
@@ -192,7 +206,12 @@ impl Document {
     /// 開啟檔案
     pub fn open(path: &Path, opts: &OpenOptions) -> std::io::Result<Self> {
         let meta = fs::metadata(path)?;
-        let mut doc = Self::new_untitled(opts.default_encoding, false, NewLineFormat::default_for_platform(), syntax::PLAIN_TEXT);
+        let mut doc = Self::new_untitled(
+            opts.default_encoding,
+            false,
+            NewLineFormat::default_for_platform(),
+            syntax::PLAIN_TEXT,
+        );
         doc.path = Some(path.to_path_buf());
         doc.read_only = meta.permissions().readonly();
         doc.disk_mtime = meta.modified().ok();
@@ -221,7 +240,12 @@ impl Document {
 
     /// 由位元組載入文字內容（偵測編碼與換行）
     fn load_bytes(&mut self, bytes: Vec<u8>, opts: &OpenOptions) {
-        let decoded = encoding::detect_and_decode(&bytes, opts.default_encoding, opts.fallback_encoding, opts.enforce_default_encoding);
+        let decoded = encoding::detect_and_decode(
+            &bytes,
+            opts.default_encoding,
+            opts.fallback_encoding,
+            opts.enforce_default_encoding,
+        );
         self.apply_decoded(decoded);
         self.pristine_bytes = Some(bytes);
     }
@@ -236,7 +260,10 @@ impl Document {
         let bookmarks = std::mem::take(&mut self.editor.bookmarks);
         let overwrite = self.editor.overwrite_mode;
         self.editor.set_text(&decoded.text);
-        self.editor.bookmarks = bookmarks.into_iter().filter(|&l| l < self.editor.lines.len()).collect();
+        self.editor.bookmarks = bookmarks
+            .into_iter()
+            .filter(|&l| l < self.editor.lines.len())
+            .collect();
         self.editor.overwrite_mode = overwrite;
         self.version += 1;
         self.syntax_cache.clear();
@@ -245,6 +272,24 @@ impl Document {
     /// 目前語法為 Markdown（決定能否開啟 Markdown 預覽）
     pub fn is_markdown(&self) -> bool {
         self.syntax == "Markdown"
+    }
+
+    /// Size in bytes of the text as it would be saved: BOM, lines and newlines in the
+    /// document's encoding. Walks every line, so callers cache it by `version`.
+    pub fn encoded_size(&self) -> usize {
+        let bom = if self.has_bom {
+            encoding::bom_bytes(self.encoding).len()
+        } else {
+            0
+        };
+        let nl = encoding::encoded_len(self.newline.newline_str(), self.encoding);
+        let lines: usize = self
+            .editor
+            .lines
+            .iter()
+            .map(|l| encoding::encoded_len(l, self.encoding))
+            .sum();
+        bom + lines + nl * self.editor.lines.len().saturating_sub(1)
     }
 
     /// 顯示用名稱（檔名或「未命名」）
@@ -261,7 +306,8 @@ impl Document {
         if self.hex_only {
             return self.hex.as_ref().is_some_and(|h| h.is_modified());
         }
-        let hex_dirty = self.mode == EditMode::Hex && self.hex.as_ref().is_some_and(|h| h.is_modified());
+        let hex_dirty =
+            self.mode == EditMode::Hex && self.hex.as_ref().is_some_and(|h| h.is_modified());
         self.serial != self.saved_serial || self.meta_modified || hex_dirty
     }
 
@@ -296,7 +342,12 @@ impl Document {
     ///
     /// `hint` 必須涵蓋 `f` 可能修改的所有行（修改前的行號）；`f` 只能在這個範圍內
     /// 修改、插入或刪除行。回傳內容或選取是否有變動。
-    pub fn edit<R>(&mut self, kind: EditKind, hint: Range<usize>, f: impl FnOnce(&mut EditorState) -> R) -> R {
+    pub fn edit<R>(
+        &mut self,
+        kind: EditKind,
+        hint: Range<usize>,
+        f: impl FnOnce(&mut EditorState) -> R,
+    ) -> R {
         let len_before = self.editor.lines.len();
         let a = hint.start.min(len_before);
         let b = hint.end.clamp(a, len_before);
@@ -312,7 +363,12 @@ impl Document {
             && (a == 0 && b == len_before || b - a >= 10_000)
             && !self.has_decode_error
             && !self.mixed_newlines
-            && [encoding_rs::UTF_8, encoding_rs::UTF_16LE, encoding_rs::UTF_16BE].contains(&self.encoding);
+            && [
+                encoding_rs::UTF_8,
+                encoding_rs::UTF_16LE,
+                encoding_rs::UTF_16BE,
+            ]
+            .contains(&self.encoding);
         if rebuild_pristine {
             self.pristine_bytes = None;
         }
@@ -326,24 +382,34 @@ impl Document {
             self.editor.lines.push(String::new());
         }
         let len_after = self.editor.lines.len();
-        let new_end = (b as isize + len_after as isize - len_before as isize).max(a as isize) as usize;
+        let new_end =
+            (b as isize + len_after as isize - len_before as isize).max(a as isize) as usize;
         let new_end = new_end.min(len_after);
-        debug_assert!(len_after >= a + len_before - b, "edit removed lines outside hint");
+        debug_assert!(
+            len_after >= a + len_before - b,
+            "edit removed lines outside hint"
+        );
         #[cfg(debug_assertions)]
         {
             debug_assert_eq!(
-                hash_line_slice(&self.editor.lines[..a]), untouched.0,
+                hash_line_slice(&self.editor.lines[..a]),
+                untouched.0,
                 "edit modified lines before hint"
             );
             debug_assert_eq!(
-                hash_line_slice(&self.editor.lines[new_end..]), untouched.1,
+                hash_line_slice(&self.editor.lines[new_end..]),
+                untouched.1,
                 "edit modified lines after hint"
             );
         }
         let new_region = &self.editor.lines[a..new_end];
 
         // 修剪前後相同的行，只保存真正變動的部分
-        let prefix = old.iter().zip(new_region).take_while(|(x, y)| x == y).count();
+        let prefix = old
+            .iter()
+            .zip(new_region)
+            .take_while(|(x, y)| x == y)
+            .count();
         let max_suffix = old.len().min(new_region.len()) - prefix;
         let suffix = old
             .iter()
@@ -434,12 +500,25 @@ impl Document {
         if self.mode == EditMode::Hex {
             return self.hex.as_mut().is_some_and(|h| h.undo());
         }
-        let Some(rec) = self.undo.pop() else { return false };
+        let Some(rec) = self.undo.pop() else {
+            return false;
+        };
         let end = rec.start + rec.new.len();
-        self.editor.lines.splice(rec.start..end, rec.old.iter().cloned());
+        self.editor
+            .lines
+            .splice(rec.start..end, rec.old.iter().cloned());
         self.editor.selection = rec.sel_before;
-        self.editor.bookmarks = carry_bookmarks(&self.editor.bookmarks, &rec.bm_after, &rec.bm_before, rec.start, rec.new.len(), rec.old.len());
-        self.editor.bookmarks.retain(|&l| l < self.editor.lines.len());
+        self.editor.bookmarks = carry_bookmarks(
+            &self.editor.bookmarks,
+            &rec.bm_after,
+            &rec.bm_before,
+            rec.start,
+            rec.new.len(),
+            rec.old.len(),
+        );
+        self.editor
+            .bookmarks
+            .retain(|&l| l < self.editor.lines.len());
         self.editor.clamp_caret();
         self.serial = rec.serial_before;
         self.text_changed(rec.start, rec.new.len(), rec.old.len());
@@ -451,12 +530,25 @@ impl Document {
         if self.mode == EditMode::Hex {
             return self.hex.as_mut().is_some_and(|h| h.redo());
         }
-        let Some(rec) = self.redo.pop() else { return false };
+        let Some(rec) = self.redo.pop() else {
+            return false;
+        };
         let end = rec.start + rec.old.len();
-        self.editor.lines.splice(rec.start..end, rec.new.iter().cloned());
+        self.editor
+            .lines
+            .splice(rec.start..end, rec.new.iter().cloned());
         self.editor.selection = rec.sel_after;
-        self.editor.bookmarks = carry_bookmarks(&self.editor.bookmarks, &rec.bm_before, &rec.bm_after, rec.start, rec.old.len(), rec.new.len());
-        self.editor.bookmarks.retain(|&l| l < self.editor.lines.len());
+        self.editor.bookmarks = carry_bookmarks(
+            &self.editor.bookmarks,
+            &rec.bm_before,
+            &rec.bm_after,
+            rec.start,
+            rec.old.len(),
+            rec.new.len(),
+        );
+        self.editor
+            .bookmarks
+            .retain(|&l| l < self.editor.lines.len());
         self.editor.clamp_caret();
         self.serial = rec.serial_after;
         self.text_changed(rec.start, rec.old.len(), rec.new.len());
@@ -495,9 +587,12 @@ impl Document {
             Some(b) => b.clone(),
             None => {
                 if self.has_decode_error {
-                    return Err("文件已修改且原本解碼有誤，無法取得原始位元組；請先重新載入檔案".into());
+                    return Err(
+                        "文件已修改且原本解碼有誤，無法取得原始位元組；請先重新載入檔案".into(),
+                    );
                 }
-                self.encode().map_err(|u| SaveError::Unmappable(u).to_string())?
+                self.encode()
+                    .map_err(|u| SaveError::Unmappable(u).to_string())?
             }
         };
         let decoded = encoding::decode_with(&bytes, enc);
@@ -516,14 +611,19 @@ impl Document {
     }
 
     /// 轉換編碼：保留文字內容，存檔時改用新編碼（視為修改）
-    pub fn convert_encoding(&mut self, enc: &'static Encoding, with_bom: bool) -> Result<(), String> {
+    pub fn convert_encoding(
+        &mut self,
+        enc: &'static Encoding,
+        with_bom: bool,
+    ) -> Result<(), String> {
         if self.has_decode_error {
             return Err(
                 "文件含有無法解碼的位元組（顯示為 �），直接轉換會永久遺失原始資料；請先以正確的編碼「重新解碼」".into(),
             );
         }
         // 先確認新編碼能表示所有字元
-        encoding::encode_text(&self.text(), enc, false).map_err(|u| SaveError::Unmappable(u).to_string())?;
+        encoding::encode_text(&self.text(), enc, false)
+            .map_err(|u| SaveError::Unmappable(u).to_string())?;
         self.encoding = enc;
         self.has_bom = with_bom && encoding::supports_bom(enc);
         self.meta_modified = true;
@@ -564,7 +664,9 @@ impl Document {
         if mode == EditMode::Hex {
             let bytes = match &self.pristine_bytes {
                 Some(b) if self.serial == self.saved_serial && !self.meta_modified => b.clone(),
-                _ => self.encode().map_err(|u| SaveError::Unmappable(u).to_string())?,
+                _ => self
+                    .encode()
+                    .map_err(|u| SaveError::Unmappable(u).to_string())?,
             };
             let mut hb = HexBuffer::new(PieceTable::from_bytes(bytes));
             // 游標換算為位元組位置
@@ -597,7 +699,11 @@ impl Document {
     /// 游標位置換算為（含 BOM 的）位元組位移
     pub fn byte_offset_of(&self, pos: TextPosition) -> usize {
         let nl_len = encoding::encoded_len(self.newline.newline_str(), self.encoding);
-        let mut offset = if self.has_bom { encoding::bom_bytes(self.encoding).len() } else { 0 };
+        let mut offset = if self.has_bom {
+            encoding::bom_bytes(self.encoding).len()
+        } else {
+            0
+        };
         for line in self.editor.lines.iter().take(pos.line) {
             offset += encoding::encoded_len(line, self.encoding) + nl_len;
         }
@@ -636,10 +742,9 @@ impl Document {
                 hb.top_row = old.top_row;
             }
             self.hex = Some(hb);
-        } else if in_hex
-            && let Some(hb) = self.hex.as_mut() {
-                hb.mark_saved();
-            }
+        } else if in_hex && let Some(hb) = self.hex.as_mut() {
+            hb.mark_saved();
+        }
         if !self.hex_only && !in_hex {
             self.pristine_bytes = None;
         }
@@ -674,7 +779,11 @@ impl Document {
     fn write_atomic(&self, target: &Path) -> Result<(), SaveError> {
         atomic_write(target, |f| {
             if self.mode == EditMode::Hex {
-                self.hex.as_ref().expect("Hex 模式必有位元組緩衝").data.write_to(f)?;
+                self.hex
+                    .as_ref()
+                    .expect("Hex 模式必有位元組緩衝")
+                    .data
+                    .write_to(f)?;
             } else {
                 let bytes = self.encode().map_err(SaveError::Unmappable)?;
                 f.write_all(&bytes)?;
@@ -710,7 +819,10 @@ impl Document {
     /// 從磁碟重新載入（保留游標、書籤與編輯模式）
     pub fn reload(&mut self, opts: &OpenOptions) -> std::io::Result<()> {
         let Some(path) = self.path.clone() else {
-            return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "文件沒有對應的檔案"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "文件沒有對應的檔案",
+            ));
         };
         let mut fresh = Document::open(&path, opts)?;
         if !fresh.hex_only && self.mode != EditMode::Hex {
@@ -798,16 +910,26 @@ impl Document {
 impl NewLineFormat {
     /// 作業系統慣用的換行格式
     pub fn default_for_platform() -> Self {
-        if cfg!(windows) { NewLineFormat::Dos } else { NewLineFormat::Unix }
+        if cfg!(windows) {
+            NewLineFormat::Dos
+        } else {
+            NewLineFormat::Unix
+        }
     }
 }
 
 /// 以 `write` 寫入同目錄暫存檔並 `sync_all`，成功後保留原檔權限並原子取代 `target`
 ///
 /// 寫入失敗或行程在寫入途中中止時，`target` 維持原狀（不會先被截斷）。
-pub fn atomic_write<E: From<std::io::Error>>(target: &Path, write: impl FnOnce(&mut fs::File) -> Result<(), E>) -> Result<(), E> {
+pub fn atomic_write<E: From<std::io::Error>>(
+    target: &Path,
+    write: impl FnOnce(&mut fs::File) -> Result<(), E>,
+) -> Result<(), E> {
     // 暫存檔放在同目錄，檔名後附加，不取代原副檔名
-    let file_name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let file_name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let tmp = target.with_file_name(format!(".{}.madedit-{}.tmp", file_name, std::process::id()));
     let write_result: Result<(), E> = (|| {
         let mut f = fs::File::create(&tmp)?;
@@ -873,12 +995,36 @@ mod tests {
     }
 
     #[test]
+    fn test_encoded_size_counts_bom_newlines_and_encoding() {
+        let mut doc = Document::default();
+        doc.replace_all_text("中a\nbc");
+        doc.encoding = encoding_rs::UTF_8;
+        doc.has_bom = false;
+        doc.newline = NewLineFormat::Unix;
+        assert_eq!(doc.encoded_size(), 3 + 1 + 1 + 2);
+        doc.newline = NewLineFormat::Dos;
+        assert_eq!(doc.encoded_size(), 4 + 2 + 2);
+        doc.has_bom = true;
+        assert_eq!(doc.encoded_size(), 3 + 4 + 2 + 2);
+        doc.encoding = encoding_rs::UTF_16LE;
+        assert_eq!(doc.encoded_size(), 2 + 4 + 4 + 4);
+        doc.has_bom = false;
+        doc.encoding = encoding_rs::BIG5;
+        assert_eq!(doc.encoded_size(), 3 + 2 + 2);
+        doc.replace_all_text("");
+        assert_eq!(doc.encoded_size(), 0);
+    }
+
+    #[test]
     fn test_status_offsets_follow_edit_undo_redo_and_reset() {
         let mut doc = Document::default();
         doc.replace_all_text("中a\n🙂bc\nlast");
         let check = |doc: &mut Document| {
             for line in (0..doc.editor.lines.len()).rev() {
-                let expected = doc.editor.lines[..line].iter().map(|l| l.chars().count() + 1).sum::<usize>();
+                let expected = doc.editor.lines[..line]
+                    .iter()
+                    .map(|l| l.chars().count() + 1)
+                    .sum::<usize>();
                 doc.editor.set_caret(line, 0);
                 assert_eq!(doc.editor.status_info(doc.version).1, expected);
             }
@@ -898,8 +1044,14 @@ mod tests {
     fn test_whole_edit_noop_preserves_original_bytes() {
         for (enc, bytes) in [
             (encoding_rs::UTF_8, b"\xef\xbb\xbfhello\r\nworld".to_vec()),
-            (encoding_rs::UTF_16LE, vec![0xff, 0xfe, b'a', 0, 13, 0, 10, 0, b'b', 0]),
-            (encoding_rs::UTF_16BE, vec![0xfe, 0xff, 0, b'a', 0, 13, 0, 10, 0, b'b']),
+            (
+                encoding_rs::UTF_16LE,
+                vec![0xff, 0xfe, b'a', 0, 13, 0, 10, 0, b'b', 0],
+            ),
+            (
+                encoding_rs::UTF_16BE,
+                vec![0xfe, 0xff, 0, b'a', 0, 13, 0, 10, 0, b'b'],
+            ),
             (encoding_rs::UTF_8, b"a\r\nb\nc\r".to_vec()),
             (encoding_rs::UTF_8, b"caf\xe9".to_vec()),
             (encoding_rs::WINDOWS_1252, b"caf\xe9".to_vec()),
@@ -940,9 +1092,16 @@ mod tests {
 
     #[test]
     fn test_edit_contract_allows_empty_document_and_boundary_insertions() {
-        let mut doc = Document::new_untitled(encoding_rs::UTF_8, false, NewLineFormat::Unix, syntax::PLAIN_TEXT);
+        let mut doc = Document::new_untitled(
+            encoding_rs::UTF_8,
+            false,
+            NewLineFormat::Unix,
+            syntax::PLAIN_TEXT,
+        );
         doc.editor.set_text("a\nb\nc");
-        doc.edit(EditKind::Other, 1..1, |ed| ed.lines.insert(1, "middle".into()));
+        doc.edit(EditKind::Other, 1..1, |ed| {
+            ed.lines.insert(1, "middle".into())
+        });
         doc.edit(EditKind::Other, 4..4, |ed| ed.lines.push("end".into()));
         assert_eq!(doc.text(), "a\nmiddle\nb\nc\nend");
         doc.edit(EditKind::Other, 0..5, |ed| ed.lines.clear());
@@ -1249,7 +1408,12 @@ mod tests {
     #[test]
     fn test_unmappable_chars_refuse_save() {
         let p = temp_path("latin.txt");
-        let mut doc = Document::new_untitled(encoding_rs::WINDOWS_1252, false, NewLineFormat::Unix, syntax::PLAIN_TEXT);
+        let mut doc = Document::new_untitled(
+            encoding_rs::WINDOWS_1252,
+            false,
+            NewLineFormat::Unix,
+            syntax::PLAIN_TEXT,
+        );
         doc.replace_all_text("café 中文");
         match doc.save(Some(&p), false) {
             Err(SaveError::Unmappable(u)) => assert_eq!(u.count, 2),
@@ -1260,7 +1424,12 @@ mod tests {
 
     #[test]
     fn test_hex_mode_roundtrip_and_text_sync() {
-        let mut doc = Document::new_untitled(encoding_rs::UTF_8, false, NewLineFormat::Unix, syntax::PLAIN_TEXT);
+        let mut doc = Document::new_untitled(
+            encoding_rs::UTF_8,
+            false,
+            NewLineFormat::Unix,
+            syntax::PLAIN_TEXT,
+        );
         doc.replace_all_text("AB\nCD");
         doc.set_mode(EditMode::Hex).unwrap();
         {
@@ -1280,7 +1449,9 @@ mod tests {
     fn test_save_failure_keeps_content_and_tmp_name_keeps_extension() {
         let mut doc = Document::default();
         doc.replace_all_text("keep me");
-        let bad = std::env::temp_dir().join("madedit_no_such_dir_xyz").join("a.txt");
+        let bad = std::env::temp_dir()
+            .join("madedit_no_such_dir_xyz")
+            .join("a.txt");
         assert!(doc.save(Some(&bad), false).is_err());
         assert_eq!(doc.editor.lines, vec!["keep me"]);
         assert!(doc.is_modified());
@@ -1334,7 +1505,12 @@ mod tests {
     fn test_save_copy_failure_keeps_existing_target() {
         let p = temp_path("copy_unmappable.txt");
         fs::write(&p, b"existing").unwrap();
-        let mut doc = Document::new_untitled(encoding_rs::SHIFT_JIS, false, NewLineFormat::Unix, syntax::PLAIN_TEXT);
+        let mut doc = Document::new_untitled(
+            encoding_rs::SHIFT_JIS,
+            false,
+            NewLineFormat::Unix,
+            syntax::PLAIN_TEXT,
+        );
         doc.editor.set_text("한국어");
         assert!(matches!(doc.save_copy(&p), Err(SaveError::Unmappable(_))));
         assert_eq!(fs::read(&p).unwrap(), b"existing");
@@ -1357,7 +1533,10 @@ mod tests {
     fn test_large_file_opens_hex_only_and_saves() {
         let p = temp_path("big.bin");
         fs::write(&p, vec![b'x'; 5000]).unwrap();
-        let opts = OpenOptions { max_text_size: 1000, ..Default::default() };
+        let opts = OpenOptions {
+            max_text_size: 1000,
+            ..Default::default()
+        };
         let mut doc = Document::open(&p, &opts).unwrap();
         assert!(doc.hex_only);
         assert_eq!(doc.mode, EditMode::Hex);
@@ -1408,7 +1587,12 @@ mod tests {
 
     #[test]
     fn test_byte_offset_of_multibyte() {
-        let mut doc = Document::new_untitled(encoding_rs::UTF_8, true, NewLineFormat::Dos, syntax::PLAIN_TEXT);
+        let mut doc = Document::new_untitled(
+            encoding_rs::UTF_8,
+            true,
+            NewLineFormat::Dos,
+            syntax::PLAIN_TEXT,
+        );
         doc.replace_all_text("中a\nb");
         // BOM 3 + "中a" 4 + CRLF 2 + 0
         assert_eq!(doc.byte_offset_of(TextPosition::new(1, 0)), 9);

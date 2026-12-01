@@ -118,7 +118,10 @@ impl FoldModel {
 
     /// The collapsed range that hides `line`, if any.
     pub fn header_of(&self, line: usize) -> Option<FoldRange> {
-        self.active.iter().copied().find(|r| r.header < line && line <= r.end)
+        self.active
+            .iter()
+            .copied()
+            .find(|r| r.header < line && line <= r.end)
     }
 
     /// Active fold that starts exactly at `header`.
@@ -139,12 +142,20 @@ impl FoldModel {
     /// Marker state for the gutter of `line`.
     pub fn marker(&self, line: usize) -> Option<FoldMarker> {
         if let Some(r) = self.range_at(line) {
-            return Some(FoldMarker { folded: true, hidden: r.hidden_lines(), foldable: true });
+            return Some(FoldMarker {
+                folded: true,
+                hidden: r.hidden_lines(),
+                foldable: true,
+            });
         }
         self.candidates
             .iter()
             .find(|r| r.header == line)
-            .map(|r| FoldMarker { folded: false, hidden: r.hidden_lines(), foldable: true })
+            .map(|r| FoldMarker {
+                folded: false,
+                hidden: r.hidden_lines(),
+                foldable: true,
+            })
     }
 
     // ── Detection ───────────────────────────────────────────────────────────
@@ -154,7 +165,11 @@ impl FoldModel {
     /// Folds whose range no longer exists are dropped; existing folds keep their
     /// state, so editing inside a folded file does not pop everything open.
     pub fn refresh(&mut self, lines: &[String], syntax: &str, version: u64) {
-        let key = DetectKey { version, syntax: syntax.to_string(), lines: lines.len() };
+        let key = DetectKey {
+            version,
+            syntax: syntax.to_string(),
+            lines: lines.len(),
+        };
         if self.detected.as_ref() == Some(&key) {
             return;
         }
@@ -190,7 +205,8 @@ impl FoldModel {
         }
         let candidate = *self.candidates.iter().find(|r| r.header == header)?;
         // Collapsing a range absorbs folds nested inside it.
-        self.active.retain(|r| !(r.header >= candidate.header && r.end <= candidate.end));
+        self.active
+            .retain(|r| !(r.header >= candidate.header && r.end <= candidate.end));
         self.active.push(candidate);
         self.active.sort_by_key(|r| r.header);
         Some(true)
@@ -254,8 +270,10 @@ impl FoldModel {
 
     /// Drop ranges that no longer fit the document.
     pub fn clamp(&mut self, line_count: usize) {
-        self.active.retain(|r| r.header + 1 < line_count && r.end < line_count && r.end > r.header);
-        self.candidates.retain(|r| r.header + 1 < line_count && r.end < line_count && r.end > r.header);
+        self.active
+            .retain(|r| r.header + 1 < line_count && r.end < line_count && r.end > r.header);
+        self.candidates
+            .retain(|r| r.header + 1 < line_count && r.end < line_count && r.end > r.header);
     }
 }
 
@@ -574,7 +592,10 @@ fn scan(lines: &[String], style: CommentStyle) -> (Vec<FoldRange>, Vec<FoldRange
             }
             // PowerShell here-string opener: `@"` or `@'` must end the line.
             if style == CommentStyle::PowerShell && c == '@' {
-                let Some(&q) = chars.peek() else { first_nonspace = false; continue };
+                let Some(&q) = chars.peek() else {
+                    first_nonspace = false;
+                    continue;
+                };
                 if q == '"' || q == '\'' {
                     chars.next();
                     if chars.clone().all(|ch| ch.is_whitespace()) {
@@ -657,7 +678,11 @@ mod tests {
             "local s = \"{\";\n// {\n/* {\n still comment }\n*/\nfunction f() {\n    print(\"}\");\n}",
         );
         let ranges = detect_braces(&src);
-        assert_eq!(ranges, vec![FoldRange::new(5, 7)], "only the function body folds");
+        assert_eq!(
+            ranges,
+            vec![FoldRange::new(5, 7)],
+            "only the function body folds"
+        );
     }
 
     #[test]
@@ -673,7 +698,11 @@ mod tests {
         model.refresh(&src, "Squirrel", 1);
         assert_eq!(model.candidates().len(), 2, "nested braces both foldable");
         model.fold_all();
-        assert_eq!(model.active(), &[FoldRange::new(0, 4)], "fold all keeps the outer range only");
+        assert_eq!(
+            model.active(),
+            &[FoldRange::new(0, 4)],
+            "fold all keeps the outer range only"
+        );
         assert!(model.header_of(2).is_some());
     }
 
@@ -684,7 +713,11 @@ mod tests {
         model.refresh(&src, "Squirrel", 1);
         assert_eq!(model.toggle(1), Some(true), "inner block folds");
         assert_eq!(model.active(), &[FoldRange::new(1, 2)]);
-        assert_eq!(model.toggle(0), Some(true), "outer block folds and absorbs the inner one");
+        assert_eq!(
+            model.toggle(0),
+            Some(true),
+            "outer block folds and absorbs the inner one"
+        );
         assert_eq!(model.active(), &[FoldRange::new(0, 3)]);
         assert_eq!(model.toggle(0), Some(false), "outer block expands");
         assert!(model.active().is_empty());
@@ -705,9 +738,23 @@ mod tests {
         let src = lines("a {\n}\nb {\n}");
         let mut model = FoldModel::default();
         model.refresh(&src, "C", 1);
-        assert_eq!(model.marker(0), Some(FoldMarker { folded: false, hidden: 1, foldable: true }));
+        assert_eq!(
+            model.marker(0),
+            Some(FoldMarker {
+                folded: false,
+                hidden: 1,
+                foldable: true
+            })
+        );
         model.toggle(0);
-        assert_eq!(model.marker(0), Some(FoldMarker { folded: true, hidden: 1, foldable: true }));
+        assert_eq!(
+            model.marker(0),
+            Some(FoldMarker {
+                folded: true,
+                hidden: 1,
+                foldable: true
+            })
+        );
         assert_eq!(model.marker(1), None, "the hidden body line has no marker");
     }
 
@@ -719,7 +766,11 @@ mod tests {
         model.toggle(2);
         model.on_line_delta(2, 3); // three lines inserted before the second block
         model.refresh(&lines("a {\n}\nx\ny\nz\nb {\n}"), "C", 2);
-        assert_eq!(model.active(), &[FoldRange::new(5, 6)], "fold moved with the text");
+        assert_eq!(
+            model.active(),
+            &[FoldRange::new(5, 6)],
+            "fold moved with the text"
+        );
     }
 
     #[test]
@@ -730,7 +781,10 @@ mod tests {
         model.toggle(0);
         model.on_line_delta(1, 1); // new line inserted inside the body
         model.refresh(&lines("a {\n    body;\n    more;\n}"), "C", 2);
-        assert!(model.active().is_empty(), "the range no longer describes the block");
+        assert!(
+            model.active().is_empty(),
+            "the range no longer describes the block"
+        );
         assert!(!model.candidates().is_empty());
     }
 
@@ -757,13 +811,21 @@ mod tests {
     #[test]
     fn test_lone_brace_line_is_foldable() {
         // Regression shape: blank line, signature, `{` on its own line (a.cpp).
-        let mut src = vec![String::new(), "\t\tvoid simplify_polygon(Polygon_2& p)".into(), "\t\t{".into()];
+        let mut src = vec![
+            String::new(),
+            "\t\tvoid simplify_polygon(Polygon_2& p)".into(),
+            "\t\t{".into(),
+        ];
         for i in 0..16 {
             src.push(format!("\t\t\tauto x{i} = {i};"));
         }
         src.push("\t\t}".into());
         let ranges = detect_braces(&src);
-        assert_eq!(ranges, vec![FoldRange::new(2, 19)], "the lone brace on line 3 folds");
+        assert_eq!(
+            ranges,
+            vec![FoldRange::new(2, 19)],
+            "the lone brace on line 3 folds"
+        );
     }
 
     #[test]
@@ -782,7 +844,11 @@ mod tests {
     #[test]
     fn test_line_comment_runs_fold() {
         let src = lines("// one\n// two\n// three\ncode();\n// tail");
-        assert_eq!(detect_folds(&src), vec![FoldRange::new(0, 2)], "a run of three // lines folds");
+        assert_eq!(
+            detect_folds(&src),
+            vec![FoldRange::new(0, 2)],
+            "a run of three // lines folds"
+        );
         // Blank lines split the run; a single comment line on its own does not fold.
         let src = lines("// a\n// b\n\n// c\nx;\n// d");
         assert_eq!(detect_folds(&src), vec![FoldRange::new(0, 1)]);
@@ -790,8 +856,12 @@ mod tests {
 
     #[test]
     fn test_trailing_comments_and_strings_do_not_start_runs() {
-        let src = lines("x = 1; // trailing\ny = 2; // trailing\nz = \"http://example\";\n// alone");
-        assert!(detect_folds(&src).is_empty(), "trailing comments and URL strings are not runs");
+        let src =
+            lines("x = 1; // trailing\ny = 2; // trailing\nz = \"http://example\";\n// alone");
+        assert!(
+            detect_folds(&src).is_empty(),
+            "trailing comments and URL strings are not runs"
+        );
         // A code line between two comment lines splits the run.
         let src = lines("// a\ncode();\n// b\n// c");
         assert_eq!(detect_folds(&src), vec![FoldRange::new(2, 3)]);
@@ -803,7 +873,11 @@ mod tests {
         let ranges = detect_folds(&src);
         assert!(ranges.contains(&FoldRange::new(0, 3)), "{ranges:?}");
         assert!(ranges.contains(&FoldRange::new(4, 5)), "{ranges:?}");
-        assert_eq!(ranges.len(), 2, "no extra runs from inside the block comment");
+        assert_eq!(
+            ranges.len(),
+            2,
+            "no extra runs from inside the block comment"
+        );
     }
 
     #[test]
@@ -818,7 +892,15 @@ mod tests {
             "import os\n\ndef outer(a):\n    if a:\n        step()\n    return a\n\nclass C:\n    def m(self):\n        pass\n",
         );
         let ranges = detect_indent_folds(&src);
-        assert_eq!(ranges, vec![FoldRange::new(2, 5), FoldRange::new(3, 4), FoldRange::new(7, 9), FoldRange::new(8, 9)]);
+        assert_eq!(
+            ranges,
+            vec![
+                FoldRange::new(2, 5),
+                FoldRange::new(3, 4),
+                FoldRange::new(7, 9),
+                FoldRange::new(8, 9)
+            ]
+        );
         // A colon inside a dict (not at the end of the code) does not open a block.
         let src = lines("d = {'a': 1}\nif x:  # trailing comment\n    y()\n");
         assert_eq!(detect_indent_folds(&src), vec![FoldRange::new(1, 2)]);
@@ -830,7 +912,10 @@ mod tests {
     #[test]
     fn test_python_comment_runs_fold() {
         let src = lines("# a\n# b\n\n# single\nx = 1\n# c\n# d\n# e");
-        assert_eq!(detect_indent_folds(&src), vec![FoldRange::new(0, 1), FoldRange::new(5, 7)]);
+        assert_eq!(
+            detect_indent_folds(&src),
+            vec![FoldRange::new(0, 1), FoldRange::new(5, 7)]
+        );
     }
 
     #[test]
@@ -839,7 +924,11 @@ mod tests {
         let src = lines("[\n  1,\n  [2, 3],\n  4\n]\nx");
         assert_eq!(detect_folds(&src), vec![FoldRange::new(0, 4)]);
         let src = lines("let v = [\n    1,\n    2,\n];\nuse_it(v);");
-        assert_eq!(detect_brackets(&src), vec![FoldRange::new(0, 3)], "only multi-line brackets fold");
+        assert_eq!(
+            detect_brackets(&src),
+            vec![FoldRange::new(0, 3)],
+            "only multi-line brackets fold"
+        );
         // 字串與註解裡的 ] 不參與配對
         let src = lines("let s = \"]\";\n// ]\nlet v = [\n    1,\n];");
         assert_eq!(detect_brackets(&src), vec![FoldRange::new(2, 4)]);
@@ -880,12 +969,28 @@ mod tests {
             vec![FoldRange::new(0, 2), FoldRange::new(3, 4)]
         );
         let src = lines("# one\n# two\nGet-Date\n");
-        assert_eq!(detect_folds_with(&src, CommentStyle::PowerShell), vec![FoldRange::new(0, 1)]);
+        assert_eq!(
+            detect_folds_with(&src, CommentStyle::PowerShell),
+            vec![FoldRange::new(0, 1)]
+        );
     }
 
     #[test]
     fn test_foldable_syntax_list() {
-        for name in ["C", "C++", "C#", "Java", "JavaScript", "Go", "Rust", "PHP", "Squirrel", "JSON", "Python", "PowerShell"] {
+        for name in [
+            "C",
+            "C++",
+            "C#",
+            "Java",
+            "JavaScript",
+            "Go",
+            "Rust",
+            "PHP",
+            "Squirrel",
+            "JSON",
+            "Python",
+            "PowerShell",
+        ] {
             assert!(is_foldable_syntax(name), "{name}");
         }
         for name in ["Markdown", "Plain Text", "YAML", "INI"] {

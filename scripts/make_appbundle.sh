@@ -30,6 +30,10 @@ done
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT}"
+BIN="${MADEDIT_BIN:-}"
+if [[ -z "${BIN}" ]]; then
+    cargo fmt --check
+fi
 APP_NAME="MadEdit"
 BUNDLE_ID="io.github.madedit.MadEdit"
 METADATA="$(cargo metadata --locked --no-deps --format-version 1 --manifest-path "${ROOT}/Cargo.toml")"
@@ -50,7 +54,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-BIN="${MADEDIT_BIN:-}"
 if [[ -z "${BIN}" ]]; then
     # Cargo 回報的 artifact 才是實際路徑，包含自訂 target-dir 及 build.target。
     cargo build --release --locked --manifest-path "${ROOT}/Cargo.toml" \
@@ -144,6 +147,8 @@ cp "${BIN}" "${BUNDLE}/Contents/MacOS/${APP_NAME}"
 # 拼字檢查字典（en_US 已內嵌於執行檔，其他語言自 Resources/dictionaries 載入）
 mkdir -p "${BUNDLE}/Contents/Resources/dictionaries"
 cp "${ROOT}"/assets/dictionaries/*.aff "${ROOT}"/assets/dictionaries/*.dic "${BUNDLE}/Contents/Resources/dictionaries/"
+mkdir -p "${BUNDLE}/Contents/Resources/theme-notices"
+cp "${ROOT}"/assets/themes/LICENSE* "${ROOT}/assets/themes/README.md" "${BUNDLE}/Contents/Resources/theme-notices/"
 chmod +x "${BUNDLE}/Contents/MacOS/${APP_NAME}"
 
 # --- 圖示：PNG -> 圖示集 -> icns -----------------------------------------

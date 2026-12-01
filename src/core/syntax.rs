@@ -1,6 +1,6 @@
 //! 語法突顯：syntect 增量解析與逐行快取
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use syntect::highlighting::{
     FontStyle, HighlightIterator, HighlightState, Highlighter, Theme, ThemeSet,
 };
-use syntect::parsing::{ParseState, ScopeStack, ScopeStackOp, SyntaxDefinition, SyntaxReference, SyntaxSet};
+use syntect::parsing::{
+    ParseState, ScopeStack, ScopeStackOp, SyntaxDefinition, SyntaxReference, SyntaxSet,
+};
 
 /// 純文字（不突顯）
 pub const PLAIN_TEXT: &str = "Plain Text";
@@ -76,14 +78,26 @@ impl HighlightSpan {
 }
 
 static SYNTAX_SET: OnceLock<SyntaxSet> = OnceLock::new();
-static THEME_SET: OnceLock<ThemeSet> = OnceLock::new();
+static THEME_CATALOG: OnceLock<ThemeCatalog> = OnceLock::new();
 
 fn syntax_set() -> &'static SyntaxSet {
-    SYNTAX_SET.get_or_init(|| load_syntaxes(super::settings::Settings::path().as_deref().and_then(Path::parent)))
+    SYNTAX_SET.get_or_init(|| {
+        load_syntaxes(
+            super::settings::Settings::path()
+                .as_deref()
+                .and_then(Path::parent),
+        )
+    })
 }
 
-fn theme_set() -> &'static ThemeSet {
-    THEME_SET.get_or_init(|| load_themes(super::settings::Settings::path().as_deref().and_then(Path::parent)))
+fn theme_catalog() -> &'static ThemeCatalog {
+    THEME_CATALOG.get_or_init(|| {
+        ThemeCatalog::new(load_themes(
+            super::settings::Settings::path()
+                .as_deref()
+                .and_then(Path::parent),
+        ))
+    })
 }
 
 /// Stable traversal makes duplicate-name overrides reproducible. Do not follow
@@ -104,9 +118,19 @@ fn resource_files(root: &Path, extension: &str) -> Vec<PathBuf> {
         for entry in entries {
             match entry.and_then(|e| Ok((e.path(), e.file_type()?))) {
                 Ok((path, kind)) if kind.is_dir() => folders.push(path),
-                Ok((path, kind)) if kind.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case(extension)) => files.push(path),
+                Ok((path, kind))
+                    if kind.is_file()
+                        && path
+                            .extension()
+                            .is_some_and(|e| e.eq_ignore_ascii_case(extension)) =>
+                {
+                    files.push(path)
+                }
                 Ok(_) => {}
-                Err(e) => eprintln!("MadEdit: cannot read resource entry in {}: {e}", folder.display()),
+                Err(e) => eprintln!(
+                    "MadEdit: cannot read resource entry in {}: {e}",
+                    folder.display()
+                ),
             }
         }
     }
@@ -145,7 +169,9 @@ fn load_syntaxes(config_dir: Option<&Path>) -> SyntaxSet {
             Err(e) => eprintln!("MadEdit: cannot load bundled {name} syntax: {e}"),
         }
     }
-    let Some(dir) = config_dir else { return builder.build() };
+    let Some(dir) = config_dir else {
+        return builder.build();
+    };
     let files = resource_files(&dir.join("syntaxes"), "sublime-syntax");
     if files.is_empty() {
         return builder.build();
@@ -153,7 +179,14 @@ fn load_syntaxes(config_dir: Option<&Path>) -> SyntaxSet {
     for path in files {
         let loaded = std::fs::read_to_string(&path)
             .map_err(|e| e.to_string())
-            .and_then(|text| SyntaxDefinition::load_from_str(&text, true, path.file_stem().and_then(|s| s.to_str())).map_err(|e| e.to_string()));
+            .and_then(|text| {
+                SyntaxDefinition::load_from_str(
+                    &text,
+                    true,
+                    path.file_stem().and_then(|s| s.to_str()),
+                )
+                .map_err(|e| e.to_string())
+            });
         match loaded {
             Ok(definition) => builder.add(definition),
             Err(e) => eprintln!("MadEdit: cannot load syntax {}: {e}", path.display()),
@@ -180,84 +213,318 @@ fn load_themes(config_dir: Option<&Path>) -> ThemeSet {
         patch_ini_colors(theme);
         patch_squirrel_colors(theme);
     }
+    // Presets already map INI and Squirrel scopes to their own palette, so they skip the
+    // fixed-color patches above. A user file with a preset's name still replaces it.
+    for preset in super::settings::theme_presets() {
+        for (dark, colors) in [(false, &preset.syntax.light), (true, &preset.syntax.dark)] {
+            themes
+                .themes
+                .entry(preset.syntax_name(dark))
+                .or_insert_with(|| preset_syntax_theme(colors));
+        }
+    }
     themes
+}
+
+/// Translate OxideMerge's token roles into TextMate selectors used by syntect.
+fn preset_syntax_theme(colors: &super::settings::PresetSyntax) -> Theme {
+    use syntect::highlighting::{Color, StyleModifier, ThemeItem};
+    let rgb = |[r, g, b]: [u8; 3]| Color { r, g, b, a: 255 };
+    let mut theme = Theme::default();
+    theme.settings.foreground = Some(rgb(colors.foreground));
+    theme.settings.background = Some(rgb(colors.background));
+    for (role, selectors) in [
+        ("attribute", "entity.other.attribute-name, meta.attribute"),
+        ("boolean", "constant.language.boolean"),
+        ("comment", "comment, punctuation.definition.comment"),
+        ("constant", "constant, variable.other.constant"),
+        ("emphasis", "markup.italic"),
+        ("emphasis.strong", "markup.bold"),
+        (
+            "function",
+            "entity.name.function, support.function, variable.function",
+        ),
+        ("keyword", "keyword, storage"),
+        ("link_uri", "markup.underline.link"),
+        ("number", "constant.numeric"),
+        ("operator", "keyword.operator"),
+        (
+            "property",
+            "variable.other.member, support.type.property-name, meta.mapping.key.ini",
+        ),
+        ("punctuation", "punctuation"),
+        ("string", "string"),
+        ("string.escape", "constant.character.escape"),
+        ("string.regex", "string.regexp"),
+        ("string.special", "constant.character, string.special"),
+        ("tag", "entity.name.tag"),
+        ("title", "markup.heading, entity.name.section"),
+        (
+            "type",
+            "entity.name.type, entity.name.class, support.type, support.class",
+        ),
+        ("variable", "variable"),
+    ] {
+        if let Some(&color) = colors.tokens.get(role) {
+            theme.scopes.push(ThemeItem {
+                scope: selectors.parse().expect("valid bundled syntax selector"),
+                style: StyleModifier {
+                    foreground: Some(rgb(color)),
+                    ..Default::default()
+                },
+            });
+        }
+    }
+    for (selectors, font_style) in [
+        ("markup.heading, markup.bold", FontStyle::BOLD),
+        ("markup.italic", FontStyle::ITALIC),
+        (
+            "markup.bold markup.italic, markup.italic markup.bold, markup.heading markup.italic",
+            FontStyle::BOLD | FontStyle::ITALIC,
+        ),
+    ] {
+        theme.scopes.push(ThemeItem {
+            scope: selectors.parse().expect("valid bundled syntax selector"),
+            style: StyleModifier {
+                font_style: Some(font_style),
+                ..Default::default()
+            },
+        });
+    }
+    theme
 }
 
 /// Squirrel 擴充關鍵字（ADO / Win32 / MFC）在內建主題缺少對應 scope 時補上顏色，
 /// 淺色與深色各一組：型別、函式、常數與全域變數分開。
 fn patch_squirrel_colors(theme: &mut Theme) {
     use syntect::highlighting::{Color, FontStyle, StyleModifier, ThemeItem};
-    let dark = theme.settings.background.map(|c| (c.r as u16 + c.g as u16 + c.b as u16) < 384).unwrap_or(true);
+    let dark = theme
+        .settings
+        .background
+        .map(|c| (c.r as u16 + c.g as u16 + c.b as u16) < 384)
+        .unwrap_or(true);
     let (class, function, constant, global) = if dark {
         (
-            Color { r: 0xb4, g: 0x8e, b: 0xad, a: 255 }, // 型別：紫
-            Color { r: 0xeb, g: 0xcb, b: 0x8b, a: 255 }, // 函式：黃
-            Color { r: 0xd0, g: 0x87, b: 0x70, a: 255 }, // 常數：橙
-            Color { r: 0x96, g: 0xb5, b: 0xb4, a: 255 }, // 全域變數：青
+            Color {
+                r: 0xb4,
+                g: 0x8e,
+                b: 0xad,
+                a: 255,
+            }, // 型別：紫
+            Color {
+                r: 0xeb,
+                g: 0xcb,
+                b: 0x8b,
+                a: 255,
+            }, // 函式：黃
+            Color {
+                r: 0xd0,
+                g: 0x87,
+                b: 0x70,
+                a: 255,
+            }, // 常數：橙
+            Color {
+                r: 0x96,
+                g: 0xb5,
+                b: 0xb4,
+                a: 255,
+            }, // 全域變數：青
         )
     } else {
         (
-            Color { r: 0x7b, g: 0x2f, b: 0xbe, a: 255 }, // 型別：紫
-            Color { r: 0x79, g: 0x5e, b: 0x26, a: 255 }, // 函式：棕黃
-            Color { r: 0x09, g: 0x86, b: 0x58, a: 255 }, // 常數：綠
-            Color { r: 0x00, g: 0x10, b: 0x80, a: 255 }, // 全域變數：藍
+            Color {
+                r: 0x7b,
+                g: 0x2f,
+                b: 0xbe,
+                a: 255,
+            }, // 型別：紫
+            Color {
+                r: 0x79,
+                g: 0x5e,
+                b: 0x26,
+                a: 255,
+            }, // 函式：棕黃
+            Color {
+                r: 0x09,
+                g: 0x86,
+                b: 0x58,
+                a: 255,
+            }, // 常數：綠
+            Color {
+                r: 0x00,
+                g: 0x10,
+                b: 0x80,
+                a: 255,
+            }, // 全域變數：藍
         )
     };
     let mut rule = |scope: &str, color: Color, style: FontStyle| {
         if let Ok(selectors) = scope.parse() {
             theme.scopes.push(ThemeItem {
                 scope: selectors,
-                style: StyleModifier { foreground: Some(color), background: None, font_style: Some(style) },
+                style: StyleModifier {
+                    foreground: Some(color),
+                    background: None,
+                    font_style: Some(style),
+                },
             });
         }
     };
     rule("source.nut support.class.squirrel", class, FontStyle::BOLD);
-    rule("source.nut support.function.squirrel", function, FontStyle::empty());
-    rule("source.nut constant.other.squirrel", constant, FontStyle::empty());
-    rule("source.nut variable.language.squirrel", global, FontStyle::empty());
+    rule(
+        "source.nut support.function.squirrel",
+        function,
+        FontStyle::empty(),
+    );
+    rule(
+        "source.nut constant.other.squirrel",
+        constant,
+        FontStyle::empty(),
+    );
+    rule(
+        "source.nut variable.language.squirrel",
+        global,
+        FontStyle::empty(),
+    );
 }
 
 /// INI 檔案的區段、鍵、等號與值套用不同顏色（接近 VSCode 的觀感），淺色與深色各一組。
 /// 內建主題原本只把整個檔案當普通文字，鍵與值幾乎同色。
 fn patch_ini_colors(theme: &mut Theme) {
     use syntect::highlighting::{Color, FontStyle, StyleModifier, ThemeItem};
-    let dark = theme.settings.background.map(|c| (c.r as u16 + c.g as u16 + c.b as u16) < 384).unwrap_or(true);
+    let dark = theme
+        .settings
+        .background
+        .map(|c| (c.r as u16 + c.g as u16 + c.b as u16) < 384)
+        .unwrap_or(true);
     let (section, brackets, key, separator, value, comment) = if dark {
         (
-            Color { r: 0x6f, g: 0xb6, b: 0xfb, a: 255 }, // 節區名：亮藍
-            Color { r: 0x8a, g: 0x9a, b: 0xaf, a: 255 }, // 方括號：灰藍
-            Color { r: 0x8a, g: 0xc7, b: 0xd8, a: 255 }, // 鍵：淺藍綠
-            Color { r: 0x9d, g: 0x9d, b: 0x9d, a: 255 }, // 等號：灰
-            Color { r: 0xd8, g: 0xde, b: 0xe6, a: 255 }, // 值：接近前景的白
-            Color { r: 0x6a, g: 0x99, b: 0x55, a: 255 }, // 註解：綠
+            Color {
+                r: 0x6f,
+                g: 0xb6,
+                b: 0xfb,
+                a: 255,
+            }, // 節區名：亮藍
+            Color {
+                r: 0x8a,
+                g: 0x9a,
+                b: 0xaf,
+                a: 255,
+            }, // 方括號：灰藍
+            Color {
+                r: 0x8a,
+                g: 0xc7,
+                b: 0xd8,
+                a: 255,
+            }, // 鍵：淺藍綠
+            Color {
+                r: 0x9d,
+                g: 0x9d,
+                b: 0x9d,
+                a: 255,
+            }, // 等號：灰
+            Color {
+                r: 0xd8,
+                g: 0xde,
+                b: 0xe6,
+                a: 255,
+            }, // 值：接近前景的白
+            Color {
+                r: 0x6a,
+                g: 0x99,
+                b: 0x55,
+                a: 255,
+            }, // 註解：綠
         )
     } else {
         (
-            Color { r: 0x05, g: 0x50, b: 0x8d, a: 255 }, // 節區名：深藍
-            Color { r: 0x66, g: 0x66, b: 0x66, a: 255 }, // 方括號：灰
-            Color { r: 0x0f, g: 0x4c, b: 0x81, a: 255 }, // 鍵：深藍
-            Color { r: 0x66, g: 0x66, b: 0x66, a: 255 }, // 等號：灰
-            Color { r: 0x1f, g: 0x1f, b: 0x1f, a: 255 }, // 值：接近前景的黑
-            Color { r: 0x00, g: 0x80, b: 0x00, a: 255 }, // 註解：綠
+            Color {
+                r: 0x05,
+                g: 0x50,
+                b: 0x8d,
+                a: 255,
+            }, // 節區名：深藍
+            Color {
+                r: 0x66,
+                g: 0x66,
+                b: 0x66,
+                a: 255,
+            }, // 方括號：灰
+            Color {
+                r: 0x0f,
+                g: 0x4c,
+                b: 0x81,
+                a: 255,
+            }, // 鍵：深藍
+            Color {
+                r: 0x66,
+                g: 0x66,
+                b: 0x66,
+                a: 255,
+            }, // 等號：灰
+            Color {
+                r: 0x1f,
+                g: 0x1f,
+                b: 0x1f,
+                a: 255,
+            }, // 值：接近前景的黑
+            Color {
+                r: 0x00,
+                g: 0x80,
+                b: 0x00,
+                a: 255,
+            }, // 註解：綠
         )
     };
     let mut rule = |scope: &str, color: Color, style: FontStyle| {
         if let Ok(selectors) = scope.parse() {
             theme.scopes.push(ThemeItem {
                 scope: selectors,
-                style: StyleModifier { foreground: Some(color), background: None, font_style: Some(style) },
+                style: StyleModifier {
+                    foreground: Some(color),
+                    background: None,
+                    font_style: Some(style),
+                },
             });
         }
     };
     // 以「source.ini 前綴 + 完整範圍」的複合選擇器提高匹配分數，確保蓋過主題原有的泛用規則。
-    rule("source.ini meta.section.ini entity.name.section.ini", section, FontStyle::BOLD);
-    rule("source.ini punctuation.definition.section.ini", brackets, FontStyle::empty());
+    rule(
+        "source.ini meta.section.ini entity.name.section.ini",
+        section,
+        FontStyle::BOLD,
+    );
+    rule(
+        "source.ini punctuation.definition.section.ini",
+        brackets,
+        FontStyle::empty(),
+    );
     rule("source.ini meta.mapping.key.ini", key, FontStyle::empty());
-    rule("source.ini punctuation.separator.key-value.ini", separator, FontStyle::empty());
-    rule("source.ini meta.mapping.value.ini", value, FontStyle::empty());
-    rule("source.ini comment.line.semicolon.ini", comment, FontStyle::empty());
-    rule("source.ini comment.line.number-sign.ini", comment, FontStyle::empty());
-    rule("source.ini punctuation.definition.comment.ini", comment, FontStyle::empty());
+    rule(
+        "source.ini punctuation.separator.key-value.ini",
+        separator,
+        FontStyle::empty(),
+    );
+    rule(
+        "source.ini meta.mapping.value.ini",
+        value,
+        FontStyle::empty(),
+    );
+    rule(
+        "source.ini comment.line.semicolon.ini",
+        comment,
+        FontStyle::empty(),
+    );
+    rule(
+        "source.ini comment.line.number-sign.ini",
+        comment,
+        FontStyle::empty(),
+    );
+    rule(
+        "source.ini punctuation.definition.comment.ini",
+        comment,
+        FontStyle::empty(),
+    );
 }
 
 /// 所有可選語法名稱（純文字在最前，其餘依字母排序）
@@ -274,19 +541,67 @@ pub fn syntax_names() -> Vec<String> {
     names
 }
 
-/// 所有可選的配色主題名稱
-pub fn theme_names() -> Vec<String> {
-    theme_set().themes.keys().cloned().collect()
+fn split_theme_variant(name: &str) -> (&str, Option<bool>) {
+    for (suffix, dark) in [
+        (" (Light)", false),
+        (" (Dark)", true),
+        (" (light)", false),
+        (" (dark)", true),
+        (".light", false),
+        (".dark", true),
+    ] {
+        if let Some(family) = name
+            .strip_suffix(suffix)
+            .filter(|family| !family.is_empty())
+        {
+            return (family, Some(dark));
+        }
+    }
+    (name, None)
+}
+
+pub(super) fn theme_family(name: &str) -> &str {
+    split_theme_variant(name).0
+}
+
+struct ThemeCatalog {
+    themes: ThemeSet,
+    families: BTreeMap<String, [Option<String>; 2]>,
+}
+
+impl ThemeCatalog {
+    fn new(themes: ThemeSet) -> Self {
+        let mut families: BTreeMap<String, [Option<String>; 2]> = BTreeMap::new();
+        // Preferred spellings like "Solarized (Dark)" sort before older ones like
+        // "Solarized (dark)". Insert in reverse so the preferred variant wins.
+        for (name, theme) in themes.themes.iter().rev() {
+            let (family, variant) = split_theme_variant(name);
+            let dark = variant.unwrap_or_else(|| {
+                theme.settings.background.is_some_and(|c| {
+                    (u32::from(c.r) * 299 + u32::from(c.g) * 587 + u32::from(c.b) * 114) < 128_000
+                })
+            });
+            let slot = &mut families.entry(family.into()).or_default()[usize::from(dark)];
+            if variant.is_some() || slot.is_none() {
+                *slot = Some(name.clone());
+            }
+        }
+        Self { themes, families }
+    }
+
+    fn resolve(&self, name: &str, dark: bool) -> &Theme {
+        let variant = self
+            .families
+            .get(theme_family(name))
+            .and_then(|pair| pair[usize::from(dark)].as_deref())
+            .unwrap_or_else(|| default_theme_name(dark));
+        &self.themes.themes[variant]
+    }
 }
 
 /// 依名稱取得主題；找不到時依深淺色回退到內建預設
 fn theme_by_name(name: &str, is_dark: bool) -> &'static Theme {
-    let themes = &theme_set().themes;
-    themes
-        .get(name)
-        .or_else(|| themes.get(default_theme_name(is_dark)))
-        .or_else(|| themes.values().next())
-        .expect("syntect 內建主題集不可能為空")
+    theme_catalog().resolve(name, is_dark)
 }
 
 /// 主題的編輯區配色
@@ -302,8 +617,16 @@ pub fn theme_colors(name: &str, is_dark: bool) -> ThemeColors {
     let s = &theme_by_name(name, is_dark).settings;
     let rgb = |c: Option<syntect::highlighting::Color>| c.map(|c| (c.r, c.g, c.b));
     ThemeColors {
-        foreground: rgb(s.foreground).unwrap_or(if is_dark { (216, 222, 233) } else { (34, 34, 34) }),
-        background: rgb(s.background).unwrap_or(if is_dark { (43, 48, 59) } else { (255, 255, 255) }),
+        foreground: rgb(s.foreground).unwrap_or(if is_dark {
+            (216, 222, 233)
+        } else {
+            (34, 34, 34)
+        }),
+        background: rgb(s.background).unwrap_or(if is_dark {
+            (43, 48, 59)
+        } else {
+            (255, 255, 255)
+        }),
         selection: rgb(s.selection),
         line_highlight: rgb(s.line_highlight),
     }
@@ -311,7 +634,11 @@ pub fn theme_colors(name: &str, is_dark: bool) -> ThemeColors {
 
 /// 深色與淺色的預設主題
 pub fn default_theme_name(is_dark: bool) -> &'static str {
-    if is_dark { "base16-ocean.dark" } else { "InspiredGitHub" }
+    if is_dark {
+        "base16-ocean.dark"
+    } else {
+        "InspiredGitHub"
+    }
 }
 
 /// `*.ztrtoml` 是 ztr 壓縮工具的配置檔（`ztr --ztrtoml <檔名>`）；F5 與語法檢測據此識別，
@@ -345,10 +672,17 @@ pub fn detect_syntax(path: &Path, first_line: &str) -> String {
 fn detect_syntax_in(ps: &SyntaxSet, path: &Path, first_line: &str) -> String {
     // ztr 配置檔（*.ztrtoml）顯示為專屬類型 ztr（高亮沿用 YAML，見 find_syntax）；
     // Squirrel 腳本（*.nut）顯示為 nut（高亮沿用 Squirrel）。
-    if path.file_name().and_then(|n| n.to_str()).is_some_and(is_ztr_config_name) {
+    if path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(is_ztr_config_name)
+    {
         return "ztr".to_string();
     }
-    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("nut")) {
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("nut"))
+    {
         return "nut".to_string();
     }
     let ext = path
@@ -357,7 +691,10 @@ fn detect_syntax_in(ps: &SyntaxSet, path: &Path, first_line: &str) -> String {
         .unwrap_or("")
         .to_ascii_lowercase();
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    if let Some(syntax) = ps.find_syntax_by_extension(file_name).or_else(|| ps.find_syntax_by_extension(&ext)) {
+    if let Some(syntax) = ps
+        .find_syntax_by_extension(file_name)
+        .or_else(|| ps.find_syntax_by_extension(&ext))
+    {
         return syntax.name.clone();
     }
     // syntect 預設集缺少或命名不同的副檔名
@@ -381,10 +718,24 @@ fn detect_syntax_in(ps: &SyntaxSet, path: &Path, first_line: &str) -> String {
 }
 
 /// 行註解與區塊註解符號（供「註解／取消註解」使用）
-pub fn comment_tokens(syntax: &str) -> (Option<&'static str>, Option<(&'static str, &'static str)>) {
+pub fn comment_tokens(
+    syntax: &str,
+) -> (Option<&'static str>, Option<(&'static str, &'static str)>) {
     let line = match syntax {
-        "Python" | "Ruby" | "Perl" | "YAML" | "TOML" | "R" | "Makefile" | "Shell" | "PowerShell"
-        | "Bourne Again Shell (bash)" | "Tcl" | "Ruby on Rails" | "Git Ignore" | "ztr" => Some("#"),
+        "Python"
+        | "Ruby"
+        | "Perl"
+        | "YAML"
+        | "TOML"
+        | "R"
+        | "Makefile"
+        | "Shell"
+        | "PowerShell"
+        | "Bourne Again Shell (bash)"
+        | "Tcl"
+        | "Ruby on Rails"
+        | "Git Ignore"
+        | "ztr" => Some("#"),
         "SQL" | "Lua" | "Haskell" | "Literate Haskell" => Some("--"),
         "Lisp" | "Clojure" => Some(";"),
         "LaTeX" | "TeX" | "Erlang" | "MATLAB" => Some("%"),
@@ -397,8 +748,8 @@ pub fn comment_tokens(syntax: &str) -> (Option<&'static str>, Option<(&'static s
     let block = match syntax {
         "HTML" | "XML" | "Markdown" => Some(("<!--", "-->")),
         "PowerShell" => Some(("<#", "#>")),
-        "Squirrel" | "nut" | "CSS" | "C" | "C++" | "C#" | "Java" | "JavaScript" | "Rust" | "Go" | "Objective-C"
-        | "Scala" | "PHP" | "D" | "Groovy" => Some(("/*", "*/")),
+        "Squirrel" | "nut" | "CSS" | "C" | "C++" | "C#" | "Java" | "JavaScript" | "Rust" | "Go"
+        | "Objective-C" | "Scala" | "PHP" | "D" | "Groovy" => Some(("/*", "*/")),
         _ => None,
     };
     (line, block)
@@ -466,7 +817,14 @@ fn window_range(text: &str, vis: (usize, usize)) -> (usize, usize) {
         .map_or(base, |i| base + i + 1);
     // 起點只往前挪到邊界（不可超過可見範圍起點），終點取兩者的較大值
     let start = snap_forward(text, start).min(vb_start);
-    let end = snap_back(text, start.saturating_add(WINDOW_BYTES).max(vb_end).min(text.len())).max(start);
+    let end = snap_back(
+        text,
+        start
+            .saturating_add(WINDOW_BYTES)
+            .max(vb_end)
+            .min(text.len()),
+    )
+    .max(start);
     (start, end)
 }
 
@@ -490,7 +848,13 @@ fn spans_of(
         let bold = style.font_style.contains(FontStyle::BOLD);
         let italic = style.font_style.contains(FontStyle::ITALIC);
         uniform &= rgb == fg && !bold && !italic;
-        spans.push(HighlightSpan { skip_chars: 0, text: piece.to_string(), color_rgb: rgb, bold, italic });
+        spans.push(HighlightSpan {
+            skip_chars: 0,
+            text: piece.to_string(),
+            color_rgb: rgb,
+            bold,
+            italic,
+        });
     }
     if uniform {
         spans.clear();
@@ -519,12 +883,22 @@ fn highlight_window(
     let hash = crate::core::content_hash(text);
     if spans.len() == 1 && spans[0].text.is_empty() {
         // 整段同色：整行以前景色顯示，但仍只宣稱已解析到視窗結尾
-        return LineSpans { spans: Rc::new(spans), from: 0, to, hash };
+        return LineSpans {
+            spans: Rc::new(spans),
+            from: 0,
+            to,
+            hash,
+        };
     }
     if skip > 0 {
         spans[0].skip_chars = skip;
     }
-    LineSpans { spans: Rc::new(spans), from: skip, to, hash }
+    LineSpans {
+        spans: Rc::new(spans),
+        from: skip,
+        to,
+        hash,
+    }
 }
 
 /// 單一檢查點：進入 `line` 行前的解析狀態（= 前一行結束後）
@@ -547,7 +921,12 @@ struct LineSpans {
 impl LineSpans {
     /// 整行皆已解析
     fn whole(spans: Vec<HighlightSpan>) -> Self {
-        Self { spans: Rc::new(spans), from: 0, to: usize::MAX, hash: 0 }
+        Self {
+            spans: Rc::new(spans),
+            from: 0,
+            to: usize::MAX,
+            hash: 0,
+        }
     }
 
     fn covers(&self, want: (usize, usize)) -> bool {
@@ -611,11 +990,16 @@ impl SyntaxCache {
                     c.line < start
                 }
             });
-            self.lines.retain(|&line, _| line < start || line >= old_end);
+            self.lines
+                .retain(|&line, _| line < start || line >= old_end);
             // Remove all moving entries first, so shifted keys cannot overwrite
             // entries that have not moved yet. Span allocations remain Rc-shared.
             let moving: Vec<_> = self.lines.extract_if(|&line, _| line >= old_end).collect();
-            self.lines.extend(moving.into_iter().map(|(line, spans)| (shifted(line), spans)));
+            self.lines.extend(
+                moving
+                    .into_iter()
+                    .map(|(line, spans)| (shifted(line), spans)),
+            );
         }
         self.invalidate_from(start);
         if let Some(frontier) = &mut self.parse_frontier {
@@ -634,7 +1018,8 @@ impl SyntaxCache {
     /// 檢查點數量上限；過多時只保留整段界線的檢查點
     fn trim_checkpoints(&mut self) {
         if self.checkpoints.len() > CHECKPOINT_CAP {
-            self.checkpoints.retain(|c| c.line % CHECKPOINT_INTERVAL == 0);
+            self.checkpoints
+                .retain(|c| c.line % CHECKPOINT_INTERVAL == 0);
         }
     }
 
@@ -644,7 +1029,11 @@ impl SyntaxCache {
             .settings
             .foreground
             .map(|c| (c.r, c.g, c.b))
-            .unwrap_or(if self.is_dark { (216, 222, 233) } else { (34, 34, 34) })
+            .unwrap_or(if self.is_dark {
+                (216, 222, 233)
+            } else {
+                (34, 34, 34)
+            })
     }
 
     /// 取得 [first, first + count) 行的突顯結果；語法或主題改變時自動重建
@@ -666,7 +1055,16 @@ impl SyntaxCache {
         is_dark: bool,
         windows: &[(usize, usize, usize)],
     ) -> Vec<Rc<Vec<HighlightSpan>>> {
-        self.highlight_inner(lines, first, count, syntax_name, theme_name, is_dark, self.parse_budget, windows)
+        self.highlight_inner(
+            lines,
+            first,
+            count,
+            syntax_name,
+            theme_name,
+            is_dark,
+            self.parse_budget,
+            windows,
+        )
     }
 
     /// 無預算上限的完整突顯（列印用）：會先跑完上次分時剩下的進度
@@ -680,9 +1078,27 @@ impl SyntaxCache {
         is_dark: bool,
     ) -> Vec<Rc<Vec<HighlightSpan>>> {
         if self.parse_frontier.is_some() {
-            self.highlight_inner(lines, 0, lines.len(), syntax_name, theme_name, is_dark, None, &[]);
+            self.highlight_inner(
+                lines,
+                0,
+                lines.len(),
+                syntax_name,
+                theme_name,
+                is_dark,
+                None,
+                &[],
+            );
         }
-        self.highlight_inner(lines, first, count, syntax_name, theme_name, is_dark, None, &[])
+        self.highlight_inner(
+            lines,
+            first,
+            count,
+            syntax_name,
+            theme_name,
+            is_dark,
+            None,
+            &[],
+        )
     }
 
     /// 是否還有本輪未解析完的行（UI 應要求重繪以續跑）
@@ -702,7 +1118,10 @@ impl SyntaxCache {
         budget: Option<Duration>,
         windows: &[(usize, usize, usize)],
     ) -> Vec<Rc<Vec<HighlightSpan>>> {
-        if self.syntax_name != syntax_name || self.theme_name != theme_name || self.is_dark != is_dark {
+        if self.syntax_name != syntax_name
+            || self.theme_name != theme_name
+            || self.is_dark != is_dark
+        {
             self.syntax_name = syntax_name.to_string();
             self.theme_name = theme_name.to_string();
             self.is_dark = is_dark;
@@ -740,7 +1159,9 @@ impl SyntaxCache {
             self.parse_frontier = None;
             let mut out = Vec::with_capacity(end - first);
             for l in first..end {
-                let cached = self.lines.entry(l).or_insert_with(|| LineSpans::whole(vec![HighlightSpan::plain(String::new(), fg)]));
+                let cached = self.lines.entry(l).or_insert_with(|| {
+                    LineSpans::whole(vec![HighlightSpan::plain(String::new(), fg)])
+                });
                 out.push(Rc::clone(&cached.spans));
             }
             return out;
@@ -749,7 +1170,9 @@ impl SyntaxCache {
             && pending.is_none_or(|f| f >= end)
             && (first..end).all(|l| cached_ok(&self.lines, l))
         {
-            return (first..end).map(|l| Rc::clone(&self.lines[&l].spans)).collect();
+            return (first..end)
+                .map(|l| Rc::clone(&self.lines[&l].spans))
+                .collect();
         }
 
         // 逐行結果快取只需涵蓋最近看過的範圍，過大時清空避免記憶體無限成長
@@ -779,7 +1202,11 @@ impl SyntaxCache {
             let cp = &self.checkpoints[at - 1];
             (cp.parse.clone(), cp.hl.clone(), cp.line)
         } else {
-            let start = if work_from <= MAX_CATCH_UP_LINES { 0 } else { work_from - work_from % CHECKPOINT_INTERVAL };
+            let start = if work_from <= MAX_CATCH_UP_LINES {
+                0
+            } else {
+                work_from - work_from % CHECKPOINT_INTERVAL
+            };
             (
                 ParseState::new(syntax),
                 HighlightState::new(&highlighter, ScopeStack::new()),
@@ -787,7 +1214,11 @@ impl SyntaxCache {
             )
         };
         if self.checkpoints.is_empty() && save_checkpoints {
-            self.checkpoints.push(Checkpoint { line: 0, parse: parse.clone(), hl: hl.clone() });
+            self.checkpoints.push(Checkpoint {
+                line: 0,
+                parse: parse.clone(),
+                hl: hl.clone(),
+            });
         }
 
         let deadline = budget.map(|b| Instant::now() + b);
@@ -822,8 +1253,20 @@ impl SyntaxCache {
                 let stale = dirty.is_some_and(|d| line_no >= d);
                 if line_no >= work_from && (stale || !self.lines.contains_key(&line_no)) {
                     // 超長行解析到的開頭就是「已解析範圍」上限（位元組數不會小於字元數，安全）
-                    let to = if prefix_only { MAX_PARSE_LINE_BYTES } else { usize::MAX };
-                    self.lines.insert(line_no, LineSpans { spans: Rc::new(spans_of(&mut hl, &ops, &with_nl, &highlighter, fg)), from: 0, to, hash: 0 });
+                    let to = if prefix_only {
+                        MAX_PARSE_LINE_BYTES
+                    } else {
+                        usize::MAX
+                    };
+                    self.lines.insert(
+                        line_no,
+                        LineSpans {
+                            spans: Rc::new(spans_of(&mut hl, &ops, &with_nl, &highlighter, fg)),
+                            from: 0,
+                            to,
+                            hash: 0,
+                        },
+                    );
                 } else {
                     // 只推進突顯狀態，不產生區段
                     for _ in HighlightIterator::new(&mut hl, &ops, &with_nl, &highlighter) {}
@@ -842,7 +1285,11 @@ impl SyntaxCache {
                         }
                     } else {
                         // 狀態已分歧：以此行後的新狀態取代舊檢查點
-                        self.checkpoints[at] = Checkpoint { line: next, parse: parse.clone(), hl: hl.clone() };
+                        self.checkpoints[at] = Checkpoint {
+                            line: next,
+                            parse: parse.clone(),
+                            hl: hl.clone(),
+                        };
                     }
                 }
             }
@@ -856,7 +1303,14 @@ impl SyntaxCache {
                     let at = self.checkpoints.partition_point(|c| c.line < next);
                     let exists = self.checkpoints.get(at).is_some_and(|c| c.line == next);
                     if !exists {
-                        self.checkpoints.insert(at, Checkpoint { line: next, parse: parse.clone(), hl: hl.clone() });
+                        self.checkpoints.insert(
+                            at,
+                            Checkpoint {
+                                line: next,
+                                parse: parse.clone(),
+                                hl: hl.clone(),
+                            },
+                        );
                     }
                     cut_at = Some(next);
                 }
@@ -865,8 +1319,17 @@ impl SyntaxCache {
             if save_checkpoints {
                 let at = self.checkpoints.partition_point(|c| c.line < next);
                 let exists = self.checkpoints.get(at).is_some_and(|c| c.line == next);
-                if !exists && (next % CHECKPOINT_INTERVAL == 0 || bytes_since >= CHECKPOINT_MIN_BYTES) {
-                    self.checkpoints.insert(at, Checkpoint { line: next, parse: parse.clone(), hl: hl.clone() });
+                if !exists
+                    && (next % CHECKPOINT_INTERVAL == 0 || bytes_since >= CHECKPOINT_MIN_BYTES)
+                {
+                    self.checkpoints.insert(
+                        at,
+                        Checkpoint {
+                            line: next,
+                            parse: parse.clone(),
+                            hl: hl.clone(),
+                        },
+                    );
                     bytes_since = 0;
                     self.trim_checkpoints();
                 }
@@ -889,7 +1352,8 @@ impl SyntaxCache {
                 None => {
                     // 已處理到 end
                     self.parse_frontier = None;
-                    self.dirty_from = (dirty.is_some_and(|d| end < d) && end < lines.len()).then_some(end);
+                    self.dirty_from =
+                        (dirty.is_some_and(|d| end < d) && end < lines.len()).then_some(end);
                 }
             },
         }
@@ -897,7 +1361,11 @@ impl SyntaxCache {
         let missing = Rc::new(vec![HighlightSpan::plain(String::new(), fg)]);
         let mut out = Vec::with_capacity(end - first);
         for l in first..end {
-            out.push(self.lines.get(&l).map_or_else(|| Rc::clone(&missing), |c| Rc::clone(&c.spans)));
+            out.push(
+                self.lines
+                    .get(&l)
+                    .map_or_else(|| Rc::clone(&missing), |c| Rc::clone(&c.spans)),
+            );
         }
         out
     }
@@ -908,7 +1376,12 @@ mod tests {
     use super::*;
 
     /// 反覆呼叫直到分時解析完成，回傳最後一次的完整結果
-    fn drain(cache: &mut SyntaxCache, lines: &[String], first: usize, count: usize) -> Vec<Rc<Vec<HighlightSpan>>> {
+    fn drain(
+        cache: &mut SyntaxCache,
+        lines: &[String],
+        first: usize,
+        count: usize,
+    ) -> Vec<Rc<Vec<HighlightSpan>>> {
         loop {
             let out = cache.highlight(lines, first, count, "Rust", "InspiredGitHub", false, &[]);
             if !cache.has_pending() {
@@ -918,14 +1391,85 @@ mod tests {
     }
 
     #[test]
+    fn test_bundled_syntax_palettes_color_real_highlighted_tokens() {
+        let presets = super::super::settings::theme_presets();
+        assert_eq!(presets.len(), 26);
+        let lines = [r#"let name = "MadEdit"; // comment"#.into()];
+        for preset in presets {
+            for (dark, colors) in [(false, &preset.syntax.light), (true, &preset.syntax.dark)] {
+                assert_eq!(colors.tokens.len(), 21);
+                let name = &preset.name;
+                let actual = theme_colors(&name, dark);
+                assert_eq!(actual.background, colors.background.into());
+                assert_eq!(actual.foreground, colors.foreground.into());
+                let ini = ["[section]".into(), "key=value".into(), "; note".into()];
+                let nut = ["local n = 1; // note".into()];
+                // INI and Squirrel have fixed-color patches for other themes; presets keep
+                // their own palette for them too.
+                for (syntax, sample, row, role, text) in [
+                    ("Rust", &lines[..], 0, "keyword", "let"),
+                    ("Rust", &lines[..], 0, "string", "MadEdit"),
+                    ("Rust", &lines[..], 0, "comment", "comment"),
+                    ("INI", &ini[..], 0, "title", "section"),
+                    ("INI", &ini[..], 1, "property", "key"),
+                    ("INI", &ini[..], 2, "comment", "note"),
+                    ("Squirrel", &nut[..], 0, "keyword", "local"),
+                    ("Squirrel", &nut[..], 0, "comment", "note"),
+                ] {
+                    let highlighted = SyntaxCache::default().highlight_full(
+                        sample,
+                        0,
+                        sample.len(),
+                        syntax,
+                        name,
+                        dark,
+                    );
+                    let [r, g, b] = colors.tokens[role];
+                    assert!(
+                        highlighted[row]
+                            .iter()
+                            .any(|span| span.text.contains(text) && span.color_rgb == (r, g, b)),
+                        "{name} (dark={dark}) {syntax} {text}: {:?}",
+                        highlighted[row]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_syntax_theme_resolves_pairs_and_falls_back_for_unpaired_appearance() {
+        let catalog = theme_catalog();
+        for dark in [false, true] {
+            let default = &catalog.themes.themes[default_theme_name(dark)];
+            assert!(std::ptr::eq(catalog.resolve("", dark), default));
+            let suffix = if dark { ".dark" } else { ".light" };
+            assert!(std::ptr::eq(
+                catalog.resolve("base16-ocean", dark),
+                &catalog.themes.themes[&format!("base16-ocean{suffix}")]
+            ));
+        }
+        assert!(std::ptr::eq(
+            catalog.resolve("InspiredGitHub", true),
+            &catalog.themes.themes[default_theme_name(true)]
+        ));
+    }
+
+    #[test]
     fn test_custom_syntax_and_theme_override_fallbacks_despite_bad_files() {
         let dir = crate::test_support::TempDir::new("custom-syntax-theme");
         let syntaxes = dir.path().join("syntaxes/nested");
         let themes = dir.path().join("themes");
         std::fs::create_dir_all(&syntaxes).unwrap();
         std::fs::create_dir_all(&themes).unwrap();
-        std::fs::write(syntaxes.join("00-broken.sublime-syntax"), "contexts: [invalid").unwrap();
-        std::fs::write(syntaxes.join("custom.sublime-syntax"), r#"%YAML 1.2
+        std::fs::write(
+            syntaxes.join("00-broken.sublime-syntax"),
+            "contexts: [invalid",
+        )
+        .unwrap();
+        std::fs::write(
+            syntaxes.join("custom.sublime-syntax"),
+            r#"%YAML 1.2
 ---
 name: Custom Language
 file_extensions: [ts, toml, CustomFile]
@@ -934,21 +1478,33 @@ contexts:
   main:
     - match: '\bmagic\b'
       scope: keyword.control.custom
-"#).unwrap();
+"#,
+        )
+        .unwrap();
         std::fs::write(themes.join("00-broken.tmTheme"), "not a plist").unwrap();
-        std::fs::write(themes.join("Custom.tmTheme"), r##"<?xml version="1.0" encoding="UTF-8"?>
+        std::fs::write(
+            themes.join("Custom.tmTheme"),
+            r##"<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>name</key><string>Custom</string>
 <key>settings</key><array>
 <dict><key>settings</key><dict><key>foreground</key><string>#112233</string></dict></dict>
 <dict><key>scope</key><string>keyword.control.custom</string><key>settings</key><dict>
 <key>foreground</key><string>#dd2244</string><key>fontStyle</key><string>bold italic</string>
-</dict></dict></array></dict></plist>"##).unwrap();
+</dict></dict></array></dict></plist>"##,
+        )
+        .unwrap();
         let defaults = load_syntaxes(None);
-        assert_eq!(detect_syntax_in(&defaults, Path::new("foo.ts"), ""), "JavaScript");
+        assert_eq!(
+            detect_syntax_in(&defaults, Path::new("foo.ts"), ""),
+            "JavaScript"
+        );
         let ps = load_syntaxes(Some(dir.path()));
         for file in ["foo.ts", "foo.toml", "CustomFile"] {
-            assert_eq!(detect_syntax_in(&ps, Path::new(file), ""), "Custom Language");
+            assert_eq!(
+                detect_syntax_in(&ps, Path::new(file), ""),
+                "Custom Language"
+            );
         }
         let themes = load_themes(Some(dir.path()));
         let theme = &themes.themes["Custom"];
@@ -956,8 +1512,15 @@ contexts:
         let mut hl = syntect::easy::HighlightLines::new(syntax, theme);
         let spans = hl.highlight_line("magic\n", &ps).unwrap();
         let style = spans.iter().find(|(_, s)| s.contains("magic")).unwrap().0;
-        assert_eq!((style.foreground.r, style.foreground.g, style.foreground.b), (0xdd, 0x22, 0x44));
-        assert!(style.font_style.contains(FontStyle::BOLD | FontStyle::ITALIC));
+        assert_eq!(
+            (style.foreground.r, style.foreground.g, style.foreground.b),
+            (0xdd, 0x22, 0x44)
+        );
+        assert!(
+            style
+                .font_style
+                .contains(FontStyle::BOLD | FontStyle::ITALIC)
+        );
         assert!(themes.themes.contains_key("InspiredGitHub"));
     }
 
@@ -968,22 +1531,77 @@ contexts:
         assert_eq!(detect_syntax_in(&ps, Path::new("foo.ts"), ""), "JavaScript");
         assert_eq!(detect_syntax_in(&ps, Path::new("foo.swift"), ""), "Rust");
         assert_eq!(detect_syntax_in(&ps, Path::new("foo.rs"), ""), "Rust");
-        assert!(load_themes(Some(dir.path())).themes.contains_key("InspiredGitHub"));
+        assert!(
+            load_themes(Some(dir.path()))
+                .themes
+                .contains_key("InspiredGitHub")
+        );
     }
 
     #[test]
     fn test_markdown_preserves_bold_and_italic_spans() {
         let lines = vec!["# Heading".into(), "**bold** and *italic*".into()];
-        let spans = SyntaxCache::default().highlight_full(&lines, 0, lines.len(), "Markdown", "InspiredGitHub", false);
-        assert!(spans[0].iter().any(|s| s.bold && s.text.contains("Heading")));
+        let spans = SyntaxCache::default().highlight_full(
+            &lines,
+            0,
+            lines.len(),
+            "Markdown",
+            "InspiredGitHub",
+            false,
+        );
+        assert!(
+            spans[0]
+                .iter()
+                .any(|s| s.bold && s.text.contains("Heading"))
+        );
         assert!(spans[1].iter().any(|s| s.bold && s.text.contains("bold")));
-        assert!(spans[1].iter().any(|s| s.italic && s.text.contains("italic")));
+        assert!(
+            spans[1]
+                .iter()
+                .any(|s| s.italic && s.text.contains("italic"))
+        );
+    }
+
+    #[test]
+    fn test_bundled_syntax_palettes_preserve_markdown_emphasis() {
+        let lines = [
+            "# Heading with *heading emphasis*".into(),
+            "**strong** and *emphasis* and **outer *nested* text**".into(),
+        ];
+        for preset in super::super::settings::theme_presets() {
+            let mut cache = SyntaxCache::default();
+            for dark in [false, true] {
+                let spans =
+                    cache.highlight_full(&lines, 0, lines.len(), "Markdown", &preset.name, dark);
+                for (row, text, bold, italic) in [
+                    (0, "Heading", true, false),
+                    (0, "heading emphasis", true, true),
+                    (1, "strong", true, false),
+                    (1, "emphasis", false, true),
+                    (1, "nested", true, true),
+                ] {
+                    assert!(
+                        spans[row].iter().any(|span| span.text.contains(text)
+                            && span.bold == bold
+                            && span.italic == italic),
+                        "{} (dark={dark}): {text} in {:?}",
+                        preset.name,
+                        spans[row]
+                    );
+                }
+            }
+        }
     }
 
     #[test]
     fn test_foreground_colored_styles_are_not_collapsed() {
         let mut theme = Theme::default();
-        let color = syntect::highlighting::Color { r: 30, g: 40, b: 50, a: 255 };
+        let color = syntect::highlighting::Color {
+            r: 30,
+            g: 40,
+            b: 50,
+            a: 255,
+        };
         theme.settings.foreground = Some(color);
         theme.scopes.push(syntect::highlighting::ThemeItem {
             scope: "markup.heading".parse().unwrap(),
@@ -998,27 +1616,55 @@ contexts:
         let mut hl = HighlightState::new(&highlighter, ScopeStack::new());
         let ops = parse.parse_line("# Heading\n", syntax_set()).unwrap();
         let spans = spans_of(&mut hl, &ops, "# Heading\n", &highlighter, (30, 40, 50));
-        assert!(spans.iter().any(|s| s.bold && s.italic && s.text.contains("Heading")));
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.bold && s.italic && s.text.contains("Heading"))
+        );
     }
 
     #[test]
     fn test_bundled_powershell_syntax_loads_and_highlights() {
         let ps = load_syntaxes(None);
         for file in ["script.ps1", "module.psm1", "data.psd1"] {
-            assert_eq!(detect_syntax_in(&ps, Path::new(file), ""), "PowerShell", "{file}");
+            assert_eq!(
+                detect_syntax_in(&ps, Path::new(file), ""),
+                "PowerShell",
+                "{file}"
+            );
         }
-        assert!(syntax_names().iter().any(|name| name == "PowerShell"), "the syntax menu must list PowerShell");
-        let syntax = ps.find_syntax_by_name("PowerShell").expect("bundled PowerShell syntax");
+        assert!(
+            syntax_names().iter().any(|name| name == "PowerShell"),
+            "the syntax menu must list PowerShell"
+        );
+        let syntax = ps
+            .find_syntax_by_name("PowerShell")
+            .expect("bundled PowerShell syntax");
         let pushes = |line: &str, needle: &str| {
             let mut state = ParseState::new(syntax);
             let ops = state.parse_line(line, &ps).unwrap();
             ops.iter().any(|(_, op)| matches!(op, ScopeStackOp::Push(scope) if scope.to_string().contains(needle)))
         };
-        assert!(pushes("# a comment\n", "comment.line"), "line comments must be recognized");
-        assert!(pushes("<# block\n", "comment.block"), "block comments must be recognized");
-        assert!(pushes("Get-ChildItem -Path $env:PATH\n", "support.function"), "cmdlets must be recognized");
-        assert!(pushes("$name = 'value'\n", "variable.other"), "variables must be recognized");
-        assert_eq!(comment_tokens("PowerShell"), (Some("#"), Some(("<#", "#>"))));
+        assert!(
+            pushes("# a comment\n", "comment.line"),
+            "line comments must be recognized"
+        );
+        assert!(
+            pushes("<# block\n", "comment.block"),
+            "block comments must be recognized"
+        );
+        assert!(
+            pushes("Get-ChildItem -Path $env:PATH\n", "support.function"),
+            "cmdlets must be recognized"
+        );
+        assert!(
+            pushes("$name = 'value'\n", "variable.other"),
+            "variables must be recognized"
+        );
+        assert_eq!(
+            comment_tokens("PowerShell"),
+            (Some("#"), Some(("<#", "#>")))
+        );
     }
 
     #[test]
@@ -1026,29 +1672,76 @@ contexts:
         let ps = load_syntaxes(None);
         // .nut 在狀態欄顯示為 nut（高亮與選單仍是 Squirrel 語法）
         assert_eq!(detect_syntax_in(&ps, Path::new("script.nut"), ""), "nut");
-        assert!(syntax_names().iter().any(|name| name == "Squirrel"), "the syntax menu must list Squirrel");
-        assert_eq!(find_syntax("nut").map(|s| s.name.as_str()), Some("Squirrel"));
-        let syntax = ps.find_syntax_by_name("Squirrel").expect("bundled Squirrel syntax");
+        assert!(
+            syntax_names().iter().any(|name| name == "Squirrel"),
+            "the syntax menu must list Squirrel"
+        );
+        assert_eq!(
+            find_syntax("nut").map(|s| s.name.as_str()),
+            Some("Squirrel")
+        );
+        let syntax = ps
+            .find_syntax_by_name("Squirrel")
+            .expect("bundled Squirrel syntax");
         let pushes = |line: &str, needle: &str| {
             let mut state = ParseState::new(syntax);
             let ops = state.parse_line(line, &ps).unwrap();
             ops.iter().any(|(_, op)| matches!(op, ScopeStackOp::Push(scope) if scope.to_string().contains(needle)))
         };
-        assert!(pushes("// a comment\n", "comment.line"), "line comments must be recognized");
-        assert!(pushes("/* block */\n", "comment.block"), "block comments must be recognized");
-        assert!(pushes("class Foo extends Bar\n", "entity.name.type"), "classes must be recognized");
-        assert!(pushes("local n = 0x1A;\n", "constant.numeric"), "numbers must be recognized");
-        assert!(pushes("local s = \"hi\";\n", "string.quoted"), "strings must be recognized");
+        assert!(
+            pushes("// a comment\n", "comment.line"),
+            "line comments must be recognized"
+        );
+        assert!(
+            pushes("/* block */\n", "comment.block"),
+            "block comments must be recognized"
+        );
+        assert!(
+            pushes("class Foo extends Bar\n", "entity.name.type"),
+            "classes must be recognized"
+        );
+        assert!(
+            pushes("local n = 0x1A;\n", "constant.numeric"),
+            "numbers must be recognized"
+        );
+        assert!(
+            pushes("local s = \"hi\";\n", "string.quoted"),
+            "strings must be recognized"
+        );
         // 使用者擴充（ADO / Win32 / MFC）：類別、常數與呼叫
-        assert!(pushes("local c = ADOSQLCommand();\n", "support.class"), "ADO classes must be recognized");
-        assert!(pushes("local ds = ADODataset();\n", "support.class"), "ADO dataset type must be recognized");
-        assert!(pushes("local r = MB_OK;\n", "constant.other"), "Win32 constants must be recognized");
-        assert!(pushes("local t = DB_DRIVER_TYPE_MSSQL;\n", "constant.other"), "ADO driver constants must be recognized");
-        assert!(pushes("AttachToDB(c, \"x\");\n", "support.function"), "extended functions must be recognized");
-        assert!(pushes("db.openQuery(\"select 1\");\n", "support.function"), "member calls must be recognized");
-        assert!(pushes("ds.MoveNext();\n", "support.function"), "dataset methods after a dot must be recognized");
+        assert!(
+            pushes("local c = ADOSQLCommand();\n", "support.class"),
+            "ADO classes must be recognized"
+        );
+        assert!(
+            pushes("local ds = ADODataset();\n", "support.class"),
+            "ADO dataset type must be recognized"
+        );
+        assert!(
+            pushes("local r = MB_OK;\n", "constant.other"),
+            "Win32 constants must be recognized"
+        );
+        assert!(
+            pushes("local t = DB_DRIVER_TYPE_MSSQL;\n", "constant.other"),
+            "ADO driver constants must be recognized"
+        );
+        assert!(
+            pushes("AttachToDB(c, \"x\");\n", "support.function"),
+            "extended functions must be recognized"
+        );
+        assert!(
+            pushes("db.openQuery(\"select 1\");\n", "support.function"),
+            "member calls must be recognized"
+        );
+        assert!(
+            pushes("ds.MoveNext();\n", "support.function"),
+            "dataset methods after a dot must be recognized"
+        );
         // 同名區域變數不應被標成函式（open 不是呼叫）
-        assert!(!pushes("local open = 1;\n", "support.function"), "plain identifiers must stay unscoped");
+        assert!(
+            !pushes("local open = 1;\n", "support.function"),
+            "plain identifiers must stay unscoped"
+        );
         assert_eq!(comment_tokens("Squirrel"), (Some("//"), Some(("/*", "*/"))));
         assert_eq!(comment_tokens("nut"), (Some("//"), Some(("/*", "*/"))));
     }
@@ -1059,38 +1752,83 @@ contexts:
         for file in ["config.ini", "settings.cfg", "app.conf"] {
             assert_eq!(detect_syntax_in(&ps, Path::new(file), ""), "INI", "{file}");
         }
-        assert!(syntax_names().iter().any(|name| name == "INI"), "the syntax menu must list INI");
+        assert!(
+            syntax_names().iter().any(|name| name == "INI"),
+            "the syntax menu must list INI"
+        );
         let syntax = ps.find_syntax_by_name("INI").expect("bundled INI syntax");
         let pushes = |line: &str, needle: &str| {
             let mut state = ParseState::new(syntax);
             let ops = state.parse_line(line, &ps).unwrap();
             ops.iter().any(|(_, op)| matches!(op, ScopeStackOp::Push(scope) if scope.to_string().contains(needle)))
         };
-        assert!(pushes("; note\n", "comment.line"), "semicolon comments must be recognized");
-        assert!(pushes("[Section]\n", "entity.name"), "sections must be recognized");
-        assert!(pushes("key=value\n", "meta.mapping"), "key-value pairs must be recognized");
+        assert!(
+            pushes("; note\n", "comment.line"),
+            "semicolon comments must be recognized"
+        );
+        assert!(
+            pushes("[Section]\n", "entity.name"),
+            "sections must be recognized"
+        );
+        assert!(
+            pushes("key=value\n", "meta.mapping"),
+            "key-value pairs must be recognized"
+        );
         assert_eq!(comment_tokens("INI"), (Some(";"), None));
     }
 
     #[test]
     fn test_bundled_gitignore_syntax_loads_and_highlights() {
         let ps = load_syntaxes(None);
-        for file in [".gitignore", "gitignore", ".ignore", "ignore", ".dockerignore"] {
-            assert_eq!(detect_syntax_in(&ps, Path::new(file), ""), "Git Ignore", "{file}");
+        for file in [
+            ".gitignore",
+            "gitignore",
+            ".ignore",
+            "ignore",
+            ".dockerignore",
+        ] {
+            assert_eq!(
+                detect_syntax_in(&ps, Path::new(file), ""),
+                "Git Ignore",
+                "{file}"
+            );
         }
-        assert!(syntax_names().iter().any(|name| name == "Git Ignore"), "the syntax menu must list Git Ignore");
-        let syntax = ps.find_syntax_by_name("Git Ignore").expect("bundled Git Ignore syntax");
+        assert!(
+            syntax_names().iter().any(|name| name == "Git Ignore"),
+            "the syntax menu must list Git Ignore"
+        );
+        let syntax = ps
+            .find_syntax_by_name("Git Ignore")
+            .expect("bundled Git Ignore syntax");
         let pushes = |line: &str, needle: &str| {
             let mut state = ParseState::new(syntax);
             let ops = state.parse_line(line, &ps).unwrap();
             ops.iter().any(|(_, op)| matches!(op, ScopeStackOp::Push(scope) if scope.to_string().contains(needle)))
         };
-        assert!(pushes("# build output\n", "comment.line"), "number-sign comments must be recognized");
-        assert!(pushes("!keep.log\n", "operator.negation"), "negation must be recognized");
-        assert!(pushes("build/**/*.tmp\n", "operator.glob"), "glob operators must be recognized");
-        assert!(pushes("data/[0-9].bin\n", "character-class"), "character classes must be recognized");
-        assert!(pushes(r"logs/\*.log", "character.escape"), "escaped stars must be recognized");
-        assert!(pushes("target/debug/\n", "separator.path"), "path separators must be recognized");
+        assert!(
+            pushes("# build output\n", "comment.line"),
+            "number-sign comments must be recognized"
+        );
+        assert!(
+            pushes("!keep.log\n", "operator.negation"),
+            "negation must be recognized"
+        );
+        assert!(
+            pushes("build/**/*.tmp\n", "operator.glob"),
+            "glob operators must be recognized"
+        );
+        assert!(
+            pushes("data/[0-9].bin\n", "character-class"),
+            "character classes must be recognized"
+        );
+        assert!(
+            pushes(r"logs/\*.log", "character.escape"),
+            "escaped stars must be recognized"
+        );
+        assert!(
+            pushes("target/debug/\n", "separator.path"),
+            "path separators must be recognized"
+        );
         assert_eq!(comment_tokens("Git Ignore"), (Some("#"), None));
     }
 
@@ -1098,8 +1836,14 @@ contexts:
     fn test_ztr_config_syntax_name_and_highlighting() {
         let ps = load_syntaxes(None);
         // 狀態欄顯示 ztr；高亮沿用 YAML
-        assert_eq!(detect_syntax_in(&ps, Path::new("G:\\x\\pure-code.ztrtoml"), ""), "ztr");
-        assert_eq!(detect_syntax_in(&ps, Path::new("G:\\x\\PURE-CODE.ZTRTOML"), ""), "ztr");
+        assert_eq!(
+            detect_syntax_in(&ps, Path::new("G:\\x\\pure-code.ztrtoml"), ""),
+            "ztr"
+        );
+        assert_eq!(
+            detect_syntax_in(&ps, Path::new("G:\\x\\PURE-CODE.ZTRTOML"), ""),
+            "ztr"
+        );
         assert_eq!(detect_syntax_in(&ps, Path::new("plain.toml"), ""), "YAML");
         // 舊式雙點名稱不再視為 ztr 配置檔
         assert_eq!(detect_syntax_in(&ps, Path::new("x.ztr.toml"), ""), "YAML");
@@ -1110,20 +1854,31 @@ contexts:
     #[test]
     fn test_ini_theme_colors_distinguish_key_value_and_section() {
         use std::str::FromStr;
-        for name in [default_theme_name(false), default_theme_name(true)] {
-            let theme = theme_by_name(name, false);
+        for dark in [false, true] {
+            let name = default_theme_name(dark);
+            let theme = theme_by_name(name, dark);
             let ps = load_syntaxes(None);
             let color_of = |stack_text: &str| {
                 let stack = syntect::parsing::ScopeStack::from_str(stack_text).unwrap();
                 // 补丁规则附加在末尾且选择器最具体（得分最高），与高亮器一致取最后一个匹配项。
-                theme.scopes.iter().rev().find(|item| {
-                    item.scope.selectors.iter().any(|sel| sel.does_match(stack.as_slice()).is_some())
-                }).and_then(|item| item.style.foreground)
+                theme
+                    .scopes
+                    .iter()
+                    .rev()
+                    .find(|item| {
+                        item.scope
+                            .selectors
+                            .iter()
+                            .any(|sel| sel.does_match(stack.as_slice()).is_some())
+                    })
+                    .and_then(|item| item.style.foreground)
             };
             let key = color_of("source.ini meta.mapping.key.ini").expect("key rule");
             let value = color_of("source.ini meta.mapping.value.ini").expect("value rule");
-            let section = color_of("source.ini meta.section.ini entity.name.section.ini").expect("section rule");
-            let separator = color_of("source.ini punctuation.separator.key-value.ini").expect("separator rule");
+            let section = color_of("source.ini meta.section.ini entity.name.section.ini")
+                .expect("section rule");
+            let separator =
+                color_of("source.ini punctuation.separator.key-value.ini").expect("separator rule");
             assert_ne!(key, value, "{name}: key and value must differ");
             assert_ne!(section, key, "{name}: section and key must differ");
             assert_ne!(separator, value, "{name}: separator and value must differ");
@@ -1139,21 +1894,36 @@ contexts:
                     .map(|(style, _)| (style.foreground, style.font_style))
             };
             let (fg, _) = highlight("[Info]\n", "Info").expect("section text");
-            assert_eq!(fg, section, "{name}: rendered section color must be the patched one");
+            assert_eq!(
+                fg, section,
+                "{name}: rendered section color must be the patched one"
+            );
             let (_, section_style) = highlight("[Info]\n", "Info").expect("section text");
-            assert!(section_style.contains(FontStyle::BOLD), "{name}: section name must be bold");
+            assert!(
+                section_style.contains(FontStyle::BOLD),
+                "{name}: section name must be bold"
+            );
             let (fg, _) = highlight("Num=1\n", "Num").expect("key text");
-            assert_eq!(fg, key, "{name}: rendered key color must be the patched one");
+            assert_eq!(
+                fg, key,
+                "{name}: rendered key color must be the patched one"
+            );
         }
     }
 
     #[test]
     fn test_squirrel_extension_colors_are_distinct() {
         let ps = load_syntaxes(None);
-        let syntax = ps.find_syntax_by_name("Squirrel").expect("bundled Squirrel syntax");
-        for name in [default_theme_name(false), default_theme_name(true)] {
-            let theme = theme_by_name(name, false);
-            let default_fg = theme.settings.foreground.unwrap_or(syntect::highlighting::Color::BLACK);
+        let syntax = ps
+            .find_syntax_by_name("Squirrel")
+            .expect("bundled Squirrel syntax");
+        for dark in [false, true] {
+            let name = default_theme_name(dark);
+            let theme = theme_by_name(name, dark);
+            let default_fg = theme
+                .settings
+                .foreground
+                .unwrap_or(syntect::highlighting::Color::BLACK);
             let highlight = |line: &str, needle: &str| {
                 let highlighter = Highlighter::new(theme);
                 let mut state = ParseState::new(syntax);
@@ -1163,16 +1933,32 @@ contexts:
                     .find(|(_, text)| text.contains(needle))
                     .map(|(style, _)| (style.foreground, style.font_style))
             };
-            let (class_fg, class_style) = highlight("local c = ADOSQLCommand();\n", "ADOSQLCommand").expect("class");
+            let (class_fg, class_style) =
+                highlight("local c = ADOSQLCommand();\n", "ADOSQLCommand").expect("class");
             let (func_fg, _) = highlight("AttachToDB(db);\n", "AttachToDB").expect("function");
             let (const_fg, _) = highlight("local m = MB_OK;\n", "MB_OK").expect("constant");
-            assert!(class_style.contains(FontStyle::BOLD), "{name}: classes must be bold");
+            assert!(
+                class_style.contains(FontStyle::BOLD),
+                "{name}: classes must be bold"
+            );
             assert_ne!(class_fg, default_fg, "{name}: class color must be themed");
             assert_ne!(func_fg, default_fg, "{name}: function color must be themed");
-            assert_ne!(const_fg, default_fg, "{name}: constant color must be themed");
-            assert_ne!(class_fg, func_fg, "{name}: class and function colors must differ");
-            assert_ne!(func_fg, const_fg, "{name}: function and constant colors must differ");
-            assert_ne!(class_fg, const_fg, "{name}: class and constant colors must differ");
+            assert_ne!(
+                const_fg, default_fg,
+                "{name}: constant color must be themed"
+            );
+            assert_ne!(
+                class_fg, func_fg,
+                "{name}: class and function colors must differ"
+            );
+            assert_ne!(
+                func_fg, const_fg,
+                "{name}: function and constant colors must differ"
+            );
+            assert_ne!(
+                class_fg, const_fg,
+                "{name}: class and constant colors must differ"
+            );
         }
     }
 
@@ -1180,8 +1966,14 @@ contexts:
     fn test_detect_syntax() {
         assert_eq!(detect_syntax(Path::new("main.rs"), ""), "Rust");
         assert_eq!(detect_syntax(Path::new("a.py"), ""), "Python");
-        assert_eq!(detect_syntax(Path::new("script"), "#!/bin/bash"), "Bourne Again Shell (bash)");
-        assert_eq!(detect_syntax(Path::new("notes.unknownext"), "hello"), PLAIN_TEXT);
+        assert_eq!(
+            detect_syntax(Path::new("script"), "#!/bin/bash"),
+            "Bourne Again Shell (bash)"
+        );
+        assert_eq!(
+            detect_syntax(Path::new("notes.unknownext"), "hello"),
+            PLAIN_TEXT
+        );
     }
 
     #[test]
@@ -1218,24 +2010,39 @@ contexts:
             "</Project>".to_string(),
         ];
         let mut cache = SyntaxCache::default();
-        let spans = cache.highlight_full(&lines, 0, lines.len(), "XML", default_theme_name(false), false);
+        let spans = cache.highlight_full(
+            &lines,
+            0,
+            lines.len(),
+            "XML",
+            default_theme_name(false),
+            false,
+        );
         let fg = cache.default_fg();
 
         // Tag/attribute/string, comment, and element text lines must be highlighted beyond plain fg
         assert!(
-            spans[0].iter().any(|s| s.color_rgb != fg && s.text.contains("Project")),
+            spans[0]
+                .iter()
+                .any(|s| s.color_rgb != fg && s.text.contains("Project")),
             "XML tag name must be highlighted"
         );
         assert!(
-            spans[0].iter().any(|s| s.color_rgb != fg && s.text.contains("Microsoft.NET.Sdk")),
+            spans[0]
+                .iter()
+                .any(|s| s.color_rgb != fg && s.text.contains("Microsoft.NET.Sdk")),
             "XML attribute value must be highlighted"
         );
         assert!(
-            spans[1].iter().any(|s| s.color_rgb != fg && s.text.contains("build config")),
+            spans[1]
+                .iter()
+                .any(|s| s.color_rgb != fg && s.text.contains("build config")),
             "XML comment must be highlighted"
         );
         assert!(
-            spans[3].iter().any(|s| s.color_rgb != fg && s.text.contains("TargetFramework")),
+            spans[3]
+                .iter()
+                .any(|s| s.color_rgb != fg && s.text.contains("TargetFramework")),
             "nested XML element tag must be highlighted"
         );
         assert_eq!(comment_tokens("XML"), (None, Some(("<!--", "-->"))));
@@ -1250,7 +2057,10 @@ contexts:
         )
         .unwrap();
         let custom_ps = load_syntaxes(Some(dir.path()));
-        assert_eq!(detect_syntax_in(&custom_ps, Path::new("App.csproj"), ""), "Custom Csproj");
+        assert_eq!(
+            detect_syntax_in(&custom_ps, Path::new("App.csproj"), ""),
+            "Custom Csproj"
+        );
     }
 
     #[test]
@@ -1272,16 +2082,44 @@ contexts:
         let lines = vec!["let a=1;".repeat(20_000)];
         let mut cache = SyntaxCache::default();
         let vis = (100_000, 100_100);
-        let out = cache.highlight(&lines, 0, 1, "Rust", "InspiredGitHub", false, &[(0, vis.0, vis.1)]);
+        let out = cache.highlight(
+            &lines,
+            0,
+            1,
+            "Rust",
+            "InspiredGitHub",
+            false,
+            &[(0, vis.0, vis.1)],
+        );
         assert!(!cache.has_pending());
         let spans = &out[0];
         let parsed: usize = spans.iter().map(|s| s.text.chars().count()).sum();
-        assert!(parsed <= WINDOW_BYTES, "只解析視窗（{parsed} 字元），不得解析整行");
-        assert!(spans[0].skip_chars > 0 && spans[0].skip_chars <= vis.0, "視窗之前的字元必須跳過");
-        assert!(spans[0].skip_chars + parsed >= vis.1, "視窗必須涵蓋可見範圍");
-        assert!(spans.iter().any(|s| s.color_rgb != cache.default_fg()), "可見範圍必須有語法著色");
+        assert!(
+            parsed <= WINDOW_BYTES,
+            "只解析視窗（{parsed} 字元），不得解析整行"
+        );
+        assert!(
+            spans[0].skip_chars > 0 && spans[0].skip_chars <= vis.0,
+            "視窗之前的字元必須跳過"
+        );
+        assert!(
+            spans[0].skip_chars + parsed >= vis.1,
+            "視窗必須涵蓋可見範圍"
+        );
+        assert!(
+            spans.iter().any(|s| s.color_rgb != cache.default_fg()),
+            "可見範圍必須有語法著色"
+        );
         // 同一視窗再要一次：直接沿用快取
-        let again = cache.highlight(&lines, 0, 1, "Rust", "InspiredGitHub", false, &[(0, vis.0, vis.1)]);
+        let again = cache.highlight(
+            &lines,
+            0,
+            1,
+            "Rust",
+            "InspiredGitHub",
+            false,
+            &[(0, vis.0, vis.1)],
+        );
         assert!(Rc::ptr_eq(&out[0], &again[0]), "同一視窗不應重解析");
     }
 
@@ -1293,20 +2131,40 @@ contexts:
         let line = format!("let s = \"{}\";", "中文內容測試".repeat(4000));
         let chars = line.chars().count();
         let lines = vec![line];
-        let mut cache = SyntaxCache { parse_budget: None, ..SyntaxCache::default() };
+        let mut cache = SyntaxCache {
+            parse_budget: None,
+            ..SyntaxCache::default()
+        };
         for start in (0..chars).step_by(61) {
             let vis = (start, (start + 40).min(chars));
-            let out = cache.highlight(&lines, 0, 1, "Rust", "InspiredGitHub", false, &[(0, vis.0, vis.1)]);
+            let out = cache.highlight(
+                &lines,
+                0,
+                1,
+                "Rust",
+                "InspiredGitHub",
+                false,
+                &[(0, vis.0, vis.1)],
+            );
             let spans = &out[0];
             // 單一空區段代表「整行同色」：可見範圍一定有顏色
             let (from, to) = if spans.len() == 1 && spans[0].text.is_empty() {
                 (0, usize::MAX)
             } else {
                 let from = spans[0].skip_chars;
-                (from, from + spans.iter().map(|s| s.text.chars().count()).sum::<usize>())
+                (
+                    from,
+                    from + spans.iter().map(|s| s.text.chars().count()).sum::<usize>(),
+                )
             };
-            assert!(from <= vis.0, "視窗必須涵蓋可見起點（start={start} vis={vis:?} from={from} to={to}）");
-            assert!(to >= vis.1, "視窗必須涵蓋可見終點（start={start} vis={vis:?} from={from} to={to}）");
+            assert!(
+                from <= vis.0,
+                "視窗必須涵蓋可見起點（start={start} vis={vis:?} from={from} to={to}）"
+            );
+            assert!(
+                to >= vis.1,
+                "視窗必須涵蓋可見終點（start={start} vis={vis:?} from={from} to={to}）"
+            );
         }
     }
 
@@ -1315,14 +2173,38 @@ contexts:
         // 視窗隨可見範圍移動：行首與行尾各自只解析附近，編輯後也只重建視窗
         let mut lines = vec!["let a=1;".repeat(20_000)];
         let mut cache = SyntaxCache::default();
-        let head = cache.highlight(&lines, 0, 1, "Rust", "InspiredGitHub", false, &[(0, 0, 200)]);
+        let head = cache.highlight(
+            &lines,
+            0,
+            1,
+            "Rust",
+            "InspiredGitHub",
+            false,
+            &[(0, 0, 200)],
+        );
         assert_eq!(head[0][0].skip_chars, 0, "行首視窗從第 0 字元起算");
-        let tail = cache.highlight(&lines, 0, 1, "Rust", "InspiredGitHub", false, &[(0, 150_000, 150_200)]);
+        let tail = cache.highlight(
+            &lines,
+            0,
+            1,
+            "Rust",
+            "InspiredGitHub",
+            false,
+            &[(0, 150_000, 150_200)],
+        );
         assert!(tail[0][0].skip_chars > 149_000, "行尾視窗不重解析行首");
         assert!(tail[0][0].skip_chars <= 150_000);
         lines[0].insert(150_050, 'x');
         cache.invalidate_from(0);
-        let after = cache.highlight(&lines, 0, 1, "Rust", "InspiredGitHub", false, &[(0, 150_000, 150_200)]);
+        let after = cache.highlight(
+            &lines,
+            0,
+            1,
+            "Rust",
+            "InspiredGitHub",
+            false,
+            &[(0, 150_000, 150_200)],
+        );
         let parsed: usize = after[0].iter().map(|s| s.text.chars().count()).sum();
         assert!(parsed <= WINDOW_BYTES, "編輯後仍只解析視窗");
         assert!(after[0][0].skip_chars > 149_000);
@@ -1363,7 +2245,13 @@ contexts:
     #[test]
     fn test_line_insert_and_delete_keeps_colors_aligned() {
         let mut lines: Vec<String> = (0..80)
-            .map(|i| if i % 2 == 0 { format!("// c{i}") } else { format!("let v{i} = {i};") })
+            .map(|i| {
+                if i % 2 == 0 {
+                    format!("// c{i}")
+                } else {
+                    format!("let v{i} = {i};")
+                }
+            })
             .collect();
         let mut cache = SyntaxCache::default();
         drain(&mut cache, &lines, 0, lines.len());
@@ -1384,7 +2272,10 @@ contexts:
     #[test]
     fn test_line_insert_before_pending_frontier() {
         let mut lines: Vec<String> = (0..80).map(|i| format!("let v{i} = {i};")).collect();
-        let mut cache = SyntaxCache { parse_budget: Some(Duration::ZERO), ..Default::default() };
+        let mut cache = SyntaxCache {
+            parse_budget: Some(Duration::ZERO),
+            ..Default::default()
+        };
         for _ in 0..8 {
             cache.highlight(&lines, 0, lines.len(), "Rust", "InspiredGitHub", false, &[]);
         }
@@ -1417,7 +2308,9 @@ contexts:
         // 編輯不影響後續行狀態時，重解析到下一個檢查點即收斂，後續行沿用原快取（Rc 同源）
         // 行長 ≥ CHECKPOINT_MIN_BYTES：每行後都有檢查點，收斂即時發生
         let pad = "x".repeat(4096);
-        let mut lines: Vec<String> = (0..6).map(|i| format!("let v{i} = {i}; // {pad}")).collect();
+        let mut lines: Vec<String> = (0..6)
+            .map(|i| format!("let v{i} = {i}; // {pad}"))
+            .collect();
         let mut cache = SyntaxCache::default();
         let before = drain(&mut cache, &lines, 0, 6);
         lines[1].push('x');
@@ -1426,8 +2319,14 @@ contexts:
         assert_eq!(after.len(), 5);
         let text: String = after[0].iter().map(|s| s.text.as_str()).collect();
         assert_eq!(text, lines[1], "編輯的行必須重建");
-        assert!(Rc::ptr_eq(&before[2], &after[1]), "收斂後第 2 行必須沿用原快取");
-        assert!(Rc::ptr_eq(&before[5], &after[4]), "收斂後第 5 行必須沿用原快取");
+        assert!(
+            Rc::ptr_eq(&before[2], &after[1]),
+            "收斂後第 2 行必須沿用原快取"
+        );
+        assert!(
+            Rc::ptr_eq(&before[5], &after[4]),
+            "收斂後第 5 行必須沿用原快取"
+        );
         assert_eq!(cache.dirty_from, None);
     }
 
@@ -1435,15 +2334,27 @@ contexts:
     fn test_diverging_edit_rehighlights_following_lines() {
         // 在第 1 行打開區塊註解：後續行狀態分歧，必須重解析且顏色改變
         let pad = "x".repeat(4096);
-        let mut lines: Vec<String> = (0..6).map(|i| format!("let v{i} = {i}; // {pad}")).collect();
+        let mut lines: Vec<String> = (0..6)
+            .map(|i| format!("let v{i} = {i}; // {pad}"))
+            .collect();
         let mut cache = SyntaxCache::default();
         let before = drain(&mut cache, &lines, 0, 6);
         lines[1] = format!("/* let v1 // {pad}");
         cache.invalidate_from(1);
         let after = drain(&mut cache, &lines, 1, 5);
-        assert!(!Rc::ptr_eq(&before[2], &after[1]), "註解狀態分歧，第 2 行必須重解析");
-        assert_ne!(before[2][0].color_rgb, after[1].last().unwrap().color_rgb, "第 2 行應變為註解色");
-        assert!(!Rc::ptr_eq(&before[3], &after[2]), "註解持續到結尾前都應重解析");
+        assert!(
+            !Rc::ptr_eq(&before[2], &after[1]),
+            "註解狀態分歧，第 2 行必須重解析"
+        );
+        assert_ne!(
+            before[2][0].color_rgb,
+            after[1].last().unwrap().color_rgb,
+            "第 2 行應變為註解色"
+        );
+        assert!(
+            !Rc::ptr_eq(&before[3], &after[2]),
+            "註解持續到結尾前都應重解析"
+        );
         // 收斂後與從頭重算的結果一致
         let mut fresh = SyntaxCache::default();
         let all = drain(&mut fresh, &lines, 0, 6);
@@ -1456,8 +2367,13 @@ contexts:
     fn test_time_sliced_highlight_fills_progressively() {
         // 預算歸零：每幀只解析一行，未完成的行先以前景色暫替，最終結果與一次算完一致
         let pad = "x".repeat(4096);
-        let lines: Vec<String> = (0..6).map(|i| format!("let v{i} = {i}; // {pad}")).collect();
-        let mut cache = SyntaxCache { parse_budget: Some(Duration::ZERO), ..Default::default() };
+        let lines: Vec<String> = (0..6)
+            .map(|i| format!("let v{i} = {i}; // {pad}"))
+            .collect();
+        let mut cache = SyntaxCache {
+            parse_budget: Some(Duration::ZERO),
+            ..Default::default()
+        };
         let mut frames = 0;
         let last = loop {
             assert!(frames < 20, "分時解析必須在有限幀內完成");
@@ -1480,7 +2396,9 @@ contexts:
     fn test_diverging_edit_below_viewport_rebuilds_stale_lines() {
         // 編輯行在可視範圍之前且狀態分歧（未關閉的區塊註解）：可視範圍的行必須全部重解析
         let pad = "x".repeat(4096);
-        let mut lines: Vec<String> = (0..8).map(|i| format!("let v{i} = {i}; // {pad}")).collect();
+        let mut lines: Vec<String> = (0..8)
+            .map(|i| format!("let v{i} = {i}; // {pad}"))
+            .collect();
         let mut cache = SyntaxCache::default();
         let before = drain(&mut cache, &lines, 0, 8);
         lines[1] = format!("/* let v1 // {pad}");
@@ -1488,7 +2406,11 @@ contexts:
         let after = drain(&mut cache, &lines, 4, 4);
         assert_eq!(after.len(), 4);
         for i in 0..4 {
-            assert!(!Rc::ptr_eq(&before[4 + i], &after[i]), "註解分歧，第 {} 行必須重解析", 4 + i);
+            assert!(
+                !Rc::ptr_eq(&before[4 + i], &after[i]),
+                "註解分歧，第 {} 行必須重解析",
+                4 + i
+            );
         }
         // 與從頭重算的結果一致
         let mut fresh = SyntaxCache::default();
@@ -1507,4 +2429,3 @@ contexts:
         }
     }
 }
-

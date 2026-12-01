@@ -1,6 +1,6 @@
 //! 純文字轉換工具（大小寫、全半形、Tab／空白、排序、註解、格式化等），與 UI 無關
 
-use super::editor::{char_col_to_visual_col, is_word_char, tab_columns_at, TextPosition};
+use super::editor::{TextPosition, char_col_to_visual_col, is_word_char, tab_columns_at};
 use super::settings::{NumberOptions, SortOptions, WidthOptions};
 
 // ── 大小寫 ──────────────────────────────────────────────────────
@@ -64,8 +64,29 @@ fn voiced(c: char) -> Option<char> {
         'カ'..='ト' | 'ハ'..='ホ' => {
             // カ キ ク ケ コ ... 的濁音碼位緊接在後（ガ = カ + 1），但只有部分字元有對應
             let v = char::from_u32(c as u32 + 1)?;
-            matches!(v, 'ガ' | 'ギ' | 'グ' | 'ゲ' | 'ゴ' | 'ザ' | 'ジ' | 'ズ' | 'ゼ' | 'ゾ' | 'ダ' | 'ヂ' | 'ヅ' | 'デ' | 'ド' | 'バ' | 'ビ' | 'ブ' | 'ベ' | 'ボ')
-                .then_some(v)
+            matches!(
+                v,
+                'ガ' | 'ギ'
+                    | 'グ'
+                    | 'ゲ'
+                    | 'ゴ'
+                    | 'ザ'
+                    | 'ジ'
+                    | 'ズ'
+                    | 'ゼ'
+                    | 'ゾ'
+                    | 'ダ'
+                    | 'ヂ'
+                    | 'ヅ'
+                    | 'デ'
+                    | 'ド'
+                    | 'バ'
+                    | 'ビ'
+                    | 'ブ'
+                    | 'ベ'
+                    | 'ボ'
+            )
+            .then_some(v)
         }
         'ウ' => Some('ヴ'),
         _ => None,
@@ -74,7 +95,9 @@ fn voiced(c: char) -> Option<char> {
 
 /// 可加半濁點（゜）的全形片假名
 fn semi_voiced(c: char) -> Option<char> {
-    matches!(c, 'ハ' | 'ヒ' | 'フ' | 'ヘ' | 'ホ').then(|| char::from_u32(c as u32 + 2)).flatten()
+    matches!(c, 'ハ' | 'ヒ' | 'フ' | 'ヘ' | 'ホ')
+        .then(|| char::from_u32(c as u32 + 2))
+        .flatten()
 }
 
 /// 轉為全形
@@ -89,7 +112,9 @@ pub fn to_fullwidth(s: &str, opt: &WidthOptions) -> String {
             ' ' if opt.space => Some('\u{3000}'),
             'a'..='z' | 'A'..='Z' if opt.letters => char::from_u32(c as u32 + 0xFEE0),
             '0'..='9' if opt.digits => char::from_u32(c as u32 + 0xFEE0),
-            '!'..='~' if opt.symbols && !c.is_ascii_alphanumeric() => char::from_u32(c as u32 + 0xFEE0),
+            '!'..='~' if opt.symbols && !c.is_ascii_alphanumeric() => {
+                char::from_u32(c as u32 + 0xFEE0)
+            }
             _ if opt.katakana => half.iter().position(|&h| h == c).map(|p| full[p]),
             _ => None,
         };
@@ -121,7 +146,10 @@ pub fn to_halfwidth(s: &str, opt: &WidthOptions) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         let u = c as u32;
-        let ascii = (0xFF01..=0xFF5E).contains(&u).then(|| char::from_u32(u - 0xFEE0)).flatten();
+        let ascii = (0xFF01..=0xFF5E)
+            .contains(&u)
+            .then(|| char::from_u32(u - 0xFEE0))
+            .flatten();
         match ascii {
             _ if c == '\u{3000}' && opt.space => out.push(' '),
             Some(a) if a.is_ascii_alphabetic() && opt.letters => out.push(a),
@@ -205,26 +233,45 @@ pub fn trim_leading(line: &str) -> String {
 pub fn delete_empty_lines(lines: &[String], with_spaces: bool) -> Vec<String> {
     lines
         .iter()
-        .filter(|l| if with_spaces { !l.trim().is_empty() } else { !l.is_empty() })
+        .filter(|l| {
+            if with_spaces {
+                !l.trim().is_empty()
+            } else {
+                !l.is_empty()
+            }
+        })
         .cloned()
         .collect()
 }
 
 /// 排序行
 pub fn sort_lines(lines: &mut Vec<String>, opt: &SortOptions) {
-    let key = |s: &String| if opt.case_sensitive { s.clone() } else { s.to_lowercase() };
+    let key = |s: &String| {
+        if opt.case_sensitive {
+            s.clone()
+        } else {
+            s.to_lowercase()
+        }
+    };
     if opt.numeric {
         let num = |s: &String| -> f64 {
             let t = s.trim_start();
             let end = t
                 .char_indices()
-                .take_while(|&(i, c)| c.is_ascii_digit() || c == '.' || (i == 0 && (c == '-' || c == '+')))
+                .take_while(|&(i, c)| {
+                    c.is_ascii_digit() || c == '.' || (i == 0 && (c == '-' || c == '+'))
+                })
                 .map(|(i, c)| i + c.len_utf8())
                 .last()
                 .unwrap_or(0);
             t[..end].parse().unwrap_or(f64::MAX)
         };
-        lines.sort_by(|a, b| num(a).partial_cmp(&num(b)).unwrap_or(std::cmp::Ordering::Equal).then_with(|| key(a).cmp(&key(b))));
+        lines.sort_by(|a, b| {
+            num(a)
+                .partial_cmp(&num(b))
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| key(a).cmp(&key(b)))
+        });
     } else {
         lines.sort_by_key(key);
     }
@@ -284,7 +331,11 @@ pub fn align_column(texts: &[String], right: bool) -> Vec<String> {
         .iter()
         .map(|t| {
             let pad = " ".repeat(max.saturating_sub(width_of(t)));
-            if right { format!("{pad}{t}") } else { format!("{t}{pad}") }
+            if right {
+                format!("{pad}{t}")
+            } else {
+                format!("{t}{pad}")
+            }
         })
         .collect()
 }
@@ -292,7 +343,10 @@ pub fn align_column(texts: &[String], right: bool) -> Vec<String> {
 /// 行註解：所有行都已註解則移除，否則加入（對齊最小縮排）
 pub fn toggle_line_comment(lines: &[String], prefix: &str, force: Option<bool>) -> Vec<String> {
     let non_empty: Vec<&String> = lines.iter().filter(|l| !l.trim().is_empty()).collect();
-    let all_commented = !non_empty.is_empty() && non_empty.iter().all(|l| l.trim_start().starts_with(prefix.trim_end()));
+    let all_commented = !non_empty.is_empty()
+        && non_empty
+            .iter()
+            .all(|l| l.trim_start().starts_with(prefix.trim_end()));
     let add = force.unwrap_or(!all_commented);
     if add {
         let indent = non_empty
@@ -330,13 +384,19 @@ pub fn toggle_line_comment(lines: &[String], prefix: &str, force: Option<bool>) 
 /// 區塊註解包住文字，或移除既有的區塊註解
 pub fn toggle_block_comment(text: &str, open: &str, close: &str, force: Option<bool>) -> String {
     let t = text.trim();
-    let is_commented = t.starts_with(open) && t.ends_with(close) && t.len() >= open.len() + close.len();
+    let is_commented =
+        t.starts_with(open) && t.ends_with(close) && t.len() >= open.len() + close.len();
     if force.unwrap_or(!is_commented) {
         format!("{open}{text}{close}")
     } else if is_commented {
         let start = text.find(open).unwrap();
         let end = text.rfind(close).unwrap();
-        format!("{}{}{}", &text[..start], &text[start + open.len()..end], &text[end + close.len()..])
+        format!(
+            "{}{}{}",
+            &text[..start],
+            &text[start + open.len()..end],
+            &text[end + close.len()..]
+        )
     } else {
         text.to_string()
     }
@@ -344,7 +404,11 @@ pub fn toggle_block_comment(text: &str, open: &str, close: &str, force: Option<b
 
 /// 增加縮排
 pub fn indent_line(line: &str, unit: &str) -> String {
-    if line.is_empty() { String::new() } else { format!("{unit}{line}") }
+    if line.is_empty() {
+        String::new()
+    } else {
+        format!("{unit}{line}")
+    }
 }
 
 /// 減少縮排（移除一個 Tab 或最多 `size` 個空白）
@@ -382,10 +446,28 @@ pub struct WordCount {
     pub lines: usize,
 }
 
+/// `n` with its digits grouped in threes by commas, such as "26,467", for counts shown to a
+/// reader.
+pub fn group_digits(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// 統計字數：拉丁文以空白分隔計字，CJK 字元每字各算一字
 pub fn word_count(text: &str) -> WordCount {
     let mut wc = WordCount {
-        lines: if text.is_empty() { 0 } else { text.split('\n').count() },
+        lines: if text.is_empty() {
+            0
+        } else {
+            text.split('\n').count()
+        },
         ..Default::default()
     };
     let mut in_word = false;
@@ -420,7 +502,8 @@ pub fn word_count(text: &str) -> WordCount {
 
 /// JSON 美化（保留鍵的原始順序）
 pub fn format_json(s: &str, indent: usize) -> Result<String, String> {
-    let value: serde_json::Value = serde_json::from_str(s).map_err(|e| format!("JSON 格式錯誤：{e}"))?;
+    let value: serde_json::Value =
+        serde_json::from_str(s).map_err(|e| format!("JSON 格式錯誤：{e}"))?;
     let indent_str = " ".repeat(indent);
     let mut buf = Vec::new();
     let formatter = serde_json::ser::PrettyFormatter::with_indent(indent_str.as_bytes());
@@ -515,7 +598,9 @@ pub fn html_to_text(s: &str) -> String {
         let re_drop = regex::Regex::new(&format!(r"(?is)<{tag}\b.*?</{tag}\s*>")).unwrap();
         s = re_drop.replace_all(&s, "").into_owned();
     }
-    let re_break = regex::Regex::new(r"(?i)<\s*(br|/p|/div|/li|/tr|/h[1-6]|/blockquote|/pre|/table)\b[^>]*>").unwrap();
+    let re_break =
+        regex::Regex::new(r"(?i)<\s*(br|/p|/div|/li|/tr|/h[1-6]|/blockquote|/pre|/table)\b[^>]*>")
+            .unwrap();
     let s = re_break.replace_all(&s, "\n");
     let re_li = regex::Regex::new(r"(?i)<\s*li\b[^>]*>").unwrap();
     let s = re_li.replace_all(&s, "• ");
@@ -551,7 +636,9 @@ fn decode_html_entities(s: &str) -> String {
                 _ => None,
             }
         };
-        decoded.map(String::from).unwrap_or_else(|| caps[0].to_string())
+        decoded
+            .map(String::from)
+            .unwrap_or_else(|| caps[0].to_string())
     })
     .into_owned()
 }
@@ -561,7 +648,10 @@ fn decode_html_entities(s: &str) -> String {
 const BRACE_PAIRS: [(char, char); 4] = [('(', ')'), ('[', ']'), ('{', '}'), ('<', '>')];
 
 /// 游標左右兩側的括號及其對應括號位置
-pub fn find_brace_pair(lines: &[String], pos: TextPosition) -> Option<(TextPosition, TextPosition)> {
+pub fn find_brace_pair(
+    lines: &[String],
+    pos: TextPosition,
+) -> Option<(TextPosition, TextPosition)> {
     let line: Vec<char> = lines.get(pos.line)?.chars().collect();
     let candidates = [pos.col, pos.col.wrapping_sub(1)];
     for col in candidates {
@@ -610,7 +700,11 @@ pub fn enclosing_brace(lines: &[String], pos: TextPosition, left: bool) -> Optio
         }
         let c = chars[col as usize];
         for (i, (open, close)) in BRACE_PAIRS.iter().enumerate().take(3) {
-            let (inc, dec) = if left { (*close, *open) } else { (*open, *close) };
+            let (inc, dec) = if left {
+                (*close, *open)
+            } else {
+                (*open, *close)
+            };
             if c == inc {
                 depth[i] += 1;
             } else if c == dec {
@@ -630,7 +724,13 @@ pub fn enclosing_brace(lines: &[String], pos: TextPosition, left: bool) -> Optio
     }
 }
 
-fn find_match(lines: &[String], start: TextPosition, open: char, close: char, forward: bool) -> Option<TextPosition> {
+fn find_match(
+    lines: &[String],
+    start: TextPosition,
+    open: char,
+    close: char,
+    forward: bool,
+) -> Option<TextPosition> {
     let mut depth = 0i32;
     let mut scanned = 0usize;
     if forward {
@@ -654,7 +754,11 @@ fn find_match(lines: &[String], start: TextPosition, open: char, close: char, fo
     } else {
         for li in (0..=start.line).rev() {
             let chars: Vec<char> = lines[li].chars().collect();
-            let end = if li == start.line { start.col + 1 } else { chars.len() };
+            let end = if li == start.line {
+                start.col + 1
+            } else {
+                chars.len()
+            };
             for ci in (0..end.min(chars.len())).rev() {
                 scanned += 1;
                 let c = chars[ci];
@@ -677,6 +781,18 @@ fn find_match(lines: &[String], start: TextPosition, open: char, close: char, fo
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn test_group_digits_puts_a_comma_every_three_digits_from_the_right() {
+        assert_eq!(group_digits(0), "0");
+        assert_eq!(group_digits(999), "999");
+        assert_eq!(group_digits(1000), "1,000");
+        assert_eq!(group_digits(26467), "26,467");
+        assert_eq!(group_digits(123456), "123,456");
+        assert_eq!(group_digits(1234567), "1,234,567");
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(group_digits(usize::MAX), "18,446,744,073,709,551,615");
+    }
+
     use super::*;
 
     #[test]
@@ -692,7 +808,13 @@ mod tests {
         assert_eq!(to_halfwidth("Ａｂ１！\u{3000}", &o), "Ab1! ");
         assert_eq!(to_fullwidth("ｶﾞｷﾞﾊﾟｱ", &o), "ガギパア");
         assert_eq!(to_halfwidth("ガパア", &o), "ｶﾞﾊﾟｱ");
-        let only_digits = WidthOptions { letters: false, symbols: false, space: false, katakana: false, digits: true };
+        let only_digits = WidthOptions {
+            letters: false,
+            symbols: false,
+            space: false,
+            katakana: false,
+            digits: true,
+        };
         assert_eq!(to_fullwidth("a1", &only_digits), "a１");
     }
 
@@ -706,19 +828,48 @@ mod tests {
 
     #[test]
     fn test_sort_and_dedup() {
-        let mut v: Vec<String> = ["b", "A", "a", "10", "9"].iter().map(|s| s.to_string()).collect();
-        sort_lines(&mut v, &SortOptions { case_sensitive: false, remove_duplicates: true, ..Default::default() });
+        let mut v: Vec<String> = ["b", "A", "a", "10", "9"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        sort_lines(
+            &mut v,
+            &SortOptions {
+                case_sensitive: false,
+                remove_duplicates: true,
+                ..Default::default()
+            },
+        );
         assert_eq!(v, vec!["10", "9", "A", "b"]);
         let mut n: Vec<String> = ["10", "9", "-1"].iter().map(|s| s.to_string()).collect();
-        sort_lines(&mut n, &SortOptions { numeric: true, ..Default::default() });
+        sort_lines(
+            &mut n,
+            &SortOptions {
+                numeric: true,
+                ..Default::default()
+            },
+        );
         assert_eq!(n, vec!["-1", "9", "10"]);
     }
 
     #[test]
     fn test_incremental_numbers() {
-        let o = NumberOptions { initial: 8, step: 1, total: 3, zero_pad: true, ..Default::default() };
+        let o = NumberOptions {
+            initial: 8,
+            step: 1,
+            total: 3,
+            zero_pad: true,
+            ..Default::default()
+        };
         assert_eq!(incremental_numbers(3, &o), vec!["08", "09", "10"]);
-        let hex = NumberOptions { initial: 255, step: 1, format: 1, zero_pad: true, prefix: "0x".into(), ..Default::default() };
+        let hex = NumberOptions {
+            initial: 255,
+            step: 1,
+            format: 1,
+            zero_pad: true,
+            prefix: "0x".into(),
+            ..Default::default()
+        };
         assert_eq!(incremental_numbers(2, &hex), vec!["0x0FF", "0x100"]);
     }
 
@@ -752,17 +903,29 @@ mod tests {
         assert_eq!(x, "<a>\n  <b>t</b>\n  <c/>\n</a>");
         assert!(format_xml("<a><b></a>", 2).is_err() || format_xml("<a>", 2).is_err());
         assert!(markdown_to_html("# T\n\n*x*").contains("<h1>T</h1>"));
-        assert_eq!(html_to_text("<p>A &amp; B</p><script>x</script><br>C"), "A & B\n\nC");
+        assert_eq!(
+            html_to_text("<p>A &amp; B</p><script>x</script><br>C"),
+            "A & B\n\nC"
+        );
     }
 
     #[test]
     fn test_brace_matching() {
-        let lines: Vec<String> = ["fn x() {", "  (a[1])", "}"].iter().map(|s| s.to_string()).collect();
+        let lines: Vec<String> = ["fn x() {", "  (a[1])", "}"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let (a, b) = find_brace_pair(&lines, TextPosition::new(0, 7)).unwrap();
         assert_eq!((a, b), (TextPosition::new(0, 7), TextPosition::new(2, 0)));
         let (_, m) = find_brace_pair(&lines, TextPosition::new(1, 8)).unwrap();
         assert_eq!(m, TextPosition::new(1, 2));
-        assert_eq!(enclosing_brace(&lines, TextPosition::new(1, 5), true), Some(TextPosition::new(1, 4)));
-        assert_eq!(enclosing_brace(&lines, TextPosition::new(1, 1), false), Some(TextPosition::new(2, 0)));
+        assert_eq!(
+            enclosing_brace(&lines, TextPosition::new(1, 5), true),
+            Some(TextPosition::new(1, 4))
+        );
+        assert_eq!(
+            enclosing_brace(&lines, TextPosition::new(1, 1), false),
+            Some(TextPosition::new(2, 0))
+        );
     }
 }

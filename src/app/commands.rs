@@ -36,7 +36,11 @@ macro_rules! commands {
                 }
                 match self { $(C::$name => $key),* }
             }
-            pub fn from_id(id: &str) -> Option<C> { ALL.iter().copied().find(|c| c.id() == id) }
+            pub fn from_id(id: &str) -> Option<C> {
+                // Old macros open the unified Theme Editor.
+                if id == "menuHighlighting" { return Some(C::EditTheme); }
+                ALL.iter().copied().find(|c| c.id() == id)
+            }
 
             /// 沒有開啟任何文件時仍可執行的命令：開檔、結束、外觀設定與不需要文件內容的對話框。
             /// 其餘命令由 `App::dispatch` 擋下並提示，避免操作不存在的文件。
@@ -50,9 +54,9 @@ macro_rules! commands {
                         | C::ShowEndOfLine | C::ShowTabChar | C::ShowSpaceChar | C::ShowAllChar
                         | C::RightToLeft | C::MarkActiveLine | C::MarkBracePair | C::SpellCheck | C::TypewriterMode
                         | C::ToggleToolbar | C::ToggleMenubar | C::ToggleStatusbar | C::ToggleFileView | C::ToggleTheme
-                        | C::ToggleScriptOutput
+                        | C::ToggleScriptOutput | C::EditTheme
                         | C::ShowFindInFilesResults | C::CollapseAllResults
-                        | C::Options | C::CompareFiles | C::CompareBinary | C::Highlighting | C::FileAssociation | C::SourceFormatter | C::PurgeHistories
+                        | C::Options | C::CompareFiles | C::CompareBinary | C::FileAssociation | C::SourceFormatter | C::PurgeHistories
                         | C::WindowList | C::KeyboardShortcuts | C::About
                 )
             }
@@ -189,6 +193,7 @@ commands! {
     ToggleFileView => "menuFileView", "文件視圖(&F)", "";
     ToggleScriptOutput => "menuScriptOutput", "運行輸出(&O)", "";
     ToggleTheme => "menuToggleTheme", "切換深色/淺色主題", "";
+    EditTheme => "menuEditTheme", "編輯主題色彩…", "";
     TextMode => "menuTextMode", "文字模式(&T)", "Alt+1";
     ColumnMode => "menuColumnMode", "列塊模式(&C)", "Alt+2";
     HexMode => "menuHexMode", "十六進位模式(&H)", "Alt+3";
@@ -216,7 +221,6 @@ commands! {
     RunScript => "menuRunScript", "運行腳本(&R)", "F5";
     CompareFiles => "menuCompareFiles", "比較檔案(&M)...", "";
     CompareBinary => "menuCompareBinary", "以二進位比較檔案(&Y)...", "";
-    Highlighting => "menuHighlighting", "語法突顯設定(&S)...", "";
     FileAssociation => "menuFileAssociation", "檔案類型關聯(&F)...", "";
     SourceFormatter => "menuSourceFormatter", "原始碼格式化設定(&S)...", "";
     PurgeHistories => "menuPurgeHistories", "清除歷史紀錄(&P)...", "";
@@ -272,7 +276,10 @@ commands! {
 /// from a menu label, for lists where neither means anything ("尋找(F)..." becomes "尋找").
 /// Longer parentheses such as "(LF)" are part of the name and stay.
 pub fn plain_label(label: &str) -> String {
-    let s = label.trim_end_matches("...").trim_end_matches('…').trim_end();
+    let s = label
+        .trim_end_matches("...")
+        .trim_end_matches('…')
+        .trim_end();
     let mnemonic = s.strip_suffix(')').and_then(|r| {
         let r = r.strip_suffix(|ch: char| ch.is_ascii_alphanumeric())?;
         r.strip_suffix("(&").or_else(|| r.strip_suffix('('))
@@ -306,7 +313,11 @@ pub fn shortcut_to_string(sc: &KeyboardShortcut) -> String {
     if sc.modifiers.command || sc.modifiers.mac_cmd {
         parts.push("Ctrl".to_string());
     } else if sc.modifiers.ctrl {
-        parts.push(if cfg!(target_os = "macos") { "MacCtrl".into() } else { "Ctrl".into() });
+        parts.push(if cfg!(target_os = "macos") {
+            "MacCtrl".into()
+        } else {
+            "Ctrl".into()
+        });
     }
     if sc.modifiers.alt {
         parts.push("Alt".into());
@@ -320,10 +331,17 @@ pub fn shortcut_to_string(sc: &KeyboardShortcut) -> String {
 
 /// 按下的修飾鍵是否與快捷鍵完全相符（不像 egui 的 matches_logically 會忽略多按的 Shift）
 pub fn modifiers_match(pressed: Modifiers, pattern: Modifiers) -> bool {
-    pressed.alt == pattern.alt && pressed.shift == pattern.shift && pressed.command == pattern.command && {
-        // macOS 上 Ctrl 與 ⌘ 是不同的鍵；其他平台 command 即 ctrl
-        if cfg!(target_os = "macos") { pressed.ctrl == pattern.ctrl } else { true }
-    }
+    pressed.alt == pattern.alt
+        && pressed.shift == pattern.shift
+        && pressed.command == pattern.command
+        && {
+            // macOS 上 Ctrl 與 ⌘ 是不同的鍵；其他平台 command 即 ctrl
+            if cfg!(target_os = "macos") {
+                pressed.ctrl == pattern.ctrl
+            } else {
+                true
+            }
+        }
 }
 
 /// 快捷鍵擷取時是否接受此組合
@@ -373,10 +391,27 @@ mod tests {
 
     #[test]
     fn test_is_bindable_requires_modifier_except_function_keys() {
-        for s in ["F3", "Shift+F3", "Ctrl+Enter", "Alt+Backspace", "Ctrl+A", "MacCtrl+A"] {
+        for s in [
+            "F3",
+            "Shift+F3",
+            "Ctrl+Enter",
+            "Alt+Backspace",
+            "Ctrl+A",
+            "MacCtrl+A",
+        ] {
             assert!(is_bindable(&parse_shortcut(s).unwrap()), "{s} 應可綁定");
         }
-        for s in ["Enter", "Backspace", "Tab", "Up", "Space", "A", "Shift+A", "Shift+Up", "Delete"] {
+        for s in [
+            "Enter",
+            "Backspace",
+            "Tab",
+            "Up",
+            "Space",
+            "A",
+            "Shift+A",
+            "Shift+Up",
+            "Delete",
+        ] {
             assert!(!is_bindable(&parse_shortcut(s).unwrap()), "{s} 不應可綁定");
         }
     }
@@ -398,12 +433,19 @@ mod tests {
         assert_eq!(before, ids.len(), "命令識別碼重複");
         for c in ALL {
             for k in c.default_keys().split('|').filter(|k| !k.is_empty()) {
-                assert!(parse_shortcut(k).is_some(), "{} 的快捷鍵 {k} 無法解析", c.id());
+                assert!(
+                    parse_shortcut(k).is_some(),
+                    "{} 的快捷鍵 {k} 無法解析",
+                    c.id()
+                );
             }
         }
         let sc = parse_shortcut("Ctrl+Shift+K").unwrap();
         assert_eq!(shortcut_to_string(&sc), "Ctrl+Shift+K");
         assert_eq!(C::from_id("menuFind"), Some(C::Find));
-        assert_eq!(crate::app::i18n::strip_mnemonic(C::Find.label()), "尋找(F)...");
+        assert_eq!(
+            crate::app::i18n::strip_mnemonic(C::Find.label()),
+            "尋找(F)..."
+        );
     }
 }

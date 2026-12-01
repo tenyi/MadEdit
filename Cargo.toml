@@ -47,8 +47,9 @@ unicode-width = "0.2"
 latex-rust = "3.0.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+raw-window-handle = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSColor", "NSMenu", "NSMenuItem", "NSView", "NSWindow", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSNotification", "NSObject", "NSString", "NSURL", "objc2-core-services"] }
 
 # Windows 自绘标题栏：拦截 WM_NCHITTEST 提供缩放边框与原生拖动/按钮行为
