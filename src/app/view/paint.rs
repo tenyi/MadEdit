@@ -565,30 +565,17 @@ pub(super) fn text(
                 if fold_w > 0.0
                     && let Some(marker) = view.fold_marker(line)
                 {
-                    // 折疊三角：▼ 展開中、▶ 已折疊
+                    // 折疊箭頭：矢量尖角 V 形（展開朝下、已折疊朝右），與停靠欄樹一致。
                     let cx = full.left() + mark_w + num_w + fold_w / 2.0;
                     let cy = y + lay.row_h / 2.0;
-                    // 比照 UltraEdit 的小方塊：放大到約 5–7 px 並用較深的前景色
-                    let s = (lay.row_h * 0.26).clamp(4.5, 7.0);
                     let marker_color = fg.gamma_multiply(0.55);
-                    let points = if marker.folded {
-                        vec![
-                            Pos2::new(cx - s * 0.45, cy - s),
-                            Pos2::new(cx + s * 0.75, cy),
-                            Pos2::new(cx - s * 0.45, cy + s),
-                        ]
+                    let offsets: [(f32, f32); 3] = if marker.folded {
+                        [(-1.5, -3.5), (2.0, 0.0), (-1.5, 3.5)]
                     } else {
-                        vec![
-                            Pos2::new(cx - s, cy - s * 0.55),
-                            Pos2::new(cx + s * 0.7, cy - s * 0.55),
-                            Pos2::new(cx, cy + s * 0.85),
-                        ]
+                        [(-3.5, -1.5), (0.0, 2.0), (3.5, -1.5)]
                     };
-                    painter.add(egui::Shape::convex_polygon(
-                        points,
-                        marker_color,
-                        Stroke::NONE,
-                    ));
+                    let points: Vec<Pos2> = offsets.iter().map(|(ox, oy)| Pos2::new(cx + ox, cy + oy)).collect();
+                    painter.add(egui::Shape::line(points, Stroke::new(1.4, marker_color)));
                 }
             }
 

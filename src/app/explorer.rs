@@ -462,6 +462,7 @@ impl App {
                     &icon,
                     Some(natural),
                     false,
+                    true,
                 );
                 // MFC tree-control hit semantics: a click on the arrow zone and a
                 // double click on the row body toggle expansion; a plain click on
