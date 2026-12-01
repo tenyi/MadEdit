@@ -566,9 +566,17 @@ pub(super) fn text(
                     && let Some(marker) = view.fold_marker(line)
                 {
                     // 折疊箭頭：矢量尖角 V 形（展開朝下、已折疊朝右），與停靠欄樹一致。
+                    // hover 時以亮色顯示「可點」，與檔案歷史頁籤箭頭的效果相同。
                     let cx = full.left() + mark_w + num_w + fold_w / 2.0;
                     let cy = y + lay.row_h / 2.0;
-                    let marker_color = fg.gamma_multiply(0.55);
+                    let handle_rect = Rect::from_min_max(
+                        Pos2::new(full.left() + mark_w + num_w, y),
+                        Pos2::new(full.left() + mark_w + num_w + fold_w, y + lay.row_h),
+                    );
+                    let hovered = ctx
+                        .input(|i| i.pointer.latest_pos())
+                        .is_some_and(|p| handle_rect.contains(p));
+                    let marker_color = if hovered { fg } else { fg.gamma_multiply(0.55) };
                     let offsets: [(f32, f32); 3] = if marker.folded {
                         [(-1.5, -3.5), (2.0, 0.0), (-1.5, 3.5)]
                     } else {
