@@ -61,6 +61,9 @@ pub fn fold_kind(name: &str) -> Option<FoldKind> {
     match name {
         "Python" => return Some(FoldKind::Indent),
         "PowerShell" => return Some(FoldKind::Braces(CommentStyle::PowerShell)),
+        // Shell 腳本（*.sh → Bourne Again Shell (bash)）以 `{ … }` 區塊摺疊；
+        // `#` 行註解與 PowerShell 慣例一致，沿用同一掃描樣式。
+        "Shell" | "Bourne Again Shell (bash)" => return Some(FoldKind::Braces(CommentStyle::PowerShell)),
         // INI files and ztr 壓縮配置檔（*.ztrtoml，顯示類型 ztr）都是 `[section]` 鍵值結構。
         "INI" | "ztr" => return Some(FoldKind::Sections),
         "C" | "C++" | "C#" | "Java" | "JavaScript" | "TypeScript" | "Go" | "Rust" | "PHP"
@@ -1210,6 +1213,23 @@ mod tests {
     }
 
     #[test]
+    fn test_shell_brace_folds() {
+        // 函式與 `{ }` 區塊摺疊；`${var}}` 展開與 `#` 註解中的 `{` 不開摺疊
+        let src = lines(
+            "deploy() {\n  cp a b\n  if [ -f x ]; then\n    rm x\n  fi\n}\nfoo=${bar}\n# stray { comment\n",
+        );
+        let expected = [FoldRange::new(0, 5)];
+        for syntax in ["Shell", "Bourne Again Shell (bash)"] {
+            let mut model = FoldModel::default();
+            model.refresh(&src, syntax, 1);
+            assert_eq!(model.candidates(), expected.as_slice(), "{syntax} folds braces");
+        }
+        // 單引號/雙引號字串中的括號被忽略（如 awk '…{…}…'）
+        let src = lines("awk '{ print $1 }' f\nrun() {\ntrue\n}\n");
+        assert_eq!(detect_folds_with(&src, CommentStyle::PowerShell), vec![FoldRange::new(1, 3)]);
+    }
+
+    #[test]
     fn test_foldable_syntax_list() {
         for name in [
             "C",
@@ -1228,6 +1248,8 @@ mod tests {
             "ztr",
             "XML",
             "HTML",
+            "Shell",
+            "Bourne Again Shell (bash)",
         ] {
             assert!(is_foldable_syntax(name), "{name}");
         }
