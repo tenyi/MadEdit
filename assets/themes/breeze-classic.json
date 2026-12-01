@@ -1,0 +1,74 @@
+{
+  "$schema": "../../docs/theme.schema.json",
+  "name": "Breeze Classic",
+  "light": {
+    "panel": [231, 232, 233],
+    "window": [239, 240, 241],
+    "text": [35, 38, 39],
+    "selection": [195, 224, 239],
+    "border": [208, 210, 211]
+  },
+  "dark": {
+    "panel": [41, 44, 48],
+    "window": [32, 35, 38],
+    "text": [252, 252, 252],
+    "selection": [39, 70, 87],
+    "border": [65, 68, 70]
+  },
+  "syntax": {
+    "light": {
+      "foreground": [35, 38, 39],
+      "background": [252, 252, 252],
+      "tokens": {
+        "attribute": [16, 131, 116],
+        "boolean": [181, 92, 12],
+        "comment": [115, 116, 117],
+        "constant": [142, 78, 198],
+        "emphasis": [38, 132, 78],
+        "emphasis.strong": [51, 124, 161],
+        "function": [103, 108, 195],
+        "keyword": [51, 124, 161],
+        "link_uri": [78, 98, 224],
+        "number": [181, 92, 12],
+        "operator": [105, 119, 126],
+        "property": [16, 131, 116],
+        "punctuation": [91, 94, 94],
+        "string": [38, 132, 78],
+        "string.escape": [181, 92, 12],
+        "string.regex": [207, 66, 80],
+        "string.special": [110, 123, 50],
+        "tag": [51, 124, 161],
+        "title": [142, 78, 198],
+        "type": [78, 98, 224],
+        "variable": [35, 38, 39]
+      }
+    },
+    "dark": {
+      "foreground": [252, 252, 252],
+      "background": [20, 22, 24],
+      "tokens": {
+        "attribute": [79, 209, 188],
+        "boolean": [246, 116, 0],
+        "comment": [127, 128, 129],
+        "constant": [192, 140, 240],
+        "emphasis": [39, 174, 96],
+        "emphasis.strong": [61, 174, 233],
+        "function": [140, 154, 237],
+        "keyword": [61, 174, 233],
+        "link_uri": [140, 158, 255],
+        "number": [246, 116, 0],
+        "operator": [135, 152, 161],
+        "property": [79, 209, 188],
+        "punctuation": [192, 192, 193],
+        "string": [39, 174, 96],
+        "string.escape": [246, 116, 0],
+        "string.regex": [220, 77, 91],
+        "string.special": [132, 148, 53],
+        "tag": [61, 174, 233],
+        "title": [192, 140, 240],
+        "type": [140, 158, 255],
+        "variable": [252, 252, 252]
+      }
+    }
+  }
+}
