@@ -51,6 +51,9 @@ pub enum FoldKind {
     /// INI/TOML-style sections: a `[section]` / `[[section]]` header line folds
     /// the entries below it until the next header.
     Sections,
+    /// XML/HTML-style tags: an element whose open tag and matching close tag
+    /// sit on different lines folds the lines between them.
+    Tags,
 }
 
 /// Folding rule for a syntax name, or `None` when the syntax has no folding.
@@ -64,6 +67,8 @@ pub fn fold_kind(name: &str) -> Option<FoldKind> {
         | "Squirrel" | "nut" | "D" | "Groovy" | "Scala" | "Objective-C" | "JSON" | "CSS" => {
             return Some(FoldKind::Braces(CommentStyle::CLike));
         }
+        // XML 與 HTML 以標籤配對摺疊（含 .drawio 等 XML 內容檔）
+        "XML" | "HTML" => return Some(FoldKind::Tags),
         _ => {}
     }
     None
@@ -182,6 +187,7 @@ impl FoldModel {
             Some(FoldKind::Braces(style)) => detect_folds_with(lines, style),
             Some(FoldKind::Indent) => detect_indent_folds(lines),
             Some(FoldKind::Sections) => detect_section_folds(lines),
+            Some(FoldKind::Tags) => detect_tag_folds(lines),
             None => Vec::new(),
         };
         // Keep active folds that still correspond to a detected range.
@@ -398,6 +404,128 @@ pub fn detect_section_folds(lines: &[String]) -> Vec<FoldRange> {
 #[cfg(test)]
 pub fn detect_sections(lines: &[String]) -> Vec<FoldRange> {
     detect_section_folds(lines)
+}
+
+/// HTML void elements: written without a close tag, so they must never open a fold.
+const HTML_VOID_TAGS: [&str; 12] =
+    ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "wbr"];
+
+/// XML/HTML tag folds: an element whose open tag closes (`>`) and whose matching
+/// `</name>` sit on different lines folds the lines between them. Comments,
+/// CDATA, processing instructions, self-closing tags and attributes spanning
+/// lines are handled; a lone unmatched close tag is ignored. Only spans of 2+
+/// lines produce a fold.
+pub fn detect_tag_folds(lines: &[String]) -> Vec<FoldRange> {
+    fn tag_name(text: &[u8], from: usize) -> (&str, usize) {
+        let mut end = from;
+        while end < text.len()
+            && (text[end].is_ascii_alphanumeric() || text[end] == b'_' || text[end] == b'-' || text[end] == b'.' || text[end] == b':')
+        {
+            end += 1;
+        }
+        (std::str::from_utf8(&text[from..end]).unwrap_or(""), end)
+    }
+
+    // Open elements: (name, line where the open tag's `>` sits)
+    let mut stack: Vec<(&str, usize)> = Vec::new();
+    let mut out = Vec::new();
+    let mut in_comment = false;
+    for (line_no, line) in lines.iter().enumerate() {
+        let text = line.as_bytes();
+        let mut i = 0usize;
+        while i < text.len() {
+            if in_comment {
+                match text[i..].windows(3).position(|w| w == b"-->") {
+                    Some(at) => {
+                        in_comment = false;
+                        i += at + 3;
+                    }
+                    None => break,
+                }
+            } else if text[i] == b'<' {
+                let b = text.get(i + 1).copied();
+                if b == Some(b'!') {
+                    if text[i..].starts_with(b"<![CDATA[") {
+                        // Skip to the closing `]]>` (or past the line opener).
+                        match text[i..].windows(3).position(|w| w == b"]]>") {
+                            Some(at) => i += at + 3,
+                            None => break,
+                        }
+                    } else {
+                        in_comment = true;
+                        i += 4;
+                    }
+                } else if b == Some(b'?') {
+                    match text[i..].windows(2).position(|w| w == b"?>") {
+                        Some(at) => i += at + 2,
+                        None => break,
+                    }
+                } else if b == Some(b'/') {
+                    let (name, end) = tag_name(text, i + 2);
+                    if end > i + 2 {
+                        if let Some(at) = text[end..].iter().position(|&c| c == b'>') {
+                            // Close the nearest matching open element; anything
+                            // opened inside it ends at the same fold range.
+                            if let Some(pos) = stack.iter().rposition(|(n, _)| n.eq_ignore_ascii_case(name)) {
+                                let (_, header) = stack.remove(pos);
+                                if header < line_no {
+                                    out.push(FoldRange::new(header, line_no));
+                                }
+                                // Lenient recovery: anything left open inside the
+                                // closed element folds nowhere, but the stack stays sane.
+                                stack.truncate(pos);
+                            }
+                            i = end + at + 1;
+                            continue;
+                        }
+                        break;
+                    }
+                    i += 2;
+                } else if b.is_some_and(|c| c.is_ascii_alphabetic() || c == b'_') {
+                    let (name, end) = tag_name(text, i + 1);
+                    // Scan for the tag's `>`, keeping `>` inside quoted attributes inline.
+                    let mut j = end;
+                    let mut quote = 0u8;
+                    let mut self_closing = false;
+                    let mut closed = false;
+                    while j < text.len() {
+                        let c = text[j];
+                        if quote != 0 {
+                            if c == quote {
+                                quote = 0;
+                            }
+                        } else if c == b'"' || c == b'\'' {
+                            quote = c;
+                        } else if c == b'>' {
+                            closed = true;
+                            self_closing = j > 0 && text[j - 1] == b'/';
+                            break;
+                        }
+                        j += 1;
+                    }
+                    if !closed {
+                        // Tag continues on the next line; treat as open once it closes later.
+                        stack.push((name, usize::MAX));
+                        break;
+                    }
+                    i = j + 1;
+                    if self_closing
+                        || name.eq_ignore_ascii_case("!--")
+                        || HTML_VOID_TAGS.iter().any(|v| v.eq_ignore_ascii_case(name))
+                    {
+                        continue;
+                    }
+                    stack.push((name, line_no));
+                } else {
+                    i += 1;
+                }
+            } else {
+                i += 1;
+            }
+        }
+    }
+    out.sort_by_key(|r| r.header);
+    out
 }
 
 /// Multi-line `[ … ]` blocks: a line that ends with an unclosed `[` folds until
@@ -1051,6 +1179,37 @@ mod tests {
     }
 
     #[test]
+    fn test_xml_and_html_tag_folds() {
+        // .drawio 式巢狀：外層與內層各自可摺疊
+        let src = lines(
+            "<mxfile host=\"x\">\n  <diagram name=\"a\">\n    <root>\n      <cell/>\n    </root>\n  </diagram>\n</mxfile>\n",
+        );
+        assert_eq!(
+            detect_tag_folds(&src),
+            vec![FoldRange::new(0, 6), FoldRange::new(1, 5), FoldRange::new(2, 4)],
+            "nested elements fold; self-closing <cell/> does not"
+        );
+        // 註解、CDATA、處理指令不參與配對
+        let src = lines("<a>\n<!-- <b>\nstill comment -->\n<![CDATA[ <c> raw ]]>\n<?pi x=\"<d>\"?>\n</a>\n");
+        assert_eq!(detect_tag_folds(&src), vec![FoldRange::new(0, 5)]);
+        // 同一行開闔的元素不摺疊；屬性中的 `>` 不會提前結束標籤
+        let src = lines("<a><b>x</b></a>\n<e attr=\"x>y\">\n<e/>\n</e>\n");
+        assert_eq!(detect_tag_folds(&src), vec![FoldRange::new(1, 3)]);
+        // HTML void 元素不開摺疊
+        let src = lines("<div>\n<img src=\"x\">\n<br/>\n</div>\n");
+        assert_eq!(detect_tag_folds(&src), vec![FoldRange::new(0, 3)]);
+        // 不配對的關閉標籤被忽略
+        let src = lines("</oops>\n<a>\nx\n</a>\n");
+        assert_eq!(detect_tag_folds(&src), vec![FoldRange::new(1, 3)]);
+        // XML 與 HTML 語法都走標籤摺疊
+        for syntax in ["XML", "HTML"] {
+            let mut model = FoldModel::default();
+            model.refresh(&src, syntax, 1);
+            assert_eq!(model.candidates(), &[FoldRange::new(1, 3)], "{syntax} folds by tags");
+        }
+    }
+
+    #[test]
     fn test_foldable_syntax_list() {
         for name in [
             "C",
@@ -1067,6 +1226,8 @@ mod tests {
             "PowerShell",
             "INI",
             "ztr",
+            "XML",
+            "HTML",
         ] {
             assert!(is_foldable_syntax(name), "{name}");
         }

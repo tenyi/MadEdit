@@ -714,7 +714,40 @@ fn detect_syntax_in(ps: &SyntaxSet, path: &Path, first_line: &str) -> String {
     }
     ps.find_syntax_by_first_line(first_line)
         .map(|s| s.name.clone())
+        .or_else(|| sniff_xml(&first_line))
         .unwrap_or_else(|| PLAIN_TEXT.to_string())
+}
+
+/// 以內容嗅探辨識 XML：首行（去除 BOM 與空白）以 `<?xml` 宣告或以合法的
+/// 根元素開標籤開頭，例如 `.drawio`（`<mxfile host="...">`）或無副檔名的
+/// XML 片段。放在所有首行規則之後，避免搶走 HTML、shebang 等更明確的匹配。
+fn sniff_xml(first_line: &str) -> Option<String> {
+    let line = first_line.trim_start_matches('\u{feff}').trim_start();
+    if !line.starts_with('<') {
+        return None;
+    }
+    if line.starts_with("<?xml") {
+        return Some("XML".to_string());
+    }
+    // `<標籤名`，標籤名後必須是空白、`>` 或 `/>`，排除 `<List<int>`、`< 5` 之類的文字
+    let rest = &line[1..];
+    let mut chars = rest.char_indices();
+    match chars.next() {
+        Some((_, c)) if c.is_alphabetic() || c == '_' => {}
+        _ => return None,
+    }
+    let mut end = rest.len();
+    for (i, c) in chars {
+        if !(c.is_alphanumeric() || c == '_' || c == '-' || c == '.') {
+            end = i;
+            break;
+        }
+    }
+    match rest[end..].chars().next() {
+        Some(c) if c.is_whitespace() || c == '>' => {}
+        _ => return None,
+    }
+    Some("XML".to_string())
 }
 
 /// 行註解與區塊註解符號（供「註解／取消註解」使用）
@@ -1974,6 +2007,23 @@ contexts:
             detect_syntax(Path::new("notes.unknownext"), "hello"),
             PLAIN_TEXT
         );
+    }
+
+    #[test]
+    fn test_unknown_extension_with_xml_content_sniffs_as_xml() {
+        let ps = load_syntaxes(None);
+        // .drawio：無 `<?xml` 宣告，直接以根元素開頭
+        assert_eq!(
+            detect_syntax_in(&ps, Path::new("系統設計圖.drawio"), "<mxfile host=\"65bd71144e\">"),
+            "XML"
+        );
+        // 無副檔名的 XML 片段
+        assert_eq!(detect_syntax_in(&ps, Path::new("config"), "<?xml version=\"1.0\"?>"), "XML");
+        assert_eq!(detect_syntax_in(&ps, Path::new("data.feed"), "<feed xmlns=\"...\">"), "XML");
+        // 非 XML 內容不受影響
+        assert_eq!(detect_syntax_in(&ps, Path::new("notes.unknownext"), "< 5 表示"), PLAIN_TEXT);
+        assert_eq!(detect_syntax_in(&ps, Path::new("notes.unknownext"), "<List<int> 變數"), PLAIN_TEXT);
+        assert_eq!(detect_syntax_in(&ps, Path::new("notes.unknownext"), "hello < world"), PLAIN_TEXT);
     }
 
     #[test]
