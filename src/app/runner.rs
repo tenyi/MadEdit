@@ -7,21 +7,25 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
 use eframe::egui::{self, Align2, RichText};
 
-use super::{form, menus, App};
+use super::{App, form, menus};
 use crate::app::fonts::EDITOR_FAMILY;
 use crate::app::i18n;
 use crate::core::encoding;
 
 /// Runner 訊息：一行輸出，或子程序結束
 enum Msg {
-    Output { text: String, starts_line: bool, ends_line: bool },
+    Output {
+        text: String,
+        starts_line: bool,
+        ends_line: bool,
+    },
     InputFailed(String),
     Done(Result<i32, String>),
 }
@@ -35,7 +39,12 @@ fn forward_output(pipe: impl Read, tx: SyncSender<Msg>) {
     let mut decoder = None;
     loop {
         bytes.clear();
-        let Ok(n) = Read::by_ref(&mut reader).take(CHUNK).read_until(b'\n', &mut bytes) else { break };
+        let Ok(n) = Read::by_ref(&mut reader)
+            .take(CHUNK)
+            .read_until(b'\n', &mut bytes)
+        else {
+            break;
+        };
         if n == 0 && decoder.is_none() {
             break;
         }
@@ -48,7 +57,8 @@ fn forward_output(pipe: impl Read, tx: SyncSender<Msg>) {
             };
             encoding.new_decoder_without_bom_handling()
         });
-        let mut text = String::with_capacity(decoder_ref.max_utf8_buffer_length(bytes.len()).unwrap());
+        let mut text =
+            String::with_capacity(decoder_ref.max_utf8_buffer_length(bytes.len()).unwrap());
         let (_, consumed, _) = decoder_ref.decode_to_string(&bytes, &mut text, ends_line);
         debug_assert_eq!(consumed, n);
         if ends_line {
@@ -61,7 +71,13 @@ fn forward_output(pipe: impl Read, tx: SyncSender<Msg>) {
             decoder = None;
         }
         if !(starts_line && ends_line && text.is_empty())
-            && tx.send(Msg::Output { text, starts_line, ends_line }).is_err()
+            && tx
+                .send(Msg::Output {
+                    text,
+                    starts_line,
+                    ends_line,
+                })
+                .is_err()
         {
             break;
         }
@@ -253,7 +269,9 @@ impl ScriptRunner {
             log.push_str(".result");
             return Some(dir.join(log));
         }
-        std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join(LOG_FILE_NAME)))
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|d| d.join(LOG_FILE_NAME)))
     }
 
     /// 勾選／取消「輸出到檔案」。開啟時**以清空方式開檔**，並把面板目前的輸出整段寫入
@@ -278,9 +296,16 @@ impl ScriptRunner {
         };
         let open = || {
             if sync_with_panel {
-                std::fs::OpenOptions::new().create(true).write(true).truncate(true).open(&path)
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(true)
+                    .open(&path)
             } else {
-                std::fs::OpenOptions::new().create(true).append(true).open(&path)
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&path)
             }
         };
         match open() {
@@ -306,8 +331,16 @@ impl ScriptRunner {
         if !self.log_enabled {
             return Ok(());
         }
-        let Some(path) = self.resolved_log_path() else { return Ok(()) };
-        self.log_file = Some(std::fs::OpenOptions::new().create(true).write(true).truncate(true).open(path)?);
+        let Some(path) = self.resolved_log_path() else {
+            return Ok(());
+        };
+        self.log_file = Some(
+            std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(path)?,
+        );
         Ok(())
     }
 
@@ -343,7 +376,12 @@ impl ScriptRunner {
     }
 
     /// 啟動子程序；stdout 與 stderr 各由一條執行緒逐行轉發
-    pub fn start_process(&mut self, program: &str, args: &[String], cwd: Option<&Path>) -> Result<(), String> {
+    pub fn start_process(
+        &mut self,
+        program: &str,
+        args: &[String],
+        cwd: Option<&Path>,
+    ) -> Result<(), String> {
         if self.running {
             return Err("script already running".into());
         }
@@ -373,7 +411,10 @@ impl ScriptRunner {
         let (input_tx, input_rx) = sync_channel::<String>(4);
         std::thread::spawn(move || {
             for line in input_rx {
-                if let Err(err) = stdin.write_all(line.as_bytes()).and_then(|()| stdin.write_all(b"\r\n")) {
+                if let Err(err) = stdin
+                    .write_all(line.as_bytes())
+                    .and_then(|()| stdin.write_all(b"\r\n"))
+                {
                     let _ = input_errors.send(Msg::InputFailed(err.to_string()));
                     break;
                 }
@@ -430,7 +471,11 @@ impl ScriptRunner {
         let mut keep_rx = true;
         for _ in 0..64 {
             match rx.try_recv() {
-                Ok(Msg::Output { text, starts_line, ends_line }) => self.push_output(text, starts_line, ends_line),
+                Ok(Msg::Output {
+                    text,
+                    starts_line,
+                    ends_line,
+                }) => self.push_output(text, starts_line, ends_line),
                 Ok(Msg::InputFailed(err)) => input_error = Some(err),
                 Ok(Msg::Done(result)) => {
                     self.running = false;
@@ -476,8 +521,11 @@ impl ScriptRunner {
     /// 同時以「> 行」回顯到輸出與記錄檔，方便對照腳本停在什麼提示上。
     /// 程序已結束或管道寫入失敗時回傳錯誤，由呼叫端提示使用者。
     pub fn send_line(&mut self, line: &str) -> Result<(), String> {
-        self.stdin.as_ref().ok_or("process exited")?
-            .try_send(line.to_owned()).map_err(|err| err.to_string())?;
+        self.stdin
+            .as_ref()
+            .ok_or("process exited")?
+            .try_send(line.to_owned())
+            .map_err(|err| err.to_string())?;
         self.push_line(format!("> {line}"));
         Ok(())
     }
@@ -495,8 +543,14 @@ impl Drop for ScriptRunner {
 /// 把選取片段寫入暫存檔（保留原副檔名，直譯器才知道語言）。
 /// 內容以呼叫端提供的位元組寫入，讓暫存檔沿用原檔編碼（例如 GBK）。
 pub fn write_selection_temp(name: &str, bytes: &[u8]) -> std::io::Result<tempfile::TempPath> {
-    let suffix = Path::new(name).extension().and_then(|ext| ext.to_str()).unwrap_or_default();
-    let mut file = tempfile::Builder::new().prefix("madedit_run_").suffix(&format!(".{suffix}")).tempfile()?;
+    let suffix = Path::new(name)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default();
+    let mut file = tempfile::Builder::new()
+        .prefix("madedit_run_")
+        .suffix(&format!(".{suffix}"))
+        .tempfile()?;
     file.write_all(bytes)?;
     Ok(file.into_temp_path())
 }
@@ -517,7 +571,16 @@ pub fn interpreter_for(ext: &str) -> Option<(String, Vec<String>)> {
         ".py" => Some(("python".into(), vec!["-u".into()])),
         ".lua" => Some(("lua".into(), Vec::new())),
         // Windows PowerShell：-NoProfile 加速啟動、Bypass 允許本地腳本、File 指定腳本路徑
-        ".ps1" => Some(("powershell".into(), vec!["-NoLogo".into(), "-NoProfile".into(), "-ExecutionPolicy".into(), "Bypass".into(), "-File".into()])),
+        ".ps1" => Some((
+            "powershell".into(),
+            vec![
+                "-NoLogo".into(),
+                "-NoProfile".into(),
+                "-ExecutionPolicy".into(),
+                "Bypass".into(),
+                "-File".into(),
+            ],
+        )),
         // Windows 批處理：交給 cmd /c 執行（工作目錄由呼叫端設為 .bat 所在資料夾）
         ".bat" | ".cmd" => Some(("cmd".into(), vec!["/c".into()])),
         _ => None,
@@ -544,7 +607,9 @@ impl App {
             .map(|e| format!(".{}", e.to_ascii_lowercase()))
             .unwrap_or_default();
         let Some((program, mut args)) = interpreter_for(&ext) else {
-            let hint = self.t("run.unknown_ext", "無法識別的腳本類型：{q}").replace("{q}", &ext);
+            let hint = self
+                .t("run.unknown_ext", "無法識別的腳本類型：{q}")
+                .replace("{q}", &ext);
             self.set_status(hint);
             return;
         };
@@ -571,7 +636,9 @@ impl App {
                 let tmp = match write_selection_temp(&self.doc().display_name(), &encoded) {
                     Ok(tmp) => tmp,
                     Err(e) => {
-                        let hint = self.t("run.temp_fail", "無法寫入臨時檔案：{q}").replace("{q}", &e.to_string());
+                        let hint = self
+                            .t("run.temp_fail", "無法寫入臨時檔案：{q}")
+                            .replace("{q}", &e.to_string());
                         self.set_status(hint);
                         return;
                     }
@@ -599,7 +666,11 @@ impl App {
         // The log follows the source document (<dir>/<name>.result), never the selection's temp file
         self.runner.script_path = self.doc().path.clone();
         args.push(file.display().to_string());
-        let cwd = self.doc().path.clone().map(crate::core::favorites::clean_path)
+        let cwd = self
+            .doc()
+            .path
+            .clone()
+            .map(crate::core::favorites::clean_path)
             .and_then(|source| source.parent().map(Path::to_owned));
         self.launch_runner(program, args, cwd.as_deref());
     }
@@ -629,7 +700,10 @@ impl App {
         let Some(dir) = file.parent().map(|p| p.to_path_buf()) else {
             return true;
         };
-        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = file
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         // 優先使用 MadEdit.exe 同目錄的 ztr.exe（可與 MadEdit 捆綁發佈），找不到才依賴 PATH
         let program = std::env::current_exe()
             .ok()
@@ -686,16 +760,33 @@ impl App {
                     .t("run.done", "退出碼: {n} · 耗時: {q}s")
                     .replace("{n}", &code.to_string())
                     .replace("{q}", &secs);
-                let color = if *code == 0 { ui.visuals().weak_text_color() } else { ui.visuals().warn_fg_color };
+                let color = if *code == 0 {
+                    ui.visuals().weak_text_color()
+                } else {
+                    ui.visuals().warn_fg_color
+                };
                 ui.label(RichText::new(text).color(color));
             } else if let Some(Err(_)) = &exit {
-                ui.label(RichText::new(self.t("run.failed", "啟動失敗")).color(ui.visuals().error_fg_color));
+                ui.label(
+                    RichText::new(self.t("run.failed", "啟動失敗"))
+                        .color(ui.visuals().error_fg_color),
+                );
             }
             if self.runner.stopped {
-                ui.label(RichText::new(self.t("run.stopped", "已停止")).color(ui.visuals().warn_fg_color));
+                ui.label(
+                    RichText::new(self.t("run.stopped", "已停止"))
+                        .color(ui.visuals().warn_fg_color),
+                );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if form::icon_button(ui, egui::Button::new("×").frame(false), self.t("btn.close", "關閉"), self.t("btn.close", "關閉")).clicked() {
+                if form::icon_button(
+                    ui,
+                    egui::Button::new("×").frame(false),
+                    self.t("btn.close", "關閉"),
+                    self.t("btn.close", "關閉"),
+                )
+                .clicked()
+                {
                     self.runner.show = false;
                 }
                 if ui.button(self.t("opt.clear", "清除")).clicked() {
@@ -716,18 +807,24 @@ impl App {
         // 分配高度，面板在任一縮放係數下都不漂移。輸入行若也走正常排版流，無論預留多少
         // 都會跟面板高度互相回饋（實測要嘛一幀長一點、要嘛一幀縮一點）。
         let full = ui.max_rect();
-        let row_h = self.settings.font_size + ui.spacing().item_spacing.y;
+        let size = self.editor_font_size();
+        let row_h = size + ui.spacing().item_spacing.y;
         let row_rect = egui::Rect::from_min_max(
             egui::pos2(full.left(), full.bottom() - row_h),
             egui::pos2(full.right(), full.bottom()),
         );
         // 輸出被截斷時要講清楚，免得讓人以為程式只印了這些
         if self.runner.trimmed_lines > 0 {
-            let hint = self.tf("run.trimmed", "（輸出過長，已省略較早的 {n} 行）", Some(self.runner.trimmed_lines), None);
+            let hint = self.tf(
+                "run.trimmed",
+                "（輸出過長，已省略較早的 {n} 行）",
+                Some(self.runner.trimmed_lines),
+                None,
+            );
             ui.label(RichText::new(hint).weak());
         }
         // 輸出與編輯區使用相同字型與字級（含等寬/比例設定由編輯區字型決定）
-        let output_font = egui::FontId::new(self.settings.font_size, egui::FontFamily::Name(EDITOR_FAMILY.into()));
+        let output_font = egui::FontId::new(size, egui::FontFamily::Name(EDITOR_FAMILY.into()));
         let empty_center = ui.available_rect_before_wrap().center();
         // 可選取的唯讀文字框：傳入 &str 讓文字框只可選取、複製而不能編輯；
         // 外層捲動區保留長輸出的垂直捲動，右鍵選單掛在整個面板上（含空白處）
@@ -740,33 +837,39 @@ impl App {
         let stick = running && line_count != self.runner.follow_seen;
         let body = ui
             .scope(|ui| {
-                egui::ScrollArea::vertical().id_salt("script-output").auto_shrink([false, false]).show(ui, |ui| {
-                    let mut text = self.runner.text.as_str();
-                    let output = egui::TextEdit::multiline(&mut text)
-                        .id_salt("script-output-text")
-                        .frame(egui::Frame::NONE)
-                        .font(output_font.clone())
-                        .desired_width(ui.available_width())
-                        .desired_rows(1)
-                        .show(ui);
-                    text_id = Some(output.response.id);
-                    // 運行中在捲動內容末尾墊出輸入行高度的空檔：捲到底時最後一行輸出
-                    // 剛好停在輸入行上方，不會被懸浮的輸入行蓋住（空檔在捲動內容裡，
-                    // 不影響「內容＝面板高度」的恆等，面板高度不受影響）
-                    if running {
-                        ui.add_space(row_h);
-                    }
-                    if stick {
-                        ui.scroll_to_rect(ui.min_rect(), Some(egui::Align::BOTTOM));
-                    }
-                    if let Some(range) = output.cursor_range {
-                        let (a, b) = (range.primary.index.min(range.secondary.index).0, range.primary.index.max(range.secondary.index).0);
-                        if a < b {
-                            selected = Some((a, b));
+                egui::ScrollArea::vertical()
+                    .id_salt("script-output")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let mut text = self.runner.text.as_str();
+                        let output = egui::TextEdit::multiline(&mut text)
+                            .id_salt("script-output-text")
+                            .frame(egui::Frame::NONE)
+                            .font(output_font.clone())
+                            .desired_width(ui.available_width())
+                            .desired_rows(1)
+                            .show(ui);
+                        text_id = Some(output.response.id);
+                        // 運行中在捲動內容末尾墊出輸入行高度的空檔：捲到底時最後一行輸出
+                        // 剛好停在輸入行上方，不會被懸浮的輸入行蓋住（空檔在捲動內容裡，
+                        // 不影響「內容＝面板高度」的恆等，面板高度不受影響）
+                        if running {
+                            ui.add_space(row_h);
                         }
-                    }
-                    state = Some(output.state);
-                });
+                        if stick {
+                            ui.scroll_to_rect(ui.min_rect(), Some(egui::Align::BOTTOM));
+                        }
+                        if let Some(range) = output.cursor_range {
+                            let (a, b) = (
+                                range.primary.index.min(range.secondary.index).0,
+                                range.primary.index.max(range.secondary.index).0,
+                            );
+                            if a < b {
+                                selected = Some((a, b));
+                            }
+                        }
+                        state = Some(output.state);
+                    });
             })
             .response;
         if stick {
@@ -774,7 +877,9 @@ impl App {
         }
         // 右鍵選單：在「放開」時開啟，按住多久都開得出來。egui 的 click 只認 0.8 秒內的短按，
         // 按住不放會被當成長按而不算 click，選單就永遠不會開；位置固定在放開時的游標處。
-        let right_released = ui.input(|i| i.pointer.button_released(egui::PointerButton::Secondary)) && body.container_contains_pointer();
+        let right_released = ui
+            .input(|i| i.pointer.button_released(egui::PointerButton::Secondary))
+            && body.container_contains_pointer();
         let open = if right_released {
             Some(egui::SetOpenCommand::Bool(true))
         } else if body.container_clicked() {
@@ -783,7 +888,10 @@ impl App {
         } else {
             None
         };
-        egui::Popup::menu(&body).open_memory(open).at_pointer_fixed().show(|ui| output_menu(ui, lang, self.runner.log_enabled, &mut menu));
+        egui::Popup::menu(&body)
+            .open_memory(open)
+            .at_pointer_fixed()
+            .show(|ui| output_menu(ui, lang, self.runner.log_enabled, &mut menu));
         if selected.is_some() {
             self.runner.sel = selected;
         }
@@ -795,10 +903,13 @@ impl App {
                 Ok(()) => {
                     self.settings.output_log_to_file = on;
                     self.save_settings();
-                    if on
-                        && let Some(path) = self.runner.resolved_log_path()
-                    {
-                        let hint = self.tf("run.log_on", "輸出同時寫入 {q}", None, Some(&path.display().to_string()));
+                    if on && let Some(path) = self.runner.resolved_log_path() {
+                        let hint = self.tf(
+                            "run.log_on",
+                            "輸出同時寫入 {q}",
+                            None,
+                            Some(&path.display().to_string()),
+                        );
                         self.set_status(hint);
                     }
                 }
@@ -819,7 +930,8 @@ impl App {
         // 右鍵不清掉選取（Windows 習慣，與編輯區一致）：egui 把次要鍵「按下」當成重新定位
         // 游標，會把選取收合成一個插入點；所以在按下那一幀就把記住的範圍寫回去，
         // 不能等放開才做，否則按住期間選取會消失、放開又回來，看起來像閃爍。
-        let right_pressed = ui.input(|i| i.pointer.secondary_pressed()) && body.container_contains_pointer();
+        let right_pressed =
+            ui.input(|i| i.pointer.secondary_pressed()) && body.container_contains_pointer();
         let keep = if menu.select_all {
             Some((0, self.runner.text.chars().count()))
         } else if right_pressed {
@@ -832,7 +944,12 @@ impl App {
             let (a, b) = (a.min(b).min(len), a.max(b).min(len));
             if a < b {
                 if let (Some(mut state), Some(id)) = (state, text_id) {
-                    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(a), egui::text::CCursor::new(b))));
+                    state
+                        .cursor
+                        .set_char_range(Some(egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(a),
+                            egui::text::CCursor::new(b),
+                        )));
                     state.store(ui.ctx(), id);
                     ui.memory_mut(|mem| mem.request_focus(id));
                 }
@@ -842,7 +959,8 @@ impl App {
         // 無邊框，看起來像終端的最後一行。回車把一行寫進子程序 stdin（set /p、input() 等
         // 行式互動可用；pause、choice 直接讀主控台按鍵，管道救不了，只能停止或改用真終端）。
         if running {
-            ui.painter().rect_filled(row_rect, 0.0, ui.visuals().panel_fill);
+            ui.painter()
+                .rect_filled(row_rect, 0.0, ui.visuals().panel_fill);
             let mut row = ui.new_child(
                 egui::UiBuilder::new()
                     .id_salt("run-input-row")
@@ -850,7 +968,9 @@ impl App {
                     .layout(egui::Layout::top_down(egui::Align::LEFT)),
             );
             row.horizontal(|ui| {
-                let prompt = RichText::new("> ").font(output_font.clone()).color(ui.visuals().text_color());
+                let prompt = RichText::new("> ")
+                    .font(output_font.clone())
+                    .color(ui.visuals().text_color());
                 ui.label(prompt);
                 let hint = self.t("run.input_hint", "輸入並按 Enter 傳送到程序…");
                 let resp = ui.add(
@@ -873,7 +993,10 @@ impl App {
                 if resp.lost_focus() && enter {
                     let line = std::mem::take(&mut self.runner.input);
                     if let Err(e) = self.runner.send_line(&line) {
-                        let hint = format!("{} {e}", self.t("run.input_fail", "無法傳送到程序（可能已結束）："));
+                        let hint = format!(
+                            "{} {e}",
+                            self.t("run.input_fail", "無法傳送到程序（可能已結束）：")
+                        );
                         self.runner.input = line;
                         self.set_status(hint);
                     }
@@ -882,10 +1005,17 @@ impl App {
             });
         }
         if !has_output && !running {
-            ui.painter().text(empty_center, Align2::CENTER_CENTER, self.t("run.empty", "（尚無輸出）"), output_font, ui.visuals().weak_text_color());
+            ui.painter().text(
+                empty_center,
+                Align2::CENTER_CENTER,
+                self.t("run.empty", "（尚無輸出）"),
+                output_font,
+                ui.visuals().weak_text_color(),
+            );
         }
         if running {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(500));
         }
     }
 }
@@ -904,21 +1034,45 @@ struct OutputMenu {
 fn output_menu(ui: &mut egui::Ui, lang: i18n::Lang, log_enabled: bool, menu: &mut OutputMenu) {
     use crate::app::i18n::translate;
     ui.set_min_width(menus::SUBMENU_MIN_WIDTH);
-    if ui.button(menus::check_label(false, translate(lang, "run.select_all", "全選"))).clicked() {
+    if ui
+        .button(menus::check_label(
+            false,
+            translate(lang, "run.select_all", "全選"),
+        ))
+        .clicked()
+    {
         menu.select_all = true;
         ui.close();
     }
-    if ui.button(menus::check_label(false, translate(lang, "run.copy", "複製"))).clicked() {
+    if ui
+        .button(menus::check_label(
+            false,
+            translate(lang, "run.copy", "複製"),
+        ))
+        .clicked()
+    {
         menu.copy = true;
         ui.close();
     }
-    if ui.button(menus::check_label(false, translate(lang, "run.clear", "清空"))).clicked() {
+    if ui
+        .button(menus::check_label(
+            false,
+            translate(lang, "run.clear", "清空"),
+        ))
+        .clicked()
+    {
         menu.clear = true;
         ui.close();
     }
     // 複選型選單項：點了直接切換狀態，選單保持開著（勾選狀態下幀就會更新）
     ui.separator();
-    if ui.button(menus::check_label(log_enabled, translate(lang, "run.log_to_file", "輸出到檔案（腳本同名.result）"))).clicked() {
+    if ui
+        .button(menus::check_label(
+            log_enabled,
+            translate(lang, "run.log_to_file", "輸出到檔案（腳本同名.result）"),
+        ))
+        .clicked()
+    {
         menu.toggle_log = true;
         ui.close();
     }
@@ -926,7 +1080,9 @@ fn output_menu(ui: &mut egui::Ui, lang: i18n::Lang, log_enabled: bool, menu: &mu
 
 /// 取得要複製的文字：有選取範圍時取選中的字元區間，否則全文
 fn selected_or_all(text: &str, sel: Option<(usize, usize)>) -> String {
-    let Some((a, b)) = sel else { return text.to_string() };
+    let Some((a, b)) = sel else {
+        return text.to_string();
+    };
     let len = text.chars().count();
     let (a, b) = (a.min(b).min(len), a.max(b).min(len));
     if a >= b {
@@ -943,7 +1099,10 @@ mod tests {
     fn test_interpreter_mapping_by_extension() {
         let (nut, nut_args) = interpreter_for(".nut").expect("nut");
         // 優先 MadEdit.exe 同目錄的 nut.exe；測試環境沒有該檔時回退 PATH 名
-        assert!(nut.to_lowercase().ends_with("nut.exe") || nut == "nut", "{nut}");
+        assert!(
+            nut.to_lowercase().ends_with("nut.exe") || nut == "nut",
+            "{nut}"
+        );
         assert!(nut_args.is_empty());
         let (py, py_args) = interpreter_for(".py").expect("py");
         assert_eq!(py, "python");
@@ -956,7 +1115,16 @@ mod tests {
         assert_eq!(interpreter_for(".cmd").expect("cmd").0, "cmd");
         let (ps1, ps1_args) = interpreter_for(".ps1").expect("ps1");
         assert_eq!(ps1, "powershell");
-        assert_eq!(ps1_args, vec!["-NoLogo".to_string(), "-NoProfile".to_string(), "-ExecutionPolicy".to_string(), "Bypass".to_string(), "-File".to_string()]);
+        assert_eq!(
+            ps1_args,
+            vec![
+                "-NoLogo".to_string(),
+                "-NoProfile".to_string(),
+                "-ExecutionPolicy".to_string(),
+                "Bypass".to_string(),
+                "-File".to_string()
+            ]
+        );
         assert!(interpreter_for(".txt").is_none());
         assert!(interpreter_for("").is_none());
     }
@@ -1026,12 +1194,20 @@ mod tests {
         runner.log_path = Some(log.path().to_owned());
         runner.set_log_enabled(true).unwrap();
         for msg in rx {
-            if let Msg::Output { text, starts_line, ends_line } = msg {
+            if let Msg::Output {
+                text,
+                starts_line,
+                ends_line,
+            } = msg
+            {
                 runner.push_output(text, starts_line, ends_line);
             }
         }
         assert_eq!(runner.lines, [text.clone()]);
-        assert_eq!(std::fs::read_to_string(log.path()).unwrap(), format!("{text}\n"));
+        assert_eq!(
+            std::fs::read_to_string(log.path()).unwrap(),
+            format!("{text}\n")
+        );
     }
 
     /// stdin 互動：send_line 寫進子程序並以「> 行」回顯；程序結束後 stdin 關閉、輸入行清空
@@ -1040,7 +1216,10 @@ mod tests {
         let mut runner = ScriptRunner::default();
         // Windows 用 findstr 過濾含 x 的行，其餘平台用 cat 原樣回傳
         #[cfg(windows)]
-        let (program, args) = ("cmd".to_string(), vec!["/c".to_string(), "findstr".to_string(), "x".to_string()]);
+        let (program, args) = (
+            "cmd".to_string(),
+            vec!["/c".to_string(), "findstr".to_string(), "x".to_string()],
+        );
         #[cfg(not(windows))]
         let (program, args) = ("cat".to_string(), Vec::new());
         runner.start_process(&program, &args, None).expect("spawn");
@@ -1055,9 +1234,17 @@ mod tests {
             runner.poll(&ctx);
         }
         assert!(!runner.running, "child exited");
-        assert!(runner.lines.iter().any(|l| l == "> xline"), "echo: {:?}", runner.lines);
+        assert!(
+            runner.lines.iter().any(|l| l == "> xline"),
+            "echo: {:?}",
+            runner.lines
+        );
         #[cfg(windows)]
-        assert!(runner.lines.iter().any(|l| l == "xline"), "child response: {:?}", runner.lines);
+        assert!(
+            runner.lines.iter().any(|l| l == "xline"),
+            "child response: {:?}",
+            runner.lines
+        );
         assert!(runner.input.is_empty(), "the input line is cleared on exit");
         assert!(runner.stdin.is_none(), "stdin is closed on exit");
     }
@@ -1069,11 +1256,25 @@ mod tests {
         for i in 0..(MAX_OUTPUT_LINES + 1_000) {
             runner.push_line(format!("line {i}"));
         }
-        assert!(runner.lines.len() <= MAX_OUTPUT_LINES, "kept {} lines", runner.lines.len());
-        assert!(runner.trimmed_lines >= 1_000, "trimmed {}", runner.trimmed_lines);
+        assert!(
+            runner.lines.len() <= MAX_OUTPUT_LINES,
+            "kept {} lines",
+            runner.lines.len()
+        );
+        assert!(
+            runner.trimmed_lines >= 1_000,
+            "trimmed {}",
+            runner.trimmed_lines
+        );
         // 最後一行一定還在，最前面那批已經被丟掉
-        assert_eq!(runner.lines.last().map(String::as_str), Some(&*format!("line {}", MAX_OUTPUT_LINES + 999)));
-        assert!(!runner.lines.iter().any(|l| l == "line 0"), "the oldest lines are dropped");
+        assert_eq!(
+            runner.lines.last().map(String::as_str),
+            Some(&*format!("line {}", MAX_OUTPUT_LINES + 999))
+        );
+        assert!(
+            !runner.lines.iter().any(|l| l == "line 0"),
+            "the oldest lines are dropped"
+        );
         // 全文與行清單必須一致（複製、選取都依賴這點）
         assert_eq!(runner.text, runner.lines.join("\n"));
     }
@@ -1085,12 +1286,20 @@ mod tests {
         let chunk = "x".repeat(MAX_OUTPUT_CHARS / 2 + 10);
         runner.push_line(chunk.clone());
         runner.push_line(chunk.clone());
-        assert!(runner.text.len() <= MAX_OUTPUT_CHARS, "text {} bytes", runner.text.len());
+        assert!(
+            runner.text.len() <= MAX_OUTPUT_CHARS,
+            "text {} bytes",
+            runner.text.len()
+        );
         assert_eq!(runner.text, runner.lines.join("\n"));
         // 單行本身超過預算：保留結尾並加省略標記
         let mut one = ScriptRunner::default();
         one.push_line("y".repeat(MAX_OUTPUT_CHARS * 2));
-        assert!(one.text.len() <= MAX_OUTPUT_CHARS, "one line {} bytes", one.text.len());
+        assert!(
+            one.text.len() <= MAX_OUTPUT_CHARS,
+            "one line {} bytes",
+            one.text.len()
+        );
         assert!(one.text.starts_with('…'), "the truncated head is marked");
         assert_eq!(one.trimmed_lines, 1);
     }
@@ -1121,13 +1330,21 @@ mod tests {
         // 勾選開啟前面板已有內容：開啟時整段寫入（同步）
         runner.push_line("before".into());
         runner.set_log_enabled(true).expect("open log");
-        assert_eq!(std::fs::read_to_string(&log).unwrap(), "before\n", "enabling syncs the file with the panel");
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "before\n",
+            "enabling syncs the file with the panel"
+        );
         // 超過面板上限的輸出，記錄檔必須一行不少
         for i in 0..(MAX_OUTPUT_LINES + 300) {
             runner.push_line(format!("line {i}"));
         }
         assert!(runner.lines.len() <= MAX_OUTPUT_LINES, "panel stays capped");
-        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), MAX_OUTPUT_LINES + 301, "the log keeps every line");
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap().lines().count(),
+            MAX_OUTPUT_LINES + 301,
+            "the log keeps every line"
+        );
         // 新運行（F5）：從頭寫
         runner.reopen_log_truncated().expect("truncate");
         runner.push_line("fresh".into());
@@ -1151,19 +1368,36 @@ mod tests {
     fn test_log_path_defaults_next_to_the_script() {
         let mut runner = ScriptRunner::default();
         runner.script_path = Some(PathBuf::from(r"D:\work\demo\a.nut"));
-        assert_eq!(runner.resolved_log_path(), Some(PathBuf::from(r"D:\work\demo\a.nut.result")));
+        assert_eq!(
+            runner.resolved_log_path(),
+            Some(PathBuf::from(r"D:\work\demo\a.nut.result"))
+        );
         // 同目錄同名不同副檔名：互不覆蓋
         runner.script_path = Some(PathBuf::from(r"D:\work\demo\a.py"));
-        assert_eq!(runner.resolved_log_path(), Some(PathBuf::from(r"D:\work\demo\a.py.result")));
+        assert_eq!(
+            runner.resolved_log_path(),
+            Some(PathBuf::from(r"D:\work\demo\a.py.result"))
+        );
         // ztr 配置等多段副檔名：整個檔名後直接追加
         runner.script_path = Some(PathBuf::from("/opt/cfg/run.ztrtoml"));
-        assert_eq!(runner.resolved_log_path(), Some(PathBuf::from("/opt/cfg/run.ztrtoml.result")));
+        assert_eq!(
+            runner.resolved_log_path(),
+            Some(PathBuf::from("/opt/cfg/run.ztrtoml.result"))
+        );
         // 沒有腳本路徑：退回 MadEdit.exe 同目錄
         let runner = ScriptRunner::default();
         let default = runner.resolved_log_path().expect("a default path");
-        assert_eq!(default.file_name().map(|n| n.to_string_lossy().into_owned()), Some("result.log".into()));
+        assert_eq!(
+            default
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned()),
+            Some("result.log".into())
+        );
         let mut overridden = ScriptRunner::default();
         overridden.log_path = Some(PathBuf::from("/tmp/custom.log"));
-        assert_eq!(overridden.resolved_log_path(), Some(PathBuf::from("/tmp/custom.log")));
+        assert_eq!(
+            overridden.resolved_log_path(),
+            Some(PathBuf::from("/tmp/custom.log"))
+        );
     }
 }

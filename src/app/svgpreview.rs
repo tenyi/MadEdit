@@ -63,7 +63,13 @@ impl SvgPreview {
         }
     }
 
-    pub fn refresh(&mut self, ctx: &egui::Context, text: impl FnOnce() -> String, version: u64, dark: bool) {
+    pub fn refresh(
+        &mut self,
+        ctx: &egui::Context,
+        text: impl FnOnce() -> String,
+        version: u64,
+        dark: bool,
+    ) {
         if self.rendered.is_some() && self.version == version && self.dark == dark {
             return;
         }
@@ -79,12 +85,24 @@ impl SvgPreview {
                 let size = svg.size();
                 let longest = size.width().max(size.height()).max(1.0);
                 let scale = (max_side / longest).min(1.0);
-                let w = ((size.width() * scale).ceil() as u32).max(1).min(max_side as u32);
-                let h = ((size.height() * scale).ceil() as u32).max(1).min(max_side as u32);
-                let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h).ok_or_else(|| "invalid size".to_string())?;
-                resvg::render(&svg, resvg::tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+                let w = ((size.width() * scale).ceil() as u32)
+                    .max(1)
+                    .min(max_side as u32);
+                let h = ((size.height() * scale).ceil() as u32)
+                    .max(1)
+                    .min(max_side as u32);
+                let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)
+                    .ok_or_else(|| "invalid size".to_string())?;
+                resvg::render(
+                    &svg,
+                    resvg::tiny_skia::Transform::from_scale(scale, scale),
+                    &mut pixmap.as_mut(),
+                );
                 let pixels = pixmap.take();
-                Ok(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &pixels))
+                Ok(egui::ColorImage::from_rgba_unmultiplied(
+                    [w as usize, h as usize],
+                    &pixels,
+                ))
             });
         self.error = rendered.as_ref().err().cloned();
         self.rendered = Some(rendered.map(Arc::new));
@@ -109,8 +127,14 @@ impl SvgPreview {
                         ("－", -0.2, "md.zoom_out", "縮小（Ctrl+滾輪）"),
                     ] {
                         let name = super::i18n::translate(lang, key, zh);
-                        if super::form::icon_button(ui, egui::Button::new(label), name, name).clicked() {
-                            self.zoom = if zoom == 0.0 { 1.0 } else { (self.zoom + zoom).clamp(0.1, 8.0) };
+                        if super::form::icon_button(ui, egui::Button::new(label), name, name)
+                            .clicked()
+                        {
+                            self.zoom = if zoom == 0.0 {
+                                1.0
+                            } else {
+                                (self.zoom + zoom).clamp(0.1, 8.0)
+                            };
                         }
                     }
                     let close_label = crate::app::i18n::translate(lang, "btn.close", "關閉");
@@ -125,7 +149,8 @@ impl SvgPreview {
         }
         let rest = ui.available_rect_before_wrap();
         let Some(rendered) = &self.rendered else {
-            ui.painter().rect_filled(rest, 0, ui.visuals().extreme_bg_color);
+            ui.painter()
+                .rect_filled(rest, 0, ui.visuals().extreme_bg_color);
             return SvgAction::None;
         };
         match rendered {
@@ -140,11 +165,18 @@ impl SvgPreview {
                 let rect = Rect::from_center_size(center, shown);
                 let painter = ui.painter_at(rest);
                 painter.rect_filled(rest, 0, ui.visuals().extreme_bg_color);
-                painter.image(handle, rect, egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                painter.image(
+                    handle,
+                    rect,
+                    egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
             }
             Err(message) => {
-                ui.painter().rect_filled(rest, 0, ui.visuals().extreme_bg_color);
-                let text = crate::app::i18n::translate(lang, "svg.bad_file", "無法解析此 SVG 檔案").to_string();
+                ui.painter()
+                    .rect_filled(rest, 0, ui.visuals().extreme_bg_color);
+                let text = crate::app::i18n::translate(lang, "svg.bad_file", "無法解析此 SVG 檔案")
+                    .to_string();
                 ui.painter().text(
                     rest.center(),
                     Align2::CENTER_CENTER,
@@ -167,23 +199,43 @@ impl SvgPreview {
 /// 取得（並快取）點陣化結果的紋理：同一 Id 的內容更新時 egui 自動上傳新影像
 fn ctx_tex(ui: &egui::Ui, image: &Arc<egui::ColorImage>) -> egui::TextureId {
     ui.ctx()
-        .load_texture_cached("svg-preview", egui::Id::unique(("svg-preview-tex", ())), Arc::clone(image), egui::TextureOptions::LINEAR)
+        .load_texture_cached(
+            "svg-preview",
+            egui::Id::unique(("svg-preview-tex", ())),
+            Arc::clone(image),
+            egui::TextureOptions::LINEAR,
+        )
         .id()
 }
 
 /// 以 resvg 點陣化 SVG（含字型庫選項）；測試與除錯用。主路徑在 `refresh`（含紋理上限）。
 #[cfg(test)]
-fn render_svg_with(bytes: &[u8], options: &resvg::usvg::Options<'static>) -> Result<egui::ColorImage, String> {
+fn render_svg_with(
+    bytes: &[u8],
+    options: &resvg::usvg::Options<'static>,
+) -> Result<egui::ColorImage, String> {
     let svg = resvg::usvg::Tree::from_data(bytes, options).map_err(|e| e.to_string())?;
     let size = svg.size();
     let cap = 4096.0_f32;
     let scale = (cap / size.width().max(size.height())).min(1.0).max(0.01);
-    let w = ((size.width() * scale).ceil() as u32).max(1).min(cap as u32);
-    let h = ((size.height() * scale).ceil() as u32).max(1).min(cap as u32);
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h).ok_or_else(|| "invalid size".to_string())?;
-    resvg::render(&svg, resvg::tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+    let w = ((size.width() * scale).ceil() as u32)
+        .max(1)
+        .min(cap as u32);
+    let h = ((size.height() * scale).ceil() as u32)
+        .max(1)
+        .min(cap as u32);
+    let mut pixmap =
+        resvg::tiny_skia::Pixmap::new(w, h).ok_or_else(|| "invalid size".to_string())?;
+    resvg::render(
+        &svg,
+        resvg::tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
     let pixels = pixmap.take();
-    Ok(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &pixels))
+    Ok(egui::ColorImage::from_rgba_unmultiplied(
+        [w as usize, h as usize],
+        &pixels,
+    ))
 }
 
 #[cfg(test)]
@@ -214,7 +266,10 @@ mod tests {
         // 相同內容：rendered 沿用（still Some），不會變成 None
         assert_eq!(preview.rendered, first);
         preview.refresh(&ctx, || BAD.into(), 2, false);
-        assert!(preview.error.is_some(), "changed content re-renders and reports the error");
+        assert!(
+            preview.error.is_some(),
+            "changed content re-renders and reports the error"
+        );
     }
 
     #[test]

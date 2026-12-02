@@ -1,0 +1,74 @@
+{
+  "$schema": "../../docs/theme.schema.json",
+  "name": "Catppuccin Mocha",
+  "light": {
+    "panel": [230, 233, 239],
+    "window": [239, 241, 245],
+    "text": [76, 79, 105],
+    "selection": [208, 215, 247],
+    "border": [188, 192, 204]
+  },
+  "dark": {
+    "panel": [30, 30, 46],
+    "window": [30, 30, 46],
+    "text": [205, 214, 244],
+    "selection": [84, 71, 92],
+    "border": [49, 50, 68]
+  },
+  "syntax": {
+    "light": {
+      "foreground": [76, 79, 105],
+      "background": [230, 233, 239],
+      "tokens": {
+        "attribute": [154, 98, 20],
+        "boolean": [188, 74, 8],
+        "comment": [108, 110, 128],
+        "constant": [188, 74, 8],
+        "emphasis": [210, 15, 57],
+        "emphasis.strong": [210, 15, 57],
+        "function": [30, 101, 243],
+        "keyword": [136, 57, 239],
+        "link_uri": [154, 97, 84],
+        "number": [188, 74, 8],
+        "operator": [3, 119, 165],
+        "property": [88, 104, 195],
+        "punctuation": [108, 110, 128],
+        "string": [51, 126, 34],
+        "string.escape": [164, 83, 142],
+        "string.regex": [164, 83, 142],
+        "string.special": [19, 123, 129],
+        "tag": [30, 101, 243],
+        "title": [30, 101, 243],
+        "type": [154, 98, 20],
+        "variable": [76, 79, 105]
+      }
+    },
+    "dark": {
+      "foreground": [205, 214, 244],
+      "background": [30, 30, 46],
+      "tokens": {
+        "attribute": [249, 226, 175],
+        "boolean": [250, 179, 135],
+        "comment": [160, 165, 187],
+        "constant": [250, 179, 135],
+        "emphasis": [243, 139, 168],
+        "emphasis.strong": [243, 139, 168],
+        "function": [137, 180, 250],
+        "keyword": [203, 166, 247],
+        "link_uri": [245, 224, 220],
+        "number": [250, 179, 135],
+        "operator": [137, 220, 235],
+        "property": [180, 190, 254],
+        "punctuation": [160, 165, 187],
+        "string": [166, 227, 161],
+        "string.escape": [245, 194, 231],
+        "string.regex": [245, 194, 231],
+        "string.special": [148, 226, 213],
+        "tag": [137, 180, 250],
+        "title": [137, 180, 250],
+        "type": [249, 226, 175],
+        "variable": [205, 214, 244]
+      }
+    }
+  }
+}

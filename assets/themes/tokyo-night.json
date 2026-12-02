@@ -1,0 +1,74 @@
+{
+  "$schema": "../../docs/theme.schema.json",
+  "name": "Tokyo Night",
+  "light": {
+    "panel": [213, 214, 219],
+    "window": [213, 214, 219],
+    "text": [52, 59, 88],
+    "selection": [173, 182, 199],
+    "border": [180, 181, 185]
+  },
+  "dark": {
+    "panel": [26, 27, 38],
+    "window": [26, 27, 38],
+    "text": [192, 202, 245],
+    "selection": [50, 61, 90],
+    "border": [41, 46, 66]
+  },
+  "syntax": {
+    "light": {
+      "foreground": [52, 59, 88],
+      "background": [213, 214, 219],
+      "tokens": {
+        "attribute": [90, 74, 120],
+        "boolean": [150, 80, 39],
+        "comment": [117, 119, 127],
+        "constant": [150, 80, 39],
+        "emphasis": [143, 94, 21],
+        "emphasis.strong": [150, 80, 39],
+        "function": [52, 84, 138],
+        "keyword": [90, 74, 120],
+        "link_uri": [51, 99, 92],
+        "number": [150, 80, 39],
+        "operator": [15, 75, 110],
+        "property": [51, 99, 92],
+        "punctuation": [52, 59, 88],
+        "string": [72, 94, 48],
+        "string.escape": [15, 75, 110],
+        "string.regex": [51, 99, 92],
+        "string.special": [72, 94, 48],
+        "tag": [140, 67, 81],
+        "title": [52, 84, 138],
+        "type": [22, 103, 117],
+        "variable": [52, 59, 88]
+      }
+    },
+    "dark": {
+      "foreground": [192, 202, 245],
+      "background": [26, 27, 38],
+      "tokens": {
+        "attribute": [187, 154, 247],
+        "boolean": [255, 158, 100],
+        "comment": [127, 133, 165],
+        "constant": [255, 158, 100],
+        "emphasis": [224, 175, 104],
+        "emphasis.strong": [255, 158, 100],
+        "function": [122, 162, 247],
+        "keyword": [187, 154, 247],
+        "link_uri": [115, 218, 202],
+        "number": [255, 158, 100],
+        "operator": [137, 221, 255],
+        "property": [115, 218, 202],
+        "punctuation": [154, 189, 245],
+        "string": [158, 206, 106],
+        "string.escape": [137, 221, 255],
+        "string.regex": [115, 218, 202],
+        "string.special": [158, 206, 106],
+        "tag": [247, 118, 142],
+        "title": [122, 162, 247],
+        "type": [42, 195, 222],
+        "variable": [192, 202, 245]
+      }
+    }
+  }
+}

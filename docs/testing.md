@@ -6,6 +6,7 @@ No CI/CD configuration is required by these commands.
 
 | Command | Scope |
 | --- | --- |
+| `make fmt-check` | Rust formatting check, also run before source builds and packaging |
 | `make test` | All default Rust tests, with the committed dependency lock |
 | `make test-core` | Core tests, including model sequences and encoding matrix |
 | `make test-ui` | App tests, including egui keyboard, IME and mouse interactions |
@@ -44,6 +45,24 @@ including all zero-filled regions. Allow at least 2 GiB of free temporary space:
 the output is not sparse and source allocation depends on the filesystem. Test
 directories are removed on normal return or panic. The test is ignored by default
 because it streams a full GiB; it makes no timing or peak-RSS claim.
+
+## Bundled theme presets
+
+Use a JSON Schema Draft 2020-12 validator to check the presets in
+[`assets/themes/`](../assets/themes/README.md) against
+[`theme.schema.json`](theme.schema.json) before changing the bundled files.
+The schema checks the light and dark palettes, all supported syntax token
+roles, and the three integer RGB channels of each color.
+
+```bash
+cargo test --locked bundled_theme_presets
+cargo test --locked bundled_syntax_palettes
+cargo test --locked theme_editor_applies
+```
+
+These tests check that the presets load, that both appearances highlight
+real code with their token colors, and that applying an in-app preset
+updates both interface and syntax settings.
 
 ## Visual baselines
 

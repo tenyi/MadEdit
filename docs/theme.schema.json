@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MadEdit theme preset",
+  "description": "Paired light and dark interface and syntax palettes bundled with MadEdit.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "name",
+    "light",
+    "dark",
+    "syntax"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "light": { "$ref": "#/$defs/interfacePalette" },
+    "dark": { "$ref": "#/$defs/interfacePalette" },
+    "syntax": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "light",
+        "dark"
+      ],
+      "properties": {
+        "light": { "$ref": "#/$defs/syntaxPalette" },
+        "dark": { "$ref": "#/$defs/syntaxPalette" }
+      }
+    }
+  },
+  "$defs": {
+    "rgb": {
+      "type": "array",
+      "description": "sRGB red, green, and blue channels.",
+      "items": { "type": "integer", "minimum": 0, "maximum": 255 },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "interfacePalette": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "panel",
+        "window",
+        "text",
+        "selection",
+        "border"
+      ],
+      "properties": {
+        "panel": { "$ref": "#/$defs/rgb" },
+        "window": { "$ref": "#/$defs/rgb" },
+        "text": { "$ref": "#/$defs/rgb" },
+        "selection": { "$ref": "#/$defs/rgb" },
+        "border": { "$ref": "#/$defs/rgb" }
+      }
+    },
+    "syntaxPalette": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "foreground",
+        "background",
+        "tokens"
+      ],
+      "properties": {
+        "foreground": { "$ref": "#/$defs/rgb" },
+        "background": { "$ref": "#/$defs/rgb" },
+        "tokens": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "attribute",
+            "boolean",
+            "comment",
+            "constant",
+            "emphasis",
+            "emphasis.strong",
+            "function",
+            "keyword",
+            "link_uri",
+            "number",
+            "operator",
+            "property",
+            "punctuation",
+            "string",
+            "string.escape",
+            "string.regex",
+            "string.special",
+            "tag",
+            "title",
+            "type",
+            "variable"
+          ],
+          "properties": {
+            "attribute": { "$ref": "#/$defs/rgb" },
+            "boolean": { "$ref": "#/$defs/rgb" },
+            "comment": { "$ref": "#/$defs/rgb" },
+            "constant": { "$ref": "#/$defs/rgb" },
+            "emphasis": { "$ref": "#/$defs/rgb" },
+            "emphasis.strong": { "$ref": "#/$defs/rgb" },
+            "function": { "$ref": "#/$defs/rgb" },
+            "keyword": { "$ref": "#/$defs/rgb" },
+            "link_uri": { "$ref": "#/$defs/rgb" },
+            "number": { "$ref": "#/$defs/rgb" },
+            "operator": { "$ref": "#/$defs/rgb" },
+            "property": { "$ref": "#/$defs/rgb" },
+            "punctuation": { "$ref": "#/$defs/rgb" },
+            "string": { "$ref": "#/$defs/rgb" },
+            "string.escape": { "$ref": "#/$defs/rgb" },
+            "string.regex": { "$ref": "#/$defs/rgb" },
+            "string.special": { "$ref": "#/$defs/rgb" },
+            "tag": { "$ref": "#/$defs/rgb" },
+            "title": { "$ref": "#/$defs/rgb" },
+            "type": { "$ref": "#/$defs/rgb" },
+            "variable": { "$ref": "#/$defs/rgb" }
+          }
+        }
+      }
+    }
+  }
+}

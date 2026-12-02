@@ -57,7 +57,12 @@ pub struct VisualBounds {
 
 impl VisualBounds {
     pub fn new(min_line: usize, max_line: usize, min_vcol: usize, max_vcol: usize) -> Self {
-        Self { min_line, max_line, min_vcol, max_vcol }
+        Self {
+            min_line,
+            max_line,
+            min_vcol,
+            max_vcol,
+        }
     }
 }
 
@@ -98,11 +103,19 @@ impl Selection {
         let max_line = self.anchor.line.max(self.head.line);
 
         let v1 = self.anchor_vcol.unwrap_or_else(|| {
-            let line_text = editor.lines.get(self.anchor.line).map(|s| s.as_str()).unwrap_or("");
+            let line_text = editor
+                .lines
+                .get(self.anchor.line)
+                .map(|s| s.as_str())
+                .unwrap_or("");
             char_col_to_visual_col(line_text, self.anchor.col)
         });
         let v2 = self.head_vcol.unwrap_or_else(|| {
-            let line_text = editor.lines.get(self.head.line).map(|s| s.as_str()).unwrap_or("");
+            let line_text = editor
+                .lines
+                .get(self.head.line)
+                .map(|s| s.as_str())
+                .unwrap_or("");
             char_col_to_visual_col(line_text, self.head.col)
         });
 
@@ -129,8 +142,6 @@ impl Selection {
             head_vcol: None,
         }
     }
-
-
 
     pub fn is_empty(&self) -> bool {
         self.anchor == self.head
@@ -215,7 +226,10 @@ pub fn visual_col_to_char_col(line: &str, target_visual_col: usize) -> usize {
 
 /// 字元索引轉換為位元組索引（超出時回傳字串長度）
 pub fn char_to_byte(line: &str, char_idx: usize) -> usize {
-    line.char_indices().nth(char_idx).map(|(b, _)| b).unwrap_or(line.len())
+    line.char_indices()
+        .nth(char_idx)
+        .map(|(b, _)| b)
+        .unwrap_or(line.len())
 }
 
 /// 是否為構成單字的字元（字母、數字、底線、CJK 等）
@@ -319,7 +333,11 @@ impl EditorState {
     pub fn update_block_selection(&mut self, head_pos: TextPosition, target_vcol: usize) {
         let anchor = self.selection.anchor;
         let anchor_vcol = self.selection.anchor_vcol.unwrap_or_else(|| {
-            let line_text = self.lines.get(anchor.line).map(|s| s.as_str()).unwrap_or("");
+            let line_text = self
+                .lines
+                .get(anchor.line)
+                .map(|s| s.as_str())
+                .unwrap_or("");
             char_col_to_visual_col(line_text, anchor.col)
         });
         self.selection = Selection::block(anchor, head_pos, anchor_vcol, target_vcol);
@@ -365,32 +383,50 @@ impl EditorState {
     /// document version also makes unannounced external line mutations safe.
     pub fn char_pos(&mut self, pos: TextPosition, doc_version: u64) -> usize {
         let line = pos.line.min(self.lines.len().saturating_sub(1));
-        let anchor = self.char_offset
+        let anchor = self
+            .char_offset
             .filter(|a| a.version == doc_version && a.line < self.lines.len())
-            .unwrap_or(CharOffset { version: doc_version, line: 0, start: 0 });
+            .unwrap_or(CharOffset {
+                version: doc_version,
+                line: 0,
+                start: 0,
+            });
         let chars = |lines: &[String]| lines.iter().map(|l| l.chars().count() + 1).sum::<usize>();
         let start = if line >= anchor.line {
             anchor.start + chars(&self.lines[anchor.line..line])
         } else {
             anchor.start - chars(&self.lines[line..anchor.line])
         };
-        self.char_offset = Some(CharOffset { version: doc_version, line, start });
+        self.char_offset = Some(CharOffset {
+            version: doc_version,
+            line,
+            start,
+        });
         start + self.line_char_count(line).min(pos.col)
     }
 
     /// Preserve only offsets whose preceding text was not touched by the edit.
     pub fn lines_changed(&mut self, start: usize, doc_version: u64) {
         self.status_cache = None;
-        self.char_offset = self.char_offset
+        self.char_offset = self
+            .char_offset
             .filter(|a| a.line <= start)
-            .map(|a| CharOffset { version: doc_version, ..a });
+            .map(|a| CharOffset {
+                version: doc_version,
+                ..a
+            });
     }
 
     /// 狀態列顯示值（視覺欄位、游標自文件頭起算的字元位置、選取字元數）
     ///
     /// 游標與文件版本不變時直接沿用快取，避免每幀對超長文件重掃字數。
     pub fn status_info(&mut self, doc_version: u64) -> (usize, usize, usize) {
-        let key = (self.selection.anchor, self.selection.head, doc_version, tab_size());
+        let key = (
+            self.selection.anchor,
+            self.selection.head,
+            doc_version,
+            tab_size(),
+        );
         if let Some(cache) = &self.status_cache
             && cache.key == key
         {
@@ -399,7 +435,11 @@ impl EditorState {
         let head = self.selection.head;
         let line_text = self.lines.get(head.line).map(|s| s.as_str()).unwrap_or("");
         let vcol = char_col_to_visual_col(line_text, head.col);
-        let info = (vcol, self.char_pos(head, doc_version), self.selection_char_count());
+        let info = (
+            vcol,
+            self.char_pos(head, doc_version),
+            self.selection_char_count(),
+        );
         self.status_cache = Some(StatusCache { key, info });
         info
     }
@@ -416,8 +456,16 @@ impl EditorState {
         let mut count = 0usize;
         for idx in start.line..=last_line {
             let len = self.line_char_count(idx);
-            let from = if idx == start.line { start.col.min(len) } else { 0 };
-            let to = if idx == end.line { end.col.min(len) } else { len };
+            let from = if idx == start.line {
+                start.col.min(len)
+            } else {
+                0
+            };
+            let to = if idx == end.line {
+                end.col.min(len)
+            } else {
+                len
+            };
             if to > from {
                 count += to - from;
             }
@@ -815,7 +863,8 @@ impl EditorState {
             let mut result = Vec::new();
             for line_idx in bounds.min_line..=bounds.max_line {
                 if let Some(line) = self.lines.get(line_idx) {
-                    let (slice, _, _) = extract_visual_slice(line, bounds.min_vcol, bounds.max_vcol);
+                    let (slice, _, _) =
+                        extract_visual_slice(line, bounds.min_vcol, bounds.max_vcol);
                     result.push(slice);
                 }
             }
@@ -855,7 +904,11 @@ impl EditorState {
             }
             for line_idx in bounds.min_line..=bounds.max_line {
                 if line_idx < self.lines.len() {
-                    let (_, start_c, end_c) = extract_visual_slice(&self.lines[line_idx], bounds.min_vcol, bounds.max_vcol);
+                    let (_, start_c, end_c) = extract_visual_slice(
+                        &self.lines[line_idx],
+                        bounds.min_vcol,
+                        bounds.max_vcol,
+                    );
                     if end_c > start_c {
                         let mut chars: Vec<char> = self.lines[line_idx].chars().collect();
                         let end_bound = end_c.min(chars.len());
@@ -865,14 +918,25 @@ impl EditorState {
                     }
                 }
             }
-            let head_line = self.selection.head.line.min(self.lines.len().saturating_sub(1));
-            let anchor_line = self.selection.anchor.line.min(self.lines.len().saturating_sub(1));
+            let head_line = self
+                .selection
+                .head
+                .line
+                .min(self.lines.len().saturating_sub(1));
+            let anchor_line = self
+                .selection
+                .anchor
+                .line
+                .min(self.lines.len().saturating_sub(1));
             let head_char = visual_col_to_char_col(
                 self.lines.get(head_line).map(|s| s.as_str()).unwrap_or(""),
                 bounds.min_vcol,
             );
             let anchor_char = visual_col_to_char_col(
-                self.lines.get(anchor_line).map(|s| s.as_str()).unwrap_or(""),
+                self.lines
+                    .get(anchor_line)
+                    .map(|s| s.as_str())
+                    .unwrap_or(""),
                 bounds.min_vcol,
             );
             self.selection = Selection::block(
@@ -936,14 +1000,25 @@ impl EditorState {
                 }
             }
             let next_vcol = bounds.min_vcol + char_visual_columns(c);
-            let head_line = self.selection.head.line.min(self.lines.len().saturating_sub(1));
-            let anchor_line = self.selection.anchor.line.min(self.lines.len().saturating_sub(1));
+            let head_line = self
+                .selection
+                .head
+                .line
+                .min(self.lines.len().saturating_sub(1));
+            let anchor_line = self
+                .selection
+                .anchor
+                .line
+                .min(self.lines.len().saturating_sub(1));
             let head_char = visual_col_to_char_col(
                 self.lines.get(head_line).map(|s| s.as_str()).unwrap_or(""),
                 next_vcol,
             );
             let anchor_char = visual_col_to_char_col(
-                self.lines.get(anchor_line).map(|s| s.as_str()).unwrap_or(""),
+                self.lines
+                    .get(anchor_line)
+                    .map(|s| s.as_str())
+                    .unwrap_or(""),
                 next_vcol,
             );
             self.selection = Selection::block(
@@ -1023,7 +1098,11 @@ impl EditorState {
 
     /// 游標所在處的單字範圍（字母、數字、底線與 CJK 字元構成單字）
     pub fn word_range_at(&self, pos: TextPosition) -> (TextPosition, TextPosition) {
-        let chars: Vec<char> = self.lines.get(pos.line).map(|l| l.chars().collect()).unwrap_or_default();
+        let chars: Vec<char> = self
+            .lines
+            .get(pos.line)
+            .map(|l| l.chars().collect())
+            .unwrap_or_default();
         let col = pos.col.min(chars.len());
         let probe = if col < chars.len() && is_word_char(chars[col]) {
             col
@@ -1040,7 +1119,10 @@ impl EditorState {
         while e < chars.len() && is_word_char(chars[e]) {
             e += 1;
         }
-        (TextPosition::new(pos.line, s), TextPosition::new(pos.line, e))
+        (
+            TextPosition::new(pos.line, s),
+            TextPosition::new(pos.line, e),
+        )
     }
 
     /// 依單字移動游標（向左或向右），跨行時移到上一行尾或下一行首
@@ -1052,7 +1134,11 @@ impl EditorState {
 
     /// 自 pos 起向左或向右找下一個單字邊界
     pub fn word_boundary(&self, pos: TextPosition, forward: bool) -> TextPosition {
-        let chars: Vec<char> = self.lines.get(pos.line).map(|l| l.chars().collect()).unwrap_or_default();
+        let chars: Vec<char> = self
+            .lines
+            .get(pos.line)
+            .map(|l| l.chars().collect())
+            .unwrap_or_default();
         let class = |c: char| -> u8 {
             if c.is_whitespace() {
                 0
@@ -1064,7 +1150,11 @@ impl EditorState {
         };
         if forward {
             if pos.col >= chars.len() {
-                return if pos.line + 1 < self.lines.len() { TextPosition::new(pos.line + 1, 0) } else { pos };
+                return if pos.line + 1 < self.lines.len() {
+                    TextPosition::new(pos.line + 1, 0)
+                } else {
+                    pos
+                };
             }
             let mut i = pos.col;
             let c0 = class(chars[i]);
@@ -1314,7 +1404,6 @@ impl EditorState {
             self.viewport.first_visible_col = caret_vcol.saturating_sub(vis_cols.saturating_sub(4));
         }
     }
-
 }
 
 #[cfg(test)]
@@ -1399,7 +1488,10 @@ mod tests {
             }
             ed.lines_changed(99_999, version);
             let pos = TextPosition::new(99_999, 1);
-            let expected = ed.lines[..pos.line].iter().map(|l| l.chars().count() + 1).sum::<usize>()
+            let expected = ed.lines[..pos.line]
+                .iter()
+                .map(|l| l.chars().count() + 1)
+                .sum::<usize>()
                 + ed.line_char_count(pos.line).min(pos.col);
             assert_eq!(ed.char_pos(pos, version), expected);
         }
@@ -1413,11 +1505,18 @@ mod tests {
         std::hint::black_box(ed.char_pos(pos, 0));
         let started = std::time::Instant::now();
         for version in 1..=1000 {
-            if version % 2 == 0 { ed.lines[99_999].pop(); } else { ed.lines[99_999].push('界'); }
+            if version % 2 == 0 {
+                ed.lines[99_999].pop();
+            } else {
+                ed.lines[99_999].push('界');
+            }
             ed.lines_changed(99_999, version);
             std::hint::black_box(ed.char_pos(pos, version));
         }
-        eprintln!("1000 tail edits + character offset queries: {:?}", started.elapsed());
+        eprintln!(
+            "1000 tail edits + character offset queries: {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
@@ -1428,17 +1527,11 @@ mod tests {
         assert_eq!(editor.selection_char_count(), 0);
 
         // 單行選取："bc"
-        editor.selection = Selection::new(
-            TextPosition::new(0, 1),
-            TextPosition::new(0, 3),
-        );
+        editor.selection = Selection::new(TextPosition::new(0, 1), TextPosition::new(0, 3));
         assert_eq!(editor.selection_char_count(), 2);
 
         // 跨行選取："bc\nde"（不含換行字元，共 4 個字元）
-        editor.selection = Selection::new(
-            TextPosition::new(0, 1),
-            TextPosition::new(1, 2),
-        );
+        editor.selection = Selection::new(TextPosition::new(0, 1), TextPosition::new(1, 2));
         assert_eq!(editor.selection_char_count(), 4);
     }
 
@@ -1539,12 +1632,7 @@ mod tests {
     #[test]
     fn test_block_selection_bounds() {
         let mut editor = EditorState::from_text("123456789\n123456789\n123456789");
-        editor.selection = Selection::block(
-            TextPosition::new(0, 2),
-            TextPosition::new(2, 6),
-            2,
-            6,
-        );
+        editor.selection = Selection::block(TextPosition::new(0, 2), TextPosition::new(2, 6), 2, 6);
         assert!(editor.selection.is_block());
         let bounds = editor.selection.visual_bounds(&editor);
         assert_eq!(bounds.min_line, 0);
@@ -1556,12 +1644,7 @@ mod tests {
     #[test]
     fn test_block_editing_operations() {
         let mut editor = EditorState::from_text("ABCDEF\nGHIJKL\nMNOPQR");
-        editor.selection = Selection::block(
-            TextPosition::new(0, 2),
-            TextPosition::new(2, 4),
-            2,
-            4,
-        );
+        editor.selection = Selection::block(TextPosition::new(0, 2), TextPosition::new(2, 4), 2, 4);
 
         // 1. 驗證矩形複製
         let copied = editor.copy_to_clipboard();
@@ -1577,12 +1660,7 @@ mod tests {
         assert_eq!(editor.lines, vec!["ABXYEF", "GHXYKL", "MNXYQR"]);
 
         // 4. 驗證列塊貼上：將剛才複製的 "CD\nIJ\nOP" 貼入第 1 欄
-        editor.selection = Selection::block(
-            TextPosition::new(0, 1),
-            TextPosition::new(0, 1),
-            1,
-            1,
-        );
+        editor.selection = Selection::block(TextPosition::new(0, 1), TextPosition::new(0, 1), 1, 1);
         editor.paste_from_clipboard(false);
         assert_eq!(editor.lines, vec!["ACDBXYEF", "GIJHXYKL", "MOPNXYQR"]);
     }
@@ -1606,7 +1684,7 @@ mod tests {
     #[test]
     fn test_move_lines_up_and_down() {
         let mut editor = EditorState::from_text("Line A\nLine B\nLine C\nLine D");
-        
+
         // 游標在第 1 行 (Line B)
         editor.set_caret(1, 2);
         assert!(editor.move_lines_up());
@@ -1632,7 +1710,7 @@ mod tests {
     #[test]
     fn test_duplicate_lines() {
         let mut editor = EditorState::from_text("First\nSecond\nThird");
-        
+
         // 單行無選取複製
         editor.set_caret(1, 3);
         editor.duplicate_lines();
@@ -1642,13 +1720,16 @@ mod tests {
         // 多行選取複製
         editor.selection = Selection::new(TextPosition::new(0, 0), TextPosition::new(1, 6));
         editor.duplicate_lines();
-        assert_eq!(editor.lines, vec!["First", "Second", "First", "Second", "Second", "Third"]);
+        assert_eq!(
+            editor.lines,
+            vec!["First", "Second", "First", "Second", "Second", "Third"]
+        );
     }
 
     #[test]
     fn test_delete_lines() {
         let mut editor = EditorState::from_text("Row 1\nRow 2\nRow 3\nRow 4");
-        
+
         // 單行刪除
         editor.set_caret(1, 2);
         editor.delete_lines();
@@ -1670,7 +1751,7 @@ mod tests {
     #[test]
     fn test_move_home_smart() {
         let mut editor = EditorState::from_text("    let x = 10;");
-        
+
         // 游標在行末 (col 15)，第一次按 Home 應跳到第一個非空白字元 (col 4)
         editor.set_caret(0, 15);
         editor.move_home_smart(false);
@@ -1688,7 +1769,7 @@ mod tests {
     #[test]
     fn test_bookmarks_toggle_and_navigation() {
         let mut editor = EditorState::from_text("Line 0\nLine 1\nLine 2\nLine 3\nLine 4");
-        
+
         // 切換書籤
         editor.set_caret(1, 0);
         assert!(editor.toggle_bookmark()); // 新增 line 1
@@ -1889,7 +1970,11 @@ mod tests {
         let mut editor = EditorState::from_text("hello\nworld!");
         editor.set_caret(1, 3);
         let (vcol, char_pos, sel) = editor.status_info(0);
-        assert_eq!((vcol, char_pos, sel), (3, 9, 0), "前一行 5 字 + 1 換行 + 行內 3");
+        assert_eq!(
+            (vcol, char_pos, sel),
+            (3, 9, 0),
+            "前一行 5 字 + 1 換行 + 行內 3"
+        );
 
         // 同一游標與版本：沿用快取值
         assert_eq!(editor.status_info(0), (3, 9, 0));

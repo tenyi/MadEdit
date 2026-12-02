@@ -78,7 +78,11 @@ impl HexBuffer {
     /// 選取範圍 [start, end)
     pub fn selection(&self) -> Option<(usize, usize)> {
         let a = self.anchor?;
-        let (s, e) = if a <= self.caret { (a, self.caret) } else { (self.caret, a) };
+        let (s, e) = if a <= self.caret {
+            (a, self.caret)
+        } else {
+            (self.caret, a)
+        };
         // 游標所在位元組也算在選取內，與原版行為一致
         let e = (e + 1).min(self.len());
         (s < e).then_some((s, e))
@@ -136,8 +140,16 @@ impl HexBuffer {
         } else {
             (digit << 4) | (current & 0x0F)
         };
-        let replace_len = if caret < self.len() && (self.overwrite || self.low_nibble) { 1 } else { 0 };
-        let (caret_after, low_after) = if self.low_nibble { (caret + 1, false) } else { (caret, true) };
+        let replace_len = if caret < self.len() && (self.overwrite || self.low_nibble) {
+            1
+        } else {
+            0
+        };
+        let (caret_after, low_after) = if self.low_nibble {
+            (caret + 1, false)
+        } else {
+            (caret, true)
+        };
         self.anchor = None;
         self.apply(caret, replace_len, vec![value], caret_after);
         self.caret = caret_after.min(self.len());
@@ -156,7 +168,11 @@ impl HexBuffer {
             return;
         }
         let caret = self.caret;
-        let replace_len = if self.overwrite { bytes.len().min(self.len().saturating_sub(caret)) } else { 0 };
+        let replace_len = if self.overwrite {
+            bytes.len().min(self.len().saturating_sub(caret))
+        } else {
+            0
+        };
         self.apply(caret, replace_len, bytes.to_vec(), caret + bytes.len());
         self.low_nibble = false;
     }
@@ -213,7 +229,9 @@ impl HexBuffer {
     }
 
     pub fn undo(&mut self) -> bool {
-        let Some(edit) = self.undo.pop() else { return false };
+        let Some(edit) = self.undo.pop() else {
+            return false;
+        };
         self.data.delete(edit.offset, edit.new.len());
         self.data.insert(edit.offset, &edit.old);
         self.caret = edit.caret_before.min(self.len());
@@ -225,7 +243,9 @@ impl HexBuffer {
     }
 
     pub fn redo(&mut self) -> bool {
-        let Some(edit) = self.redo.pop() else { return false };
+        let Some(edit) = self.redo.pop() else {
+            return false;
+        };
         self.data.delete(edit.offset, edit.old.len());
         self.data.insert(edit.offset, &edit.new);
         self.caret = edit.caret_after.min(self.len());

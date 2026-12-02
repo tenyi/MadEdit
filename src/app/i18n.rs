@@ -48,13 +48,21 @@ fn catalog() -> &'static HashMap<&'static str, [&'static str; 9]> {
                 continue;
             }
             let parts: Vec<&str> = line.split('\t').collect();
-            assert!(parts.len() == 10, "messages.tsv 第 {} 行應有 10 欄，實際 {}", n + 1, parts.len());
+            assert!(
+                parts.len() == 10,
+                "messages.tsv 第 {} 行應有 10 欄，實際 {}",
+                n + 1,
+                parts.len()
+            );
             let mut cols = [""; 9];
             for (i, col) in parts[1..].iter().enumerate() {
                 cols[i] = col;
             }
             let key = parts[0];
-            assert!(map.insert(key, cols).is_none(), "messages.tsv 重複的鍵：{key}");
+            assert!(
+                map.insert(key, cols).is_none(),
+                "messages.tsv 重複的鍵：{key}"
+            );
         }
         map
     })
@@ -70,7 +78,8 @@ pub fn map_locale(raw: &str) -> Lang {
     }
     let primary = tag.split('-').next().unwrap_or("");
     if primary == "zh" {
-        if tag.contains("hant") || tag.contains("-tw") || tag.contains("-hk") || tag.contains("-mo") {
+        if tag.contains("hant") || tag.contains("-tw") || tag.contains("-hk") || tag.contains("-mo")
+        {
             return Lang::ZhTw;
         }
         return Lang::ZhCn;
@@ -90,7 +99,11 @@ pub fn map_locale(raw: &str) -> Lang {
 
 fn system_lang() -> Lang {
     static CELL: OnceLock<Lang> = OnceLock::new();
-    *CELL.get_or_init(|| sys_locale::get_locale().map(|s| map_locale(&s)).unwrap_or(Lang::En))
+    *CELL.get_or_init(|| {
+        sys_locale::get_locale()
+            .map(|s| map_locale(&s))
+            .unwrap_or(Lang::En)
+    })
 }
 
 pub fn resolve(choice: UiLanguage) -> Lang {
@@ -191,7 +204,10 @@ mod tests {
 
     #[test]
     fn traditional_chinese_uses_source_text() {
-        assert_eq!(translate(Lang::ZhTw, "menuNew", "新增檔案(&N)"), "新增檔案(&N)");
+        assert_eq!(
+            translate(Lang::ZhTw, "menuNew", "新增檔案(&N)"),
+            "新增檔案(&N)"
+        );
     }
 
     #[test]
@@ -202,7 +218,12 @@ mod tests {
     #[test]
     fn create_new_file_prompt_is_fully_translated() {
         // 「是否要建立新的檔案」的確認訊息必須有全部語系的譯文，且保留 {q} 佔位符
-        const KEYS: [&str; 4] = ["btn.create", "confirm.create_title", "confirm.create_body", "msg.created"];
+        const KEYS: [&str; 4] = [
+            "btn.create",
+            "confirm.create_title",
+            "confirm.create_body",
+            "msg.created",
+        ];
         const LANGS: [Lang; 9] = [
             Lang::En,
             Lang::ZhCn,
@@ -216,11 +237,17 @@ mod tests {
         ];
         for key in KEYS {
             for lang in LANGS {
-                assert!(!translate(lang, key, "").is_empty(), "{key} 缺少 {lang:?} 譯文");
+                assert!(
+                    !translate(lang, key, "").is_empty(),
+                    "{key} 缺少 {lang:?} 譯文"
+                );
             }
         }
         for lang in LANGS {
-            assert!(translate(lang, "confirm.create_body", "").contains("{q}"), "confirm.create_body 缺少 {{q}} 佔位符：{lang:?}");
+            assert!(
+                translate(lang, "confirm.create_body", "").contains("{q}"),
+                "confirm.create_body 缺少 {{q}} 佔位符：{lang:?}"
+            );
         }
     }
 
@@ -251,7 +278,10 @@ mod tests {
 
     #[test]
     fn every_markdown_preview_text_is_translated() {
-        let keys: Vec<_> = catalog().iter().filter(|(k, _)| k.starts_with("md.")).collect();
+        let keys: Vec<_> = catalog()
+            .iter()
+            .filter(|(k, _)| k.starts_with("md."))
+            .collect();
         assert!(!keys.is_empty());
         for (key, cols) in keys {
             assert!(cols.iter().all(|c| !c.is_empty()), "{key} 缺少譯文");

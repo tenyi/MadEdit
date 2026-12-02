@@ -3,7 +3,10 @@
 //! column whatever the language, with switches and segmented choices instead of checkboxes and
 //! radio buttons.
 
-use eframe::egui::{self, Align, Color32, Layout, Response, RichText, Role, Sense, TextStyle, TextWrapMode, Ui, WidgetInfo, WidgetText};
+use eframe::egui::{
+    self, Align, Color32, Layout, Response, RichText, Role, Sense, TextStyle, TextWrapMode, Ui,
+    WidgetInfo, WidgetText,
+};
 
 /// Accent colour shared with the dialogs' primary buttons.
 pub const ACCENT: Color32 = Color32::from_rgb(37, 99, 235);
@@ -17,6 +20,37 @@ pub fn icon_button(ui: &mut Ui, button: egui::Button<'_>, tip: &str, name: &str)
     let response = ui.add(button).on_hover_text(tip);
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), name));
     response
+}
+
+/// Red of a hovered "remove" or "close" glyph.
+pub const REMOVE_HOVER: Color32 = Color32::from_rgb(232, 17, 35);
+
+/// The × that closes or removes one row of a list: frameless and as tall as the row's
+/// controls, weak until hovered and red while hovered, like the find window's close button.
+/// `tip` is its tooltip and `name` its screen reader name, which should include the item.
+pub fn remove_button(ui: &mut Ui, tip: &str, name: &str) -> Response {
+    let side = ui.spacing().interact_size.y;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(side, side), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), name));
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.visuals();
+        let color = if response.hovered() {
+            ui.painter()
+                .rect_filled(rect.shrink(2.0), 5.0, visuals.widgets.hovered.weak_bg_fill);
+            REMOVE_HOVER
+        } else {
+            visuals.weak_text_color()
+        };
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "×",
+            egui::FontId::proportional(16.0),
+            color,
+        );
+        focus_ring(ui, &response, rect.shrink(2.0), 5.0, ACCENT);
+    }
+    response.on_hover_text(tip)
 }
 
 /// The glyph of a Windows caption button (title-bar minimize / maximize / close).
@@ -60,7 +94,10 @@ pub fn caption_button(ui: &mut Ui, icon: CaptionIcon, tip: &str, name: &str) -> 
         let c = rect.center();
         match icon {
             CaptionIcon::Minimize => {
-                painter.line_segment([c + egui::vec2(-5.0, 0.0), c + egui::vec2(5.0, 0.0)], stroke);
+                painter.line_segment(
+                    [c + egui::vec2(-5.0, 0.0), c + egui::vec2(5.0, 0.0)],
+                    stroke,
+                );
             }
             CaptionIcon::Maximize => {
                 painter.rect_stroke(
@@ -98,20 +135,50 @@ pub fn caption_button(ui: &mut Ui, icon: CaptionIcon, tip: &str, name: &str) -> 
 }
 
 /// Outlines text fields and other inputs drawn in `ui`, which would otherwise vanish into the
-/// light theme's panels and cards, and gives dark fields a softer fill than near-black.
+/// light theme's panels and cards. (Their softer dark fill is part of the app-wide theme.)
 pub fn outline_fields(ui: &mut Ui) {
     let visuals = ui.visuals_mut();
     visuals.widgets.inactive.bg_stroke = visuals.widgets.noninteractive.bg_stroke;
-    if visuals.dark_mode {
-        visuals.text_edit_bg_color = Some(Color32::from_gray(24));
-    }
 }
 
-/// A small on/off button such as a search option ("Aa" for match case): accent-filled while
-/// on, with `name` as its tooltip and screen reader name.
+/// Minimum width of a number field, so a column of them shares one left edge whatever the
+/// number of digits.
+pub const NUMBER_WIDTH: f32 = 64.0;
+
+/// A number field (drag or click to type) drawn like a text field: field fill and outline
+/// rather than a button's, and at least [`NUMBER_WIDTH`] wide.
+pub fn number_field(ui: &mut Ui, value: egui::DragValue<'_>) -> Response {
+    ui.scope(|ui| {
+        let fill = ui.visuals().text_edit_bg_color();
+        let widgets = &mut ui.visuals_mut().widgets;
+        for state in [
+            &mut widgets.inactive,
+            &mut widgets.hovered,
+            &mut widgets.active,
+        ] {
+            state.bg_fill = fill;
+            state.weak_bg_fill = fill;
+        }
+        let size = egui::vec2(NUMBER_WIDTH, ui.spacing().interact_size.y);
+        ui.add(value.min_size(size))
+    })
+    .inner
+}
+
+/// A small on/off button such as a search option ("Aa" for match case): an accent tint,
+/// border and text while on, kept quieter than a solid primary button beside it, with `name`
+/// as its tooltip and screen reader name.
 pub fn toggle_chip(ui: &mut Ui, on: &mut bool, text: &str, name: &str) -> Response {
-    let galley = WidgetText::from(text).into_galley(ui, Some(TextWrapMode::Extend), f32::INFINITY, TextStyle::Button);
-    let size = egui::vec2((galley.size().x + 12.0).max(26.0), ui.spacing().interact_size.y.max(22.0));
+    let galley = WidgetText::from(text).into_galley(
+        ui,
+        Some(TextWrapMode::Extend),
+        f32::INFINITY,
+        TextStyle::Button,
+    );
+    let size = egui::vec2(
+        (galley.size().x + 12.0).max(26.0),
+        ui.spacing().interact_size.y.max(22.0),
+    );
     let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
     if response.clicked() {
         *on = !*on;
@@ -121,14 +188,37 @@ pub fn toggle_chip(ui: &mut Ui, on: &mut bool, text: &str, name: &str) -> Respon
     if ui.is_rect_visible(rect) {
         let visuals = ui.visuals();
         let color = if *on {
-            ui.painter().rect_filled(rect, 5.0, ACCENT);
-            Color32::WHITE
+            // Blue text on a dark panel needs a lighter blue to stay readable.
+            let accent = if visuals.dark_mode {
+                Color32::from_rgb(96, 165, 250)
+            } else {
+                ACCENT
+            };
+            ui.painter().rect(
+                rect,
+                5.0,
+                ACCENT.gamma_multiply(0.18),
+                egui::Stroke::new(1.0, accent),
+                egui::StrokeKind::Inside,
+            );
+            accent
         } else {
-            let fill = if response.hovered() { visuals.widgets.hovered.weak_bg_fill } else { Color32::TRANSPARENT };
-            ui.painter().rect(rect, 5.0, fill, visuals.widgets.noninteractive.bg_stroke, egui::StrokeKind::Inside);
+            let fill = if response.hovered() {
+                visuals.widgets.hovered.weak_bg_fill
+            } else {
+                Color32::TRANSPARENT
+            };
+            ui.painter().rect(
+                rect,
+                5.0,
+                fill,
+                visuals.widgets.noninteractive.bg_stroke,
+                egui::StrokeKind::Inside,
+            );
             visuals.widgets.inactive.fg_stroke.color
         };
-        ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
+        ui.painter()
+            .galley(rect.center() - galley.size() / 2.0, galley, color);
         focus_ring(ui, &response, rect, 5.0, ACCENT);
     }
     response.on_hover_text(name)
@@ -136,7 +226,10 @@ pub fn toggle_chip(ui: &mut Ui, on: &mut bool, text: &str, name: &str) -> Respon
 
 /// A filter box across the row with a magnifier in front, for the lists in dialogs.
 pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str) -> Response {
-    let edit = egui::TextEdit::singleline(text).hint_text(hint.to_owned()).prefix(RichText::new("🔍").weak()).desired_width(f32::INFINITY);
+    let edit = egui::TextEdit::singleline(text)
+        .hint_text(hint.to_owned())
+        .prefix(RichText::new("🔍").weak())
+        .desired_width(f32::INFINITY);
     ui.add(edit)
 }
 
@@ -159,18 +252,33 @@ pub struct ScrollEdit {
 ///
 /// The box paints its own caret: as tall as the text row and thin, where the edit's is a row
 /// plus a margin tall and two points wide (see [`paint_caret`]).
-pub fn scrolling_text_edit(ui: &mut Ui, id_salt: &'static str, id: egui::Id, text: &mut String, hint: &str, rows: usize, return_key: Option<egui::KeyboardShortcut>) -> ScrollEdit {
+pub fn scrolling_text_edit(
+    ui: &mut Ui,
+    id_salt: &'static str,
+    id: egui::Id,
+    text: &mut String,
+    hint: &str,
+    rows: usize,
+    return_key: Option<egui::KeyboardShortcut>,
+) -> ScrollEdit {
     let pad = egui::vec2(6.0, 4.0);
     const EXTRA_HEIGHT: f32 = 16.0;
     let height = ui.text_style_height(&TextStyle::Body) * rows as f32 + 2.0 * pad.y + EXTRA_HEIGHT;
-    let rect = egui::Rect::from_min_size(egui::pos2(ui.max_rect().left(), ui.cursor().top()), egui::vec2(ui.max_rect().width(), height));
-    // The edit draws neither a background nor a frame of its own.
-    ui.painter().rect_filled(rect, 6.0, ui.visuals().extreme_bg_color);
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(ui.max_rect().left(), ui.cursor().top()),
+        egui::vec2(ui.max_rect().width(), height),
+    );
+    // The edit draws neither a background nor a frame of its own: filled like a text field.
+    ui.painter()
+        .rect_filled(rect, 6.0, ui.visuals().text_edit_bg_color());
     // Reserve the row: a child UI does not advance the parent cursor, so whatever follows would stack on top.
     ui.allocate_exact_size(rect.size(), Sense::hover());
     let inner = rect.shrink2(pad);
     let mut viewport = ui.new_child(
-        egui::UiBuilder::new().id_salt(format!("{id_salt}-viewport")).max_rect(inner).layout(Layout::top_down(Align::LEFT)),
+        egui::UiBuilder::new()
+            .id_salt(format!("{id_salt}-viewport"))
+            .max_rect(inner)
+            .layout(Layout::top_down(Align::LEFT)),
     );
     let caret_color = ui.visuals().text_cursor.stroke.color;
     let out = egui::ScrollArea::vertical()
@@ -204,7 +312,10 @@ pub fn scrolling_text_edit(ui: &mut Ui, id_salt: &'static str, id: egui::Id, tex
             out
         })
         .inner;
-    ScrollEdit { rect, response: out.response.response }
+    ScrollEdit {
+        rect,
+        response: out.response.response,
+    }
 }
 
 /// Width of the caret that [`scrolling_text_edit`] paints.
@@ -232,7 +343,9 @@ fn composition_change(events: &[egui::Event]) -> Option<bool> {
     events.iter().rev().find_map(|e| match e {
         egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => Some(!text.is_empty()),
         // The edit ignores a committed line break, so it ends no composition here either.
-        egui::Event::Ime(egui::ImeEvent::Commit(text)) if text != "\n" && text != "\r" => Some(false),
+        egui::Event::Ime(egui::ImeEvent::Commit(text)) if text != "\n" && text != "\r" => {
+            Some(false)
+        }
         _ => None,
     })
 }
@@ -247,11 +360,18 @@ struct CaretSince {
 /// Paints the caret of `out` in place of the edit's own: as tall as the text row and no
 /// taller, thin, blinking with the style's rhythm. Skipped while the box has no focus or the
 /// viewport is unfocused, exactly like the edit's.
-fn paint_caret(ui: &Ui, id: egui::Id, out: &egui::widgets::text_edit::TextEditOutput, color: Color32) {
+fn paint_caret(
+    ui: &Ui,
+    id: egui::Id,
+    out: &egui::widgets::text_edit::TextEditOutput,
+    color: Color32,
+) {
     if !out.response.has_focus() || !ui.input(|i| i.focused) {
         return;
     }
-    let Some(range) = out.cursor_range else { return };
+    let Some(range) = out.cursor_range else {
+        return;
+    };
     let now = ui.input(|i| i.time);
     let key = id.with("caret");
     let mut since = now;
@@ -262,7 +382,15 @@ fn paint_caret(ui: &Ui, id: egui::Id, out: &egui::widgets::text_edit::TextEditOu
     {
         since = prev.since;
     }
-    ui.ctx().data_mut(|d| d.insert_temp(key, CaretSince { range: Some(range), since }));
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            key,
+            CaretSince {
+                range: Some(range),
+                since,
+            },
+        )
+    });
     let cursor = &ui.visuals().text_cursor;
     if cursor.blink {
         let cycle = (cursor.on_duration + cursor.off_duration) as f64;
@@ -274,7 +402,10 @@ fn paint_caret(ui: &Ui, id: egui::Id, out: &egui::widgets::text_edit::TextEditOu
     let row = out.galley.pos_from_cursor(range.primary);
     let x = out.galley_pos.x + row.center().x - out.galley.rect.left();
     let top = egui::pos2(x, out.galley_pos.y + row.top());
-    ui.painter().line_segment([top, egui::pos2(x, top.y + row.height())], egui::Stroke::new(CARET_WIDTH, color));
+    ui.painter().line_segment(
+        [top, egui::pos2(x, top.y + row.height())],
+        egui::Stroke::new(CARET_WIDTH, color),
+    );
 }
 
 /// The outline of a text box drawn by [`scrolling_text_edit`], on its viewport: red while
@@ -291,14 +422,21 @@ pub fn field_border(ui: &Ui, field: &ScrollEdit, invalid: bool) {
     } else {
         visuals.widgets.noninteractive.bg_stroke
     };
-    ui.painter().rect_stroke(field.rect, 6.0, border, egui::StrokeKind::Inside);
+    ui.painter()
+        .rect_stroke(field.rect, 6.0, border, egui::StrokeKind::Inside);
 }
 
 /// A shortcut such as "Ctrl+S" drawn as a key cap.
 pub fn keycap(ui: &mut Ui, keys: &str) -> Response {
     let visuals = ui.visuals();
-    let frame = egui::Frame::new().fill(visuals.extreme_bg_color).stroke(visuals.widgets.noninteractive.bg_stroke).corner_radius(4.0).inner_margin(egui::Margin::symmetric(6, 1));
-    frame.show(ui, |ui| ui.label(RichText::new(keys).monospace())).inner
+    let frame = egui::Frame::new()
+        .fill(visuals.text_edit_bg_color())
+        .stroke(visuals.widgets.noninteractive.bg_stroke)
+        .corner_radius(4.0)
+        .inner_margin(egui::Margin::symmetric(6, 1));
+    frame
+        .show(ui, |ui| ui.label(RichText::new(keys).monospace()))
+        .inner
 }
 
 /// The label without its trailing colon; rows separate label and value by position instead.
@@ -307,19 +445,29 @@ pub fn bare(label: &str) -> &str {
 }
 
 /// A row's label in one colour whether or not it is clickable (clickable labels would
-/// otherwise be drawn brighter than plain ones).
-fn row_label(ui: &Ui, label: &str) -> RichText {
+/// otherwise be drawn brighter than plain ones). Field labels outside a card use it too.
+pub fn row_label(ui: &Ui, label: &str) -> RichText {
     RichText::new(bare(label)).color(ui.visuals().widgets.inactive.fg_stroke.color)
 }
 
-/// A rounded card of rows, with an optional heading above it (pass "" for none).
+/// Space between a card and whatever comes before it.
+pub const SECTION_GAP: f32 = 12.0;
+
+/// A rounded card of rows, with an optional heading above it (pass "" for none). The gap from
+/// the content before it comes first, and none follows the card, so the last card of a dialog
+/// sits as close to the footer as the first one sits to the title.
 pub fn section(ui: &mut Ui, title: &str, add_rows: impl FnOnce(&mut Section)) {
+    // Nothing above it yet in this `Ui`: the first card needs no gap.
+    if ui.min_rect().height() > 0.0 {
+        ui.add_space(SECTION_GAP);
+    }
     if !title.is_empty() {
         ui.label(RichText::new(bare(title)).strong());
         ui.add_space(2.0);
     }
-    card(ui, egui::Margin::symmetric(12, 2), |ui| add_rows(&mut Section { ui }));
-    ui.add_space(12.0);
+    card(ui, egui::Margin::symmetric(12, 2), |ui| {
+        add_rows(&mut Section { ui })
+    });
 }
 
 /// The rounded, faintly filled box behind a group of settings or a list, as wide as the space.
@@ -330,8 +478,17 @@ pub fn card<R>(ui: &mut Ui, margin: egui::Margin, add: impl FnOnce(&mut Ui) -> R
 
 /// A card with its own border, for example one that lights up while the editor inside it has
 /// keyboard focus.
-pub fn card_with_stroke<R>(ui: &mut Ui, margin: egui::Margin, stroke: egui::Stroke, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let frame = egui::Frame::new().fill(ui.visuals().faint_bg_color).stroke(stroke).corner_radius(8.0).inner_margin(margin);
+pub fn card_with_stroke<R>(
+    ui: &mut Ui,
+    margin: egui::Margin,
+    stroke: egui::Stroke,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let frame = egui::Frame::new()
+        .fill(ui.visuals().faint_bg_color)
+        .stroke(stroke)
+        .corner_radius(8.0)
+        .inner_margin(margin);
     frame
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -349,12 +506,16 @@ impl Section<'_> {
     /// label is shortened with "…" (full text on hover) rather than pushing the control away.
     pub fn row<R>(&mut self, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
         let size = egui::vec2(self.ui.available_width(), ROW_HEIGHT);
-        let inner = self.ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
-            ui.set_min_height(ROW_HEIGHT);
-            let r = add(ui);
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(row_label(ui, label)).truncate()));
-            r
-        });
+        let inner =
+            self.ui
+                .allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+                    ui.set_min_height(ROW_HEIGHT);
+                    let r = add(ui);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(row_label(ui, label)).truncate())
+                    });
+                    r
+                });
         inner.inner
     }
 
@@ -363,40 +524,74 @@ impl Section<'_> {
         self.toggle_with(label, on, |_| {})
     }
 
+    /// Like `toggle`, dimmed and inactive unless `enabled` (an option that only applies to
+    /// some other choice, such as uppercase digits for hexadecimal).
+    pub fn toggle_if(&mut self, enabled: bool, label: &str, on: &mut bool) -> Response {
+        self.ui
+            .add_enabled_ui(enabled, |ui| Section { ui }.toggle(label, on))
+            .inner
+    }
+
     /// Like `toggle`, with extra controls left of the switch that are enabled only while it is
     /// on (for example the auto-save interval).
-    pub fn toggle_with(&mut self, label: &str, on: &mut bool, extra: impl FnOnce(&mut Ui)) -> Response {
+    pub fn toggle_with(
+        &mut self,
+        label: &str,
+        on: &mut bool,
+        extra: impl FnOnce(&mut Ui),
+    ) -> Response {
         let size = egui::vec2(self.ui.available_width(), ROW_HEIGHT);
-        let inner = self.ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
-            ui.set_min_height(ROW_HEIGHT);
-            // Reserved first so the hover background is painted under the row's widgets.
-            let background = ui.painter().add(egui::Shape::Noop);
-            // Registered before the row's widgets so they stay on top and keep their own clicks;
-            // not focusable, so Tab still stops only at the switch.
-            let row = ui.interact(ui.max_rect(), ui.unique_id().with("row"), Sense::CLICK);
-            let mut response = switch(ui, on, bare(label));
-            ui.add_enabled_ui(*on, extra);
-            // Not selectable: a selectable label would take the click meant for the row.
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(row_label(ui, label)).truncate().selectable(false)));
-            if row.clicked() {
-                *on = !*on;
-                response.mark_changed();
-            }
-            // The whole row is a click target, so show its extent while the pointer is on it.
-            // Widened into the card's side padding so the label does not touch the edge.
-            if ui.is_enabled() && ui.rect_contains_pointer(ui.max_rect()) {
-                let rect = ui.max_rect().expand2(egui::vec2(6.0, 0.0));
-                ui.painter().set(background, egui::Shape::rect_filled(rect, 6.0, ui.visuals().widgets.hovered.weak_bg_fill));
-            }
-            response
-        });
+        let inner =
+            self.ui
+                .allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+                    ui.set_min_height(ROW_HEIGHT);
+                    // Reserved first so the hover background is painted under the row's widgets.
+                    let background = ui.painter().add(egui::Shape::Noop);
+                    // Registered before the row's widgets so they stay on top and keep their own clicks;
+                    // not focusable, so Tab still stops only at the switch.
+                    let row = ui.interact(ui.max_rect(), ui.unique_id().with("row"), Sense::CLICK);
+                    let mut response = switch(ui, on, bare(label));
+                    ui.add_enabled_ui(*on, extra);
+                    // Not selectable: a selectable label would take the click meant for the row.
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(row_label(ui, label))
+                                .truncate()
+                                .selectable(false),
+                        )
+                    });
+                    if row.clicked() {
+                        *on = !*on;
+                        response.mark_changed();
+                    }
+                    // The whole row is a click target, so show its extent while the pointer is on it.
+                    // Widened into the card's side padding so the label does not touch the edge.
+                    if ui.is_enabled() && ui.rect_contains_pointer(ui.max_rect()) {
+                        let rect = ui.max_rect().expand2(egui::vec2(6.0, 0.0));
+                        ui.painter().set(
+                            background,
+                            egui::Shape::rect_filled(
+                                rect,
+                                6.0,
+                                ui.visuals().widgets.hovered.weak_bg_fill,
+                            ),
+                        );
+                    }
+                    response
+                });
         inner.inner
     }
 
     /// Dimmed explanatory text under the previous row.
     pub fn note(&mut self, text: &str) {
-        self.ui.add(egui::Label::new(RichText::new(text).weak()).wrap());
+        self.ui
+            .add(egui::Label::new(RichText::new(text).weak()).wrap());
         self.ui.add_space(4.0);
+    }
+
+    /// Extra space between two rows, to set a row apart from the ones above it.
+    pub fn space(&mut self, height: f32) {
+        self.ui.add_space(height);
     }
 
     /// Free-form content spanning the card's width, such as a row of text fields.
@@ -418,7 +613,11 @@ pub fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     response.widget_info(|| WidgetInfo::selected(Role::Switch, ui.is_enabled(), *on, label));
     if ui.is_rect_visible(rect) {
         let t = ui.ctx().animate_bool_responsive(response.id, *on);
-        let off = if ui.visuals().dark_mode { Color32::from_gray(85) } else { Color32::from_gray(190) };
+        let off = if ui.visuals().dark_mode {
+            Color32::from_gray(85)
+        } else {
+            Color32::from_gray(190)
+        };
         // A disabled Ui already fades everything it paints.
         let mut fill = off.lerp_to_gamma(ACCENT, t);
         if response.hovered() {
@@ -427,16 +626,42 @@ pub fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
         let radius = rect.height() / 2.0;
         ui.painter().rect_filled(rect, radius, fill);
         let x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), t);
-        ui.painter().circle_filled(egui::pos2(x, rect.center().y), radius - 3.0, Color32::WHITE);
+        ui.painter()
+            .circle_filled(egui::pos2(x, rect.center().y), radius - 3.0, Color32::WHITE);
         focus_ring(ui, &response, rect, radius, ACCENT);
     }
     response
 }
 
+/// A switch with its label to the right, both of which flip it, for a single option outside a
+/// card row (such as "In selection only" beside the find window's buttons).
+pub fn switch_label(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
+    ui.horizontal(|ui| {
+        let mut response = switch(ui, on, bare(label));
+        let text = ui.add(
+            egui::Label::new(row_label(ui, label))
+                .truncate()
+                .selectable(false)
+                .sense(Sense::click()),
+        );
+        if text.clicked() {
+            *on = !*on;
+            response.mark_changed();
+        }
+        response
+    })
+    .inner
+}
+
 /// Outline for a custom widget that has keyboard focus, so Tab never lands on an invisible stop.
 fn focus_ring(ui: &Ui, response: &Response, rect: egui::Rect, radius: f32, color: Color32) {
     if response.has_focus() {
-        ui.painter().rect_stroke(rect.expand(2.0), radius + 2.0, egui::Stroke::new(2.0, color), egui::StrokeKind::Outside);
+        ui.painter().rect_stroke(
+            rect.expand(2.0),
+            radius + 2.0,
+            egui::Stroke::new(2.0, color),
+            egui::StrokeKind::Outside,
+        );
     }
 }
 
@@ -444,34 +669,62 @@ fn focus_ring(ui: &Ui, response: &Response, rect: egui::Rect, radius: f32, color
 /// Each choice reports itself as a radio button to assistive technology.
 pub fn segmented<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, choices: &[(T, &str)]) {
     let visuals = ui.visuals().clone();
-    egui::Frame::new().fill(visuals.extreme_bg_color).stroke(visuals.widgets.noninteractive.bg_stroke).corner_radius(7.0).inner_margin(2).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        // Rows lay controls out right to left; keep the choices in reading order anyway.
-        let rtl = ui.layout().prefer_right_to_left();
-        ui.horizontal(|ui| {
-            let ordered: Vec<_> = if rtl { choices.iter().rev().collect() } else { choices.iter().collect() };
-            for (choice, text) in ordered {
-                let selected = *value == *choice;
-                let galley = WidgetText::from(*text).into_galley(ui, Some(TextWrapMode::Extend), f32::INFINITY, TextStyle::Button);
-                let (rect, response) = ui.allocate_exact_size(galley.size() + egui::vec2(20.0, 8.0), Sense::click());
-                if response.clicked() {
-                    *value = choice.clone();
-                }
-                response.widget_info(|| WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), selected, *text));
-                let color = if selected {
-                    ui.painter().rect_filled(rect, 5.0, ACCENT);
-                    Color32::WHITE
+    egui::Frame::new()
+        .fill(visuals.text_edit_bg_color())
+        .stroke(visuals.widgets.noninteractive.bg_stroke)
+        .corner_radius(7.0)
+        .inner_margin(2)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            // Rows lay controls out right to left; keep the choices in reading order anyway.
+            let rtl = ui.layout().prefer_right_to_left();
+            ui.horizontal(|ui| {
+                let ordered: Vec<_> = if rtl {
+                    choices.iter().rev().collect()
                 } else {
-                    if response.hovered() {
-                        ui.painter().rect_filled(rect, 5.0, visuals.widgets.hovered.weak_bg_fill);
-                    }
-                    visuals.widgets.inactive.fg_stroke.color
+                    choices.iter().collect()
                 };
-                ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
-                focus_ring(ui, &response, rect, 5.0, ACCENT);
-            }
+                for (choice, text) in ordered {
+                    let selected = *value == *choice;
+                    // Same text style as egui buttons and combo boxes, so the whole control
+                    // (choices, 2 px margin and 1 px border) is exactly as tall as they are.
+                    let galley = WidgetText::from(*text).into_galley(
+                        ui,
+                        Some(TextWrapMode::Extend),
+                        f32::INFINITY,
+                        TextStyle::Body,
+                    );
+                    let spacing = ui.spacing();
+                    let control_h = (galley.size().y + 2.0 * spacing.button_padding.y)
+                        .max(spacing.interact_size.y);
+                    let inset = 2.0 * (2.0 + visuals.widgets.noninteractive.bg_stroke.width);
+                    let size = egui::vec2(galley.size().x + 20.0, control_h - inset);
+                    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                    if response.clicked() {
+                        *value = choice.clone();
+                    }
+                    response.widget_info(|| {
+                        WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), selected, *text)
+                    });
+                    let color = if selected {
+                        ui.painter().rect_filled(rect, 5.0, ACCENT);
+                        Color32::WHITE
+                    } else {
+                        if response.hovered() {
+                            ui.painter().rect_filled(
+                                rect,
+                                5.0,
+                                visuals.widgets.hovered.weak_bg_fill,
+                            );
+                        }
+                        visuals.widgets.inactive.fg_stroke.color
+                    };
+                    ui.painter()
+                        .galley(rect.center() - galley.size() / 2.0, galley, color);
+                    focus_ring(ui, &response, rect, 5.0, ACCENT);
+                }
+            });
         });
-    });
 }
 
 /// One icon in an [`icon_choices`] group.
@@ -506,7 +759,11 @@ pub fn icon_choices(ui: &mut Ui, choices: &[IconChoice<'_>]) -> Option<usize> {
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 1.0;
             ui.horizontal(|ui| {
-                let order: Vec<usize> = if rtl { (0..choices.len()).rev().collect() } else { (0..choices.len()).collect() };
+                let order: Vec<usize> = if rtl {
+                    (0..choices.len()).rev().collect()
+                } else {
+                    (0..choices.len()).collect()
+                };
                 for index in order {
                     let choice = &choices[index];
                     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
@@ -514,7 +771,14 @@ pub fn icon_choices(ui: &mut Ui, choices: &[IconChoice<'_>]) -> Option<usize> {
                     if response.clicked() {
                         picked = Some(index);
                     }
-                    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), choice.selected, &choice.name));
+                    response.widget_info(|| {
+                        WidgetInfo::selected(
+                            Role::RadioButton,
+                            ui.is_enabled(),
+                            choice.selected,
+                            &choice.name,
+                        )
+                    });
                     let response = response.on_hover_text(choice.tip.as_str());
                     if ui.is_rect_visible(rect) {
                         let radius = 4.0;
@@ -522,12 +786,24 @@ pub fn icon_choices(ui: &mut Ui, choices: &[IconChoice<'_>]) -> Option<usize> {
                             // A soft accent fill keeps a colourful icon legible; the stroke marks
                             // the current choice even when the pointer is elsewhere.
                             let tint = if visuals.dark_mode { 0.45 } else { 0.22 };
-                            ui.painter().rect_filled(rect, radius, ACCENT.gamma_multiply(tint));
-                            ui.painter().rect_stroke(rect, radius, egui::Stroke::new(1.5, ACCENT), egui::StrokeKind::Inside);
+                            ui.painter()
+                                .rect_filled(rect, radius, ACCENT.gamma_multiply(tint));
+                            ui.painter().rect_stroke(
+                                rect,
+                                radius,
+                                egui::Stroke::new(1.5, ACCENT),
+                                egui::StrokeKind::Inside,
+                            );
                         } else if response.hovered() {
-                            ui.painter().rect_filled(rect, radius, visuals.widgets.hovered.weak_bg_fill);
+                            ui.painter().rect_filled(
+                                rect,
+                                radius,
+                                visuals.widgets.hovered.weak_bg_fill,
+                            );
                         }
-                        choice.image.paint_at(ui, egui::Rect::from_center_size(rect.center(), icon));
+                        choice
+                            .image
+                            .paint_at(ui, egui::Rect::from_center_size(rect.center(), icon));
                         focus_ring(ui, &response, rect, radius, ACCENT);
                     }
                 }
@@ -541,29 +817,100 @@ pub fn nav_item(ui: &mut Ui, selected: bool, text: &str) -> Response {
     list_row(ui, Role::Tab, selected, text, "")
 }
 
-/// A full-width selectable row: `text` at the left, `detail` (such as shortcut keys) dimmed at
-/// the right. Both are shortened with "…" when the row is narrow.
+/// A full-width selectable row: `text` at the left, `detail` (such as a folder) dimmed at the
+/// right in the interface font. Both are shortened with "…" when the row is narrow.
 pub fn list_row(ui: &mut Ui, role: Role, selected: bool, text: &str, detail: &str) -> Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), Sense::click());
+    styled_list_row(ui, role, selected, false, text, detail, false)
+}
+
+/// Like [`list_row`], with the text dimmed when `faded` (such as a file that no longer exists),
+/// unless the row is selected.
+pub fn faded_list_row(
+    ui: &mut Ui,
+    role: Role,
+    selected: bool,
+    faded: bool,
+    text: &str,
+    detail: &str,
+) -> Response {
+    styled_list_row(ui, role, selected, faded, text, detail, false)
+}
+
+/// Like [`list_row`], with `keys` (a shortcut such as "Ctrl+S") in the code font at the right.
+pub fn key_row(ui: &mut Ui, role: Role, selected: bool, text: &str, keys: &str) -> Response {
+    styled_list_row(ui, role, selected, false, text, keys, true)
+}
+
+fn styled_list_row(
+    ui: &mut Ui,
+    role: Role,
+    selected: bool,
+    faded: bool,
+    text: &str,
+    detail: &str,
+    monospace: bool,
+) -> Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), Sense::click());
     response.widget_info(|| WidgetInfo::selected(role, ui.is_enabled(), selected, text));
     if ui.is_rect_visible(rect) {
         let visuals = ui.visuals();
         if selected {
             ui.painter().rect_filled(rect, 6.0, ACCENT);
         } else if response.hovered() {
-            ui.painter().rect_filled(rect, 6.0, visuals.widgets.hovered.weak_bg_fill);
+            ui.painter()
+                .rect_filled(rect, 6.0, visuals.widgets.hovered.weak_bg_fill);
         }
-        let color = if selected { Color32::WHITE } else { visuals.widgets.inactive.fg_stroke.color };
+        let color = if selected {
+            Color32::WHITE
+        } else if faded {
+            visuals.weak_text_color()
+        } else {
+            visuals.widgets.inactive.fg_stroke.color
+        };
         let inner = rect.shrink2(egui::vec2(10.0, 0.0));
         let mut text_width = inner.width();
         if !detail.is_empty() {
-            let detail = WidgetText::from(RichText::new(detail).monospace()).into_galley(ui, Some(TextWrapMode::Truncate), inner.width() * 0.45, TextStyle::Monospace);
+            let style = if monospace {
+                TextStyle::Monospace
+            } else {
+                TextStyle::Body
+            };
+            let detail = WidgetText::from(RichText::new(detail).text_style(style.clone()))
+                .into_galley(
+                    ui,
+                    Some(TextWrapMode::Truncate),
+                    inner.width() * 0.45,
+                    style,
+                );
             text_width -= detail.size().x + 8.0;
-            let dim = if selected { Color32::WHITE.gamma_multiply(0.8) } else { visuals.weak_text_color() };
-            ui.painter().galley(egui::pos2(inner.right() - detail.size().x, rect.center().y - detail.size().y / 2.0), detail, dim);
+            let dim = if selected {
+                Color32::WHITE.gamma_multiply(0.8)
+            } else if faded {
+                visuals.weak_text_color().gamma_multiply(0.6)
+            } else {
+                visuals.weak_text_color()
+            };
+            ui.painter().galley(
+                egui::pos2(
+                    inner.right() - detail.size().x,
+                    rect.center().y - detail.size().y / 2.0,
+                ),
+                detail,
+                dim,
+            );
         }
-        let galley = WidgetText::from(text).into_galley(ui, Some(TextWrapMode::Truncate), text_width.max(0.0), TextStyle::Body);
-        ui.painter().galley(egui::pos2(inner.left(), rect.center().y - galley.size().y / 2.0), galley, color);
+        let galley = WidgetText::from(text).into_galley(
+            ui,
+            Some(TextWrapMode::Truncate),
+            text_width.max(0.0),
+            TextStyle::Body,
+        );
+        ui.painter().galley(
+            egui::pos2(inner.left(), rect.center().y - galley.size().y / 2.0),
+            galley,
+            color,
+        );
         // Inset, as the list's scroll area would clip a ring drawn outside the row; white on
         // the accent fill of the selected row.
         focus_ring(ui, &response, rect.shrink(4.0), 3.0, color);
@@ -589,7 +936,11 @@ const TAB_TOP_RADIUS: u8 = 6;
 /// slightly darker strip (derived from the panel fill) so the selected tab stands out.
 pub fn tab_strip_bg(ui: &Ui) -> Color32 {
     let fill = ui.visuals().panel_fill;
-    if ui.visuals().dark_mode { fill } else { fill.gamma_multiply(0.95) }
+    if ui.visuals().dark_mode {
+        fill
+    } else {
+        fill.gamma_multiply(0.95)
+    }
 }
 
 /// A flat tab attached to the pane below it, in the style of Windows 11 Explorer / UltraEdit:
@@ -616,10 +967,21 @@ pub fn flat_tab(
 ) -> FlatTab {
     let visuals = ui.visuals().clone();
     let font = TextStyle::Button.resolve(ui.style());
-    let color = if selected { visuals.strong_text_color() } else { visuals.text_color() };
-    let measured = ui.painter().layout_no_wrap(label.to_string(), font.clone(), color);
-    let close_space = if close_name.is_some() { TAB_CLOSE_SIZE + 6.0 } else { 0.0 };
-    let width = (measured.size().x.min(TAB_MAX_TEXT) + TAB_PAD * 2.0 + close_space).max(TAB_MIN_WIDTH);
+    let color = if selected {
+        visuals.strong_text_color()
+    } else {
+        visuals.text_color()
+    };
+    let measured = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), color);
+    let close_space = if close_name.is_some() {
+        TAB_CLOSE_SIZE + 6.0
+    } else {
+        0.0
+    };
+    let width =
+        (measured.size().x.min(TAB_MAX_TEXT) + TAB_PAD * 2.0 + close_space).max(TAB_MIN_WIDTH);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, TAB_HEIGHT), Sense::hover());
     let close_rect = close_name.map(|_| {
         egui::Rect::from_center_size(
@@ -627,7 +989,9 @@ pub fn flat_tab(
             egui::vec2(TAB_CLOSE_SIZE, TAB_CLOSE_SIZE),
         )
     });
-    let body_rect = close_rect.map_or(rect, |close| egui::Rect::from_min_max(rect.min, egui::pos2(close.left() - 2.0, rect.bottom())));
+    let body_rect = close_rect.map_or(rect, |close| {
+        egui::Rect::from_min_max(rect.min, egui::pos2(close.left() - 2.0, rect.bottom()))
+    });
     let tab_id = ui.scope_id().with(&id_salt);
     // click_and_drag：編輯器分頁列用 drag 事件實現拖動排序，一般點擊、雙擊行為不變
     let body = ui.interact(body_rect, tab_id, Sense::click_and_drag());
@@ -640,23 +1004,47 @@ pub fn flat_tab(
         response
     });
 
-    let radius = egui::CornerRadius { nw: TAB_TOP_RADIUS, ne: TAB_TOP_RADIUS, sw: 0, se: 0 };
+    let radius = egui::CornerRadius {
+        nw: TAB_TOP_RADIUS,
+        ne: TAB_TOP_RADIUS,
+        sw: 0,
+        se: 0,
+    };
     let painter = ui.painter();
     if selected {
         painter.rect_filled(rect, radius, content_bg);
-        painter.rect_stroke(rect, radius, visuals.widgets.noninteractive.bg_stroke, egui::StrokeKind::Inside);
+        painter.rect_stroke(
+            rect,
+            radius,
+            visuals.widgets.noninteractive.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
         // Erase the bottom edge of the outline, so the tab continues into the pane.
-        painter.rect_filled(egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - 1.5), rect.max), 0, content_bg);
+        painter.rect_filled(
+            egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - 1.5), rect.max),
+            0,
+            content_bg,
+        );
     } else if body.hovered() || body.has_focus() {
         painter.rect_filled(rect, radius, visuals.widgets.hovered.weak_bg_fill);
     }
 
     let text_right = close_rect.map_or(rect.right() - TAB_PAD, |close| close.left() - 2.0);
     let text_width = (text_right - rect.left() - TAB_PAD).max(0.0);
-    let mut job = egui::text::LayoutJob { wrap: egui::text::TextWrapping::truncate_at_width(text_width), ..Default::default() };
+    let mut job = egui::text::LayoutJob {
+        wrap: egui::text::TextWrapping::truncate_at_width(text_width),
+        ..Default::default()
+    };
     job.append(label, 0.0, egui::TextFormat::simple(font, color));
     let galley = ui.painter().layout_job(job);
-    ui.painter().galley(egui::pos2(rect.left() + TAB_PAD, rect.center().y - galley.size().y / 2.0), galley, color);
+    ui.painter().galley(
+        egui::pos2(
+            rect.left() + TAB_PAD,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        color,
+    );
 
     if let Some(close) = &close {
         let color = if close.hovered() {
@@ -667,9 +1055,16 @@ pub fn flat_tab(
             visuals.weak_text_color()
         };
         if close.hovered() {
-            ui.painter().rect_filled(close.rect, 4.0, visuals.widgets.hovered.weak_bg_fill);
+            ui.painter()
+                .rect_filled(close.rect, 4.0, visuals.widgets.hovered.weak_bg_fill);
         }
-        ui.painter().text(close.rect.center(), egui::Align2::CENTER_CENTER, "×", egui::FontId::proportional(14.0), color);
+        ui.painter().text(
+            close.rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "×",
+            egui::FontId::proportional(14.0),
+            color,
+        );
     }
     FlatTab { rect, body, close }
 }
@@ -680,7 +1075,10 @@ pub fn tab_strip_baseline(ui: &Ui, strip: egui::Rect, active: Option<egui::Rect>
     let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
     let y = strip.bottom() - 0.5;
     let painter = ui.painter();
-    match active.map(|active| active.intersect(strip)).filter(|active| active.width() > 0.0) {
+    match active
+        .map(|active| active.intersect(strip))
+        .filter(|active| active.width() > 0.0)
+    {
         Some(active) => {
             if active.left() > strip.left() {
                 painter.hline(strip.left()..=active.left(), y, stroke);
@@ -711,13 +1109,33 @@ mod tests {
     fn test_ime_events_start_and_end_a_composition_like_the_edit() {
         use super::composition_change;
         use egui::{Event, ImeEvent};
-        let preedit = |text: &str| Event::Ime(ImeEvent::Preedit { text: text.into(), active_range_chars: None });
+        let preedit = |text: &str| {
+            Event::Ime(ImeEvent::Preedit {
+                text: text.into(),
+                active_range_chars: None,
+            })
+        };
         assert_eq!(composition_change(&[]), None);
         assert_eq!(composition_change(&[preedit("ni")]), Some(true));
-        assert_eq!(composition_change(&[preedit("")]), Some(false), "an emptied preedit dismisses the IME");
-        assert_eq!(composition_change(&[Event::Ime(ImeEvent::Commit("你".into()))]), Some(false));
-        assert_eq!(composition_change(&[Event::Ime(ImeEvent::Commit("\n".into()))]), None, "a committed line break is ignored");
+        assert_eq!(
+            composition_change(&[preedit("")]),
+            Some(false),
+            "an emptied preedit dismisses the IME"
+        );
+        assert_eq!(
+            composition_change(&[Event::Ime(ImeEvent::Commit("你".into()))]),
+            Some(false)
+        );
+        assert_eq!(
+            composition_change(&[Event::Ime(ImeEvent::Commit("\n".into()))]),
+            None,
+            "a committed line break is ignored"
+        );
         assert_eq!(composition_change(&[Event::Text("x".into())]), None);
-        assert_eq!(composition_change(&[preedit("ni"), Event::Ime(ImeEvent::Commit("你".into()))]), Some(false), "the last event wins");
+        assert_eq!(
+            composition_change(&[preedit("ni"), Event::Ime(ImeEvent::Commit("你".into()))]),
+            Some(false),
+            "the last event wins"
+        );
     }
 }

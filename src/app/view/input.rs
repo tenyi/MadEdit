@@ -465,7 +465,8 @@ pub(super) fn interact(
         let lines_after = doc.editor.lines.len();
         if lines_after != lines_before && view.has_folds() {
             let at = caret_line_before.min(doc.editor.selection.head.line);
-            view.folds.on_line_delta(at, lines_after as isize - lines_before as isize);
+            view.folds
+                .on_line_delta(at, lines_after as isize - lines_before as isize);
         }
         if doc.mode == EditMode::Column && !doc.editor.selection.is_block() {
             // 列塊模式下游標一律為矩形（零寬）選取，方向鍵與輸入都以欄為單位
@@ -627,7 +628,8 @@ pub(super) fn interact(
             if view.toggle_fold_at(line) == Some(true) {
                 // 游標若剛好落在折疊區內，移到折疊頭；否則下一幀會為了顯示游標而自動展開
                 if let Some(header) = view.fold_header_for_line(doc.editor.selection.head.line) {
-                    doc.editor.move_caret_to(TextPosition::new(header, 0), false);
+                    doc.editor
+                        .move_caret_to(TextPosition::new(header, 0), false);
                 }
                 view.clear_frame_layout();
             }

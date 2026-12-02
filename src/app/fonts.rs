@@ -12,6 +12,45 @@ pub const EDITOR_FAMILY: &str = "editor";
 pub const BUNDLED_EDITOR_FONT: &[u8] = include_bytes!("../../assets/fonts/FSEX300.ttf");
 pub const BUNDLED_EDITOR_FAMILY: &str = "Fixedsys Excelsior 3.01";
 
+/// Hides the embedded monochrome bitmap strikes (`EBDT`, `EBLC`, `EBSC`) of a font file or
+/// collection, so egui draws every glyph from its outline.
+///
+/// egui takes a glyph that has a bitmap at the drawn pixel size for a color glyph and paints it
+/// untinted: the bundled Fixedsys Excelsior draws its "A" white at 16 px, which vanishes on a
+/// light background. The tables are renamed in place, one letter lower so the table directory
+/// stays sorted; other data, including color emoji tables, is left alone.
+pub(crate) fn without_bitmap_strikes(mut bytes: Vec<u8>) -> Vec<u8> {
+    fn be32(b: &[u8], at: usize) -> Option<usize> {
+        Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?) as usize)
+    }
+    let faces: Vec<usize> = if bytes.starts_with(b"ttcf") {
+        let count = be32(&bytes, 8).unwrap_or(0).min(256);
+        (0..count)
+            .filter_map(|i| be32(&bytes, 12 + 4 * i))
+            .collect()
+    } else {
+        vec![0]
+    };
+    for face in faces {
+        let Some(tables) = bytes
+            .get(face + 4..face + 6)
+            .map(|n| u16::from_be_bytes([n[0], n[1]]) as usize)
+        else {
+            continue;
+        };
+        for i in 0..tables {
+            let at = face + 12 + 16 * i;
+            let Some(tag) = bytes.get_mut(at..at + 4) else {
+                break;
+            };
+            if matches!(&*tag, b"EBDT" | b"EBLC" | b"EBSC") {
+                tag[3] -= 1;
+            }
+        }
+    }
+    bytes
+}
+
 /// CJK 後備字型（介面與編輯區共用）
 const CJK_FALLBACKS: &[&str] = &[
     "PingFang TC",
@@ -43,7 +82,15 @@ const HANGUL_FALLBACKS: &[&str] = &[
 const HANGUL_PROBE: char = '한';
 
 /// 沒有 CJK 字型時，Mermaid 圖表改用的無襯線字型
-const DIAGRAM_LATIN_FONTS: &[&str] = &["Inter", "Helvetica", "Arial", "Segoe UI", "DejaVu Sans", "Liberation Sans", "Noto Sans"];
+const DIAGRAM_LATIN_FONTS: &[&str] = &[
+    "Inter",
+    "Helvetica",
+    "Arial",
+    "Segoe UI",
+    "DejaVu Sans",
+    "Liberation Sans",
+    "Noto Sans",
+];
 
 pub struct FontManager {
     collection: fontique::Collection,
@@ -90,9 +137,17 @@ impl FontManager {
     /// Mermaid 圖表用的單一字型：回傳（家族名稱, 字型檔內容）。
     /// 優先用 CJK 後備字型（同時含英文字母），沒有才找常見無襯線字型；只載入這一個，不掃描全部系統字型
     pub fn diagram_font(&mut self) -> Option<(String, fontique::Blob<u8>)> {
-        let candidates: Vec<String> = self.cjk_family.iter().cloned().chain(DIAGRAM_LATIN_FONTS.iter().map(|s| s.to_string())).collect();
+        let candidates: Vec<String> = self
+            .cjk_family
+            .iter()
+            .cloned()
+            .chain(DIAGRAM_LATIN_FONTS.iter().map(|s| s.to_string()))
+            .collect();
         for name in candidates {
-            if let Some(font) = self.collection.family_by_name(&name).and_then(|f| f.default_font().cloned())
+            if let Some(font) = self
+                .collection
+                .family_by_name(&name)
+                .and_then(|f| f.default_font().cloned())
                 && let Some(blob) = font.load(None)
             {
                 return Some((name, blob));
@@ -107,8 +162,12 @@ impl FontManager {
         let family = self.collection.family_by_name(name)?;
         let font = family.default_font()?;
         let blob = font.load(None)?;
-        let has_hangul = font.charmap_index().charmap(blob.data()).and_then(|m| m.map(HANGUL_PROBE)).is_some_and(|gid| gid != 0);
-        let mut data = FontData::from_owned(blob.data().to_vec());
+        let has_hangul = font
+            .charmap_index()
+            .charmap(blob.data())
+            .and_then(|m| m.map(HANGUL_PROBE))
+            .is_some_and(|gid| gid != 0);
+        let mut data = FontData::from_owned(without_bitmap_strikes(blob.data().to_vec()));
         data.index = font.index();
         Some((data, has_hangul))
     }
@@ -130,12 +189,21 @@ impl FontManager {
         let mut defs = FontDefinitions::default();
         let mut editor_chain: Vec<String> = Vec::new();
 
-        let wanted = if requested.is_empty() { self.default_editor_family() } else { requested.to_string() };
+        let wanted = if requested.is_empty() {
+            self.default_editor_family()
+        } else {
+            requested.to_string()
+        };
         self.editor_family = String::new();
         let mut editor_has_hangul = false;
         if requested.is_empty() {
             // 自動模式：直接使用內建的 Fixedsys Excelsior 3.01，不需系統安裝
-            defs.font_data.insert("editor-main".into(), Arc::new(FontData::from_static(BUNDLED_EDITOR_FONT)));
+            defs.font_data.insert(
+                "editor-main".into(),
+                Arc::new(FontData::from_owned(without_bitmap_strikes(
+                    BUNDLED_EDITOR_FONT.to_vec(),
+                ))),
+            );
             editor_chain.push("editor-main".into());
             self.editor_family = wanted;
         } else if !wanted.is_empty()
@@ -219,7 +287,8 @@ impl FontManager {
                 }
             }
         }
-        defs.families.insert(FontFamily::Name(EDITOR_FAMILY.into()), editor_chain);
+        defs.families
+            .insert(FontFamily::Name(EDITOR_FAMILY.into()), editor_chain);
         ctx.set_fonts(defs);
     }
 }
@@ -241,11 +310,17 @@ mod tests {
     #[test]
     fn test_ui_keeps_cjk_when_editor_font_is_cjk_fallback() {
         let mut fm = FontManager::new();
-        let Some(cjk) = fm.cjk_family.clone() else { return };
+        let Some(cjk) = fm.cjk_family.clone() else {
+            return;
+        };
         let ctx = egui::Context::default();
         fm.apply(&ctx, &cjk, "");
-        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
-        let ok = ctx.fonts(|f| f.definitions().families[&FontFamily::Proportional].contains(&"editor-main".to_string()));
+        ctx.run_ui(Default::default(), |_| {})
+            .textures_delta
+            .clear();
+        let ok = ctx.fonts(|f| {
+            f.definitions().families[&FontFamily::Proportional].contains(&"editor-main".to_string())
+        });
         assert!(ok, "介面字型鏈缺少 CJK 字型");
     }
 
@@ -254,13 +329,17 @@ mod tests {
     #[test]
     fn test_ui_draws_hangul_when_a_korean_font_is_installed() {
         let mut fm = FontManager::new();
-        let installed = HANGUL_FALLBACKS.iter().any(|n| fm.collection.family_by_name(n).is_some());
+        let installed = HANGUL_FALLBACKS
+            .iter()
+            .any(|n| fm.collection.family_by_name(n).is_some());
         if !installed {
             return;
         }
         let ctx = egui::Context::default();
         fm.apply(&ctx, "", "");
-        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+        ctx.run_ui(Default::default(), |_| {})
+            .textures_delta
+            .clear();
         let ok = ctx.fonts_mut(|f| f.has_glyph(&egui::FontId::proportional(14.0), HANGUL_PROBE));
         assert!(ok, "UI font chain has no Hangul glyph");
     }
@@ -271,30 +350,137 @@ mod tests {
     fn test_ui_font_goes_first_in_proportional_chain_only() {
         let mut fm = FontManager::new();
         // 找一個真的載入得到的系統字型
-        let Some(name) = fm.families.clone().into_iter().find(|n| fm.load_family_probe(n).is_some()) else { return };
+        let Some(name) = fm
+            .families
+            .clone()
+            .into_iter()
+            .find(|n| fm.load_family_probe(n).is_some())
+        else {
+            return;
+        };
         let ctx = egui::Context::default();
         fm.apply(&ctx, "", &name);
-        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+        ctx.run_ui(Default::default(), |_| {})
+            .textures_delta
+            .clear();
         assert_eq!(fm.ui_family, name, "the UI font is reported as applied");
-        let proportional = ctx.fonts(|f| f.definitions().families[&FontFamily::Proportional].clone());
-        assert_eq!(proportional.first().map(String::as_str), Some("ui-main"), "UI font leads the proportional chain: {proportional:?}");
-        let editor = ctx.fonts(|f| f.definitions().families[&FontFamily::Name(EDITOR_FAMILY.into())].clone());
-        assert!(!editor.contains(&"ui-main".to_string()), "the editor family must ignore the UI font: {editor:?}");
+        let proportional =
+            ctx.fonts(|f| f.definitions().families[&FontFamily::Proportional].clone());
+        assert_eq!(
+            proportional.first().map(String::as_str),
+            Some("ui-main"),
+            "UI font leads the proportional chain: {proportional:?}"
+        );
+        let editor = ctx
+            .fonts(|f| f.definitions().families[&FontFamily::Name(EDITOR_FAMILY.into())].clone());
+        assert!(
+            !editor.contains(&"ui-main".to_string()),
+            "the editor family must ignore the UI font: {editor:?}"
+        );
     }
 
     /// 介面字型與編輯區字型相同時共用同一份字型資料，不重複載入字型檔
     #[test]
     fn test_ui_font_reuses_editor_font_data() {
         let mut fm = FontManager::new();
-        let Some(name) = fm.families.clone().into_iter().find(|n| fm.load_family_probe(n).is_some()) else { return };
+        let Some(name) = fm
+            .families
+            .clone()
+            .into_iter()
+            .find(|n| fm.load_family_probe(n).is_some())
+        else {
+            return;
+        };
         let ctx = egui::Context::default();
         fm.apply(&ctx, &name, &name);
-        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+        ctx.run_ui(Default::default(), |_| {})
+            .textures_delta
+            .clear();
         assert_eq!(fm.ui_family, name);
         let (proportional, loaded_twice) = ctx.fonts(|f| {
-            (f.definitions().families[&FontFamily::Proportional].clone(), f.definitions().font_data.contains_key("ui-main"))
+            (
+                f.definitions().families[&FontFamily::Proportional].clone(),
+                f.definitions().font_data.contains_key("ui-main"),
+            )
         });
-        assert_eq!(proportional.first().map(String::as_str), Some("editor-main"), "shared font data: {proportional:?}");
+        assert_eq!(
+            proportional.first().map(String::as_str),
+            Some("editor-main"),
+            "shared font data: {proportional:?}"
+        );
         assert!(!loaded_twice, "the same font must not be loaded twice");
+    }
+
+    /// The bundled editor font draws every letter in the text color: its embedded bitmaps are
+    /// not taken for color glyphs, which egui would paint untinted (a white "A" at 16 px).
+    #[test]
+    fn test_bundled_font_glyphs_follow_the_text_color() {
+        let draw = |bytes: Vec<u8>| {
+            let ctx = egui::Context::default();
+            let mut defs = FontDefinitions::default();
+            defs.font_data
+                .insert("fs".into(), Arc::new(FontData::from_owned(bytes)));
+            defs.families
+                .insert(FontFamily::Name("fs".into()), vec!["fs".into()]);
+            ctx.set_fonts(defs);
+            ctx.run_ui(egui::RawInput::default(), |_| {})
+                .textures_delta
+                .clear();
+            let mut colored = Vec::new();
+            for size in [8.0, 12.0, 15.0, 16.0, 24.0, 32.0] {
+                ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let galley = ui.painter().layout_no_wrap(
+                        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789".into(),
+                        egui::FontId::new(size, FontFamily::Name("fs".into())),
+                        egui::Color32::BLACK,
+                    );
+                    colored.extend(
+                        galley.rows[0]
+                            .glyphs
+                            .iter()
+                            .filter(|g| g.is_color)
+                            .map(|g| (size, g.chr)),
+                    );
+                })
+                .textures_delta
+                .clear();
+            }
+            colored
+        };
+        // The unpatched font shows the problem, so this test guards the fix.
+        assert!(draw(BUNDLED_EDITOR_FONT.to_vec()).contains(&(16.0, 'A')));
+        assert_eq!(
+            draw(without_bitmap_strikes(BUNDLED_EDITOR_FONT.to_vec())),
+            Vec::<(f32, char)>::new()
+        );
+    }
+
+    #[test]
+    fn test_without_bitmap_strikes_renames_only_those_tables_and_keeps_order() {
+        let tags = |b: &[u8], face: usize| -> Vec<String> {
+            let n = u16::from_be_bytes([b[face + 4], b[face + 5]]) as usize;
+            (0..n)
+                .map(|i| String::from_utf8_lossy(&b[face + 12 + 16 * i..face + 16 + 16 * i]).into())
+                .collect()
+        };
+        let font = without_bitmap_strikes(BUNDLED_EDITOR_FONT.to_vec());
+        let renamed = tags(&font, 0);
+        assert_eq!(&renamed[..3], ["EBDS", "EBLB", "GDEF"]);
+        assert!(renamed.windows(2).all(|w| w[0] < w[1]), "{renamed:?}");
+        assert_eq!(font.len(), BUNDLED_EDITOR_FONT.len());
+        // A collection: every face's directory is patched.
+        let mut ttc = b"ttcf\0\x01\0\0\0\0\0\x02".to_vec();
+        let first = 20;
+        let second = first + BUNDLED_EDITOR_FONT.len();
+        ttc.extend((first as u32).to_be_bytes());
+        ttc.extend((second as u32).to_be_bytes());
+        ttc.extend(BUNDLED_EDITOR_FONT);
+        ttc.extend(BUNDLED_EDITOR_FONT);
+        let ttc = without_bitmap_strikes(ttc);
+        assert_eq!(tags(&ttc, first)[..2], ["EBDS", "EBLB"]);
+        assert_eq!(tags(&ttc, second)[..2], ["EBDS", "EBLB"]);
+        // Truncated or foreign data is returned untouched instead of panicking.
+        assert_eq!(without_bitmap_strikes(b"ttcf".to_vec()), b"ttcf");
+        assert_eq!(without_bitmap_strikes(vec![0; 3]), vec![0; 3]);
     }
 }

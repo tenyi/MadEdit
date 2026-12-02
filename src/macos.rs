@@ -10,10 +10,16 @@ use std::sync::Mutex;
 
 use eframe::egui;
 use objc2::rc::Retained;
-use objc2::{MainThreadOnly, define_class, msg_send, sel};
 use objc2::runtime::AnyObject;
-use objc2_app_kit::{NSApplication, NSApplicationDidFinishLaunchingNotification, NSApplicationWillFinishLaunchingNotification, NSMenu};
-use objc2_foundation::{MainThreadMarker, NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol};
+use objc2::{MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSApplication, NSApplicationDidFinishLaunchingNotification,
+    NSApplicationWillFinishLaunchingNotification, NSColor, NSMenu, NSView,
+};
+use objc2_foundation::{
+    MainThreadMarker, NSAppleEventDescriptor, NSAppleEventManager, NSNotification,
+    NSNotificationCenter, NSObject, NSObjectProtocol,
+};
 
 // Apple Event 四字元代碼：核心事件、開啟文件、直接參數。
 const CORE_EVENT: u32 = u32::from_be_bytes(*b"aevt");
@@ -21,13 +27,59 @@ const OPEN_DOCUMENTS: u32 = u32::from_be_bytes(*b"odoc");
 const QUIT_APPLICATION: u32 = u32::from_be_bytes(*b"quit");
 const DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
 
+#[derive(Default)]
+pub struct TitlebarTint {
+    applied: Option<[u8; 3]>,
+    original: Option<(Retained<NSColor>, bool)>,
+}
+
+impl TitlebarTint {
+    /// Let the window background show through its native title bar for custom palettes.
+    /// Switching back to the default palette restores AppKit's original decoration.
+    pub fn update(&mut self, frame: &eframe::Frame, panel: Option<[u8; 3]>) {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if self.applied == panel || MainThreadMarker::new().is_none() {
+            return;
+        }
+        let Ok(handle) = frame.window_handle() else {
+            return;
+        };
+        let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+            return;
+        };
+        // The borrowed window handle keeps its NSView valid for this call on the main thread.
+        let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
+        let Some(window) = view.window() else { return };
+        if let Some([r, g, b]) = panel {
+            self.original.get_or_insert_with(|| {
+                (
+                    window.backgroundColor(),
+                    window.titlebarAppearsTransparent(),
+                )
+            });
+            let srgb = |channel| f64::from(channel) / 255.0;
+            let color = NSColor::colorWithSRGBRed_green_blue_alpha(srgb(r), srgb(g), srgb(b), 1.0);
+            window.setBackgroundColor(Some(&color));
+            window.setTitlebarAppearsTransparent(true);
+        } else if let Some((color, transparent)) = self.original.take() {
+            window.setTitlebarAppearsTransparent(transparent);
+            window.setBackgroundColor(Some(&color));
+        }
+        self.applied = panel;
+    }
+}
+
 struct OpenState {
     paths: Vec<PathBuf>,
     context: Option<egui::Context>,
     quit_requested: bool,
 }
 
-static OPEN_STATE: Mutex<OpenState> = Mutex::new(OpenState { paths: Vec::new(), context: None, quit_requested: false });
+static OPEN_STATE: Mutex<OpenState> = Mutex::new(OpenState {
+    paths: Vec::new(),
+    context: None,
+    quit_requested: false,
+});
 
 thread_local! {
     // NSAppleEventManager 不保證持有 handler；明確保留至主執行緒結束。
@@ -85,18 +137,20 @@ impl OpenDocumentsHandler {
     fn register(&self) {
         // 安全性：selector 的兩個參數皆為 NSAppleEventDescriptor，與上方實作一致。
         unsafe {
-            NSAppleEventManager::sharedAppleEventManager().setEventHandler_andSelector_forEventClass_andEventID(
-                self,
-                sel!(handleOpenDocuments:withReplyEvent:),
-                CORE_EVENT,
-                OPEN_DOCUMENTS,
-            );
-            NSAppleEventManager::sharedAppleEventManager().setEventHandler_andSelector_forEventClass_andEventID(
-                self,
-                sel!(handleQuit:withReplyEvent:),
-                CORE_EVENT,
-                QUIT_APPLICATION,
-            );
+            NSAppleEventManager::sharedAppleEventManager()
+                .setEventHandler_andSelector_forEventClass_andEventID(
+                    self,
+                    sel!(handleOpenDocuments:withReplyEvent:),
+                    CORE_EVENT,
+                    OPEN_DOCUMENTS,
+                );
+            NSAppleEventManager::sharedAppleEventManager()
+                .setEventHandler_andSelector_forEventClass_andEventID(
+                    self,
+                    sel!(handleQuit:withReplyEvent:),
+                    CORE_EVENT,
+                    QUIT_APPLICATION,
+                );
         }
         // winit 建立的原生 Quit 選單直接執行 terminate:，會繞過自繪介面的儲存確認。
         // App 建立時也會呼叫 register，確保 winit 完成建立選單後才改寫該項目。
@@ -132,14 +186,23 @@ pub fn install() {
             return;
         }
         // 安全性：正確呼叫 NSObject 初始化，且 handler 的 selector 簽名如上。
-        let handler: Retained<OpenDocumentsHandler> = unsafe { msg_send![mtm.alloc::<OpenDocumentsHandler>(), init] };
+        let handler: Retained<OpenDocumentsHandler> =
+            unsafe { msg_send![mtm.alloc::<OpenDocumentsHandler>(), init] };
         handler.register();
         // 安全性：通知 selector 接受一個 NSNotification；觀察者由 HANDLER 保留。
         // 必須在 NSApplication::run 前訂閱，才能攔到冷啟動送來的第一批文件。
         unsafe {
             let center = NSNotificationCenter::defaultCenter();
-            for name in [NSApplicationWillFinishLaunchingNotification, NSApplicationDidFinishLaunchingNotification] {
-                center.addObserver_selector_name_object(&handler, sel!(applicationLaunching:), Some(name), Some(&_app));
+            for name in [
+                NSApplicationWillFinishLaunchingNotification,
+                NSApplicationDidFinishLaunchingNotification,
+            ] {
+                center.addObserver_selector_name_object(
+                    &handler,
+                    sel!(applicationLaunching:),
+                    Some(name),
+                    Some(&_app),
+                );
             }
         }
         *slot.borrow_mut() = Some(handler);
@@ -160,7 +223,10 @@ pub fn attach_context(ctx: &egui::Context) {
 
 /// 由 App 的主迴圈取走待開文件，沿用一般開檔的編碼判斷與錯誤提示。
 pub fn take_open_files() -> Vec<PathBuf> {
-    OPEN_STATE.lock().map(|mut state| std::mem::take(&mut state.paths)).unwrap_or_default()
+    OPEN_STATE
+        .lock()
+        .map(|mut state| std::mem::take(&mut state.paths))
+        .unwrap_or_default()
 }
 
 fn request_quit() {
@@ -174,14 +240,22 @@ fn request_quit() {
 
 /// 由 App 將原生結束請求派送為 C::Exit，完成儲存／取消確認後再關閉視窗。
 pub fn take_quit_requested() -> bool {
-    OPEN_STATE.lock().map(|mut state| std::mem::take(&mut state.quit_requested)).unwrap_or(false)
+    OPEN_STATE
+        .lock()
+        .map(|mut state| std::mem::take(&mut state.quit_requested))
+        .unwrap_or(false)
 }
 
 fn paths_from_list(list: &NSAppleEventDescriptor) -> Vec<PathBuf> {
     // Apple Event 清單索引從 1 開始；fileURLValue 同時接受 Finder 的 alias descriptor，
     // 不自行拆解 file:// 字串，讓空白、百分比與中文檔名保持原貌。
     (1..=list.numberOfItems())
-        .filter_map(|i| list.descriptorAtIndex(i)?.fileURLValue()?.path().map(|p| PathBuf::from(p.to_string())))
+        .filter_map(|i| {
+            list.descriptorAtIndex(i)?
+                .fileURLValue()?
+                .path()
+                .map(|p| PathBuf::from(p.to_string()))
+        })
         .collect()
 }
 
@@ -196,7 +270,10 @@ mod tests {
         let list = NSAppleEventDescriptor::listDescriptor();
         for (i, path) in paths.iter().enumerate() {
             let url = NSURL::fileURLWithPath(&NSString::from_str(path));
-            list.insertDescriptor_atIndex(&NSAppleEventDescriptor::descriptorWithFileURL(&url), (i + 1) as isize);
+            list.insertDescriptor_atIndex(
+                &NSAppleEventDescriptor::descriptorWithFileURL(&url),
+                (i + 1) as isize,
+            );
         }
         assert_eq!(paths_from_list(&list), paths.map(PathBuf::from));
     }

@@ -218,7 +218,10 @@ impl PieceTable {
             } else if offset > curr_offset && offset < piece_end {
                 let left_len = offset - curr_offset;
                 split = Some((
-                    Piece { length: left_len, ..*piece },
+                    Piece {
+                        length: left_len,
+                        ..*piece
+                    },
                     Piece {
                         source: piece.source,
                         offset: piece.offset + left_len,
@@ -258,7 +261,10 @@ impl PieceTable {
                 new_pieces.push(*piece);
             } else {
                 if piece_start < del_start {
-                    new_pieces.push(Piece { length: del_start - piece_start, ..*piece });
+                    new_pieces.push(Piece {
+                        length: del_start - piece_start,
+                        ..*piece
+                    });
                 }
                 if piece_end > del_end {
                     new_pieces.push(Piece {
@@ -390,7 +396,10 @@ mod tests {
         assert_eq!(pt.len(), data.len());
         assert_eq!(pt.read_slice(70_000, 10), &data[70_000..70_010]);
         // 資料以 251 為週期重複，第一個匹配位於 150000 % 251
-        assert_eq!(pt.find(&data[150_000..150_004], 0, pt.len()), Some(150_000 % 251));
+        assert_eq!(
+            pt.find(&data[150_000..150_004], 0, pt.len()),
+            Some(150_000 % 251)
+        );
 
         let pt = PieceTable::open_file(File::open(&path).unwrap()).unwrap();
         assert_eq!(pt.read_slice(70_000, 10), &data[70_000..70_010]);
@@ -480,7 +489,10 @@ mod tests {
         data[2 * 1024 * 1024 + 5..2 * 1024 * 1024 + 9].copy_from_slice(b"ABCD");
         let pt = PieceTable::from_bytes(data);
         assert_eq!(pt.find(b"ABCD", 0, pt.len()), Some(1024 * 1024 - 2));
-        assert_eq!(pt.find(b"ABCD", 1024 * 1024, pt.len()), Some(2 * 1024 * 1024 + 5));
+        assert_eq!(
+            pt.find(b"ABCD", 1024 * 1024, pt.len()),
+            Some(2 * 1024 * 1024 + 5)
+        );
         assert_eq!(pt.rfind(b"ABCD", pt.len()), Some(2 * 1024 * 1024 + 5));
         assert_eq!(pt.rfind(b"ABCD", 2 * 1024 * 1024), Some(1024 * 1024 - 2));
     }

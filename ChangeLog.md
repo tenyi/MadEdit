@@ -6,6 +6,112 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- View > Theme > Edit Theme Colors opens a theme editor with independent light and dark interface colors and a live code sample. Changes are saved with Apply or OK.
+- The theme editor includes all 26 OxideMerge presets with paired light and dark interface and syntax colors. Eight retain their original syntax palettes, and the other 18 have matching palettes created for MadEdit.
+- A single preset selects both interface and syntax colors and follows the active appearance. Restore Default Colors returns both appearances to MadEdit's defaults.
+- The theme editor's Light/Dark preview switch shows the whole interface in that appearance while the page is open, without changing the saved Interface theme.
+- Options > General sets the interface and editor font families and sizes independently, with a reset button for each size. Theme and font changes preview throughout the app before they are saved.
+
+### Changed
+- The line-number column is narrower: tighter padding around the numbers, the bookmark strip and the fold column.
+- The Find and Replace window and the Find in Files dialog share one design: the dialogs' title bar and close button, body-sized labels and buttons, switches for the search options and "In selection only", and the default action (Next, Find All) highlighted. Find in Files has the same find and replace history menus as the Find window and adds its searches to them.
+
+### Fixed
+- The native macOS title bar follows the custom panel background color.
+- The editor and active tab use the selected preset's editor background in both appearances. Presets preserve bold and italic formatting in Markdown source.
+- Opening the Theme Editor from the Keys page ends shortcut capture and keeps unapplied Options changes.
+- Release packages include the bundled theme attributions and licenses.
+- Presets color INI and Squirrel files with their own syntax palette.
+- The ruler reaches the right edge of the editor, and the vertical scroll bar starts below it instead of covering it.
+- Light presets that set an interface text color keep selected items, such as the Options sidebar and Light/Dark switch, readable on the blue highlight.
+- The line-number column and ruler follow the preset's editor background in light appearance instead of a fixed gray, and are visible again as a separate shade in dark appearance.
+- Changing only the interface font no longer asks again about a proportional editor font in fixed-width mode.
+- Options segmented switches, such as Light/Dark and the newline choice, are as tall as the drop-down lists and buttons on the same page, and the New Document page has a section heading like the other pages.
+- The Find window's options list one per row on a shared left edge instead of wrapping into uneven rows, and the Find in Files query card has a heading like the cards below it.
+- The Go To bar keeps a margin from the window edge, tabs and ruler, centers the text in its field, and shows "By byte offset" as a tinted switch so it no longer looks like a second Go button.
+- Text in the bundled Fixedsys Excelsior font, and in other fonts with embedded bitmaps, follows the text color at every size. Before, a letter with a bitmap at the drawn size, such as "A" at 16 pixels, was drawn white and vanished on light backgrounds, including Print Preview pages.
+- The Print Preview toolbar shows Print as its primary button and drops the colon after Zoom, like the rest of the interface.
+- In the About dialog, the Keyboard Shortcuts button no longer shifts while Copy Info shows "Copied", the settings path uses the same text size as the other values, and the credits put each sentence on its own line, so a wrap no longer leaves "(GPL)" alone on a line.
+- The Keyboard Shortcuts list centers each key cap in its row, level with the command name, keeps names off the edge of the striped rows, and leaves a clear gap between its two columns.
+- The close buttons in the Window List and the remove buttons in the Options Keys and Spelling lists are full-height, frameless × buttons that turn red on hover, like the remove buttons in the find history, instead of small framed pills.
+- The Run Temporary Macro dialog puts the keyboard in its script box as soon as it opens, keeps the caret in view while the script scrolls, and outlines the box in red when the script cannot be read.
+- Find in Files results end a line cut by the per-line character limit with "…" instead of stopping mid-word, and the results panel closes with the same frameless × as the other lists.
+- In the Find in Files dialog, the history and browse buttons are framed buttons of one size and as tall as the fields, so the Find, Replace and Folder fields end at the same edge. Replace All is drawn in red as an action that cannot be undone on unopened files, and the warning about it sits under the Replace field instead of below the last card.
+- Number fields in Options and the other dialogs look like the text fields beside them (field fill and outline instead of a button's gray) and share one width, so a column of them lines up whatever the number of digits. The Open mode drop-down is as wide as the other drop-downs, with a long choice cut with "…" and shown in full on hover. The print header and footer fields show Left, Center and Right as placeholders and have names for screen readers.
+- In the dark appearance, text fields use the intended dark gray fill instead of near-black everywhere, including dialogs and the title bar's quick search, matching the find window's multiline boxes and the number fields.
+- The Font dialog names its automatic choice like Options > General ("Automatic (Fixedsys Excelsior 3.01)"), so it no longer starts indented behind a bracket, spaces the filter, list, size and note evenly, and has the same size reset button as Options.
+- Dialogs that end with a card, such as Sort Options, Find in Files and the Find window's options, no longer leave a double-height gap above their buttons: the space between cards now comes before each card, not after. In the dark appearance, segmented choices (such as Ascending/Descending) and key caps use the same fill as text fields instead of near-black.
+- In the Compare Files dialog, the open-files and browse buttons are one size and as tall as the path fields, like the buttons in Find in Files; the file card has a heading like the text options card; and hovering a path field shows the whole path, whose file name a long path cuts off.
+- In the Insert Numbers dialog, the values card has a heading like the Format card; the prefix and suffix fields show which is which, have names for screen readers and are as wide as the number fields; and "Uppercase hexadecimal" is dimmed unless hexadecimal is selected.
+- In the Convert Encoding dialog, the current encoding is drawn like a label instead of faint like a disabled control; the Add BOM row stays in place, dimmed for encodings without a BOM, so the dialog no longer changes height while choosing; and Convert is unavailable until the encoding or BOM differs from the file's, instead of reporting a conversion that changed nothing.
+- The Word Count dialog groups digits in large counts (26,467) and shows the totals (words, characters, lines) apart from the character types (spaces, halfwidth, fullwidth, CJK) under their own heading.
+- The Window List has a filter field like the other list dialogs, ready to type on open, which narrows the tabs by name or folder. Folders in the Window List and Recent Files are drawn in the interface font; only shortcut keys keep the code font.
+- Recent Files marks the file in the current tab like the Window List's active tab, dims files that no longer exist (their tooltip says the file does not exist; clicking still tries to open them, for drives that are only disconnected), and its Close button is the accent-colored primary button like the other close-only dialogs.
+- The favorite name dialog leaves the same gap above its note or error as other dialogs, outlines the name field in red while a blank group name is rejected and clears that error as soon as the name changes, and screen readers announce the field as "Name".
+- The Go To bar spans the editor with its close button, now a full-size × like the other close buttons, fixed at the right end instead of moving with the label, mode or error message; its label is drawn in the normal text color like the Find window's.
+- Go To Position: switching between line and byte position no longer shifts the field, Go and the byte switch sideways; the placeholder shows the range of byte offsets ("0 – 1234") as Go To Line shows the line range; and screen readers announce the field as "Go to line" or "Go to offset" instead of its placeholder.
+- The Convert to Half/Full Width by Options dialog names its action Convert (unavailable while every switch is off), says whether it will convert the selection or the whole document, and keeps its switch changes only when you convert: Cancel leaves the saved options as they were.
+- The Sort Options dialog keeps its changes only when you sort: its Close button is now Cancel, and it, Esc and the title bar's × leave the saved sort options as they were.
+- The Clear History dialog lists each kind of history (recent files, search and replace, folders, caret positions) with how many entries it holds instead of one long question, disables Clear when there is nothing to clear, and saves the cleared history at once so it cannot return after a crash.
+- The About dialog's information card uses the same rows as other dialogs (labels in the normal text color, values at the right, a long settings path shortened with its full path on hover), leaves the usual 12-point gap above and below the card, and separates the credit from the assets note.
+- The Keyboard Shortcuts dialog shows its list in a bordered card like the other list dialogs, so a row cut off at the bottom reads as the list's edge, and each menu heading keeps a section gap from the menu above it, staying close to its own rows.
+- Page Setup leaves the usual 12-point gap above its browser note, and the header/footer variables note (in Page Setup and Options > Print) stands apart from the footer fields, since it applies to the header too.
+
+### 繁體中文
+
+#### 新增
+- 「檢視 > 介面主題 > 編輯主題色彩」可分別調整淺色和深色的介面色彩，並即時預覽程式碼。按「套用」或「確定」即可儲存。
+- 主題編輯器內建 OxideMerge 的全部 26 款配色，每款都有淺色及深色的介面與語法突顯色彩。其中八款保留原有的語法配色，其餘 18 款採用為 MadEdit 配製的對應語法配色。
+- 一個預設同時選擇介面與語法突顯配色，並自動跟隨目前的外觀。「還原預設色彩」會將兩種外觀還原為 MadEdit 的預設值。
+- 主題編輯器的淺色／深色預覽切換會在該頁面開啟時，讓整個介面以所選外觀顯示，不會變更已儲存的介面主題。
+- 「選項 > 一般」可分別設定介面與編輯區的字型和大小，每個字型大小都可單獨重設。主題與字型變更在儲存前即可於整個應用程式中預覽。
+
+#### 變更
+- 行號欄更窄：縮小行號、書籤欄與折疊欄周圍的留白。
+- 「尋找和取代」視窗與「在檔案中尋找／取代」對話框採用一致的設計：與對話框相同的標題列和關閉按鈕、一般字級的標籤與按鈕、以切換開關呈現搜尋選項和「只在選取範圍內」，並醒目標示預設動作（「下一個」、「全部尋找」）。「在檔案中尋找」也提供與尋找視窗相同的尋找與取代歷史選單，並把搜尋加入其中。
+
+#### 修正
+- macOS 原生視窗標題列會套用自訂面板背景色。
+- 淺色和深色外觀的編輯區與作用中分頁皆使用所選預設的編輯區背景色。Markdown 原始碼保留粗體和斜體樣式。
+- 從「按鍵」頁面開啟主題編輯器時會結束快捷鍵擷取，並保留尚未套用的選項變更。
+- 發行套件附帶內建主題的來源資訊與授權條款。
+- 預設配色也會以自己的語法配色顯示 INI 與 Squirrel 檔案。
+- 尺標延伸到編輯區右緣，垂直捲軸改從尺標下方開始，不再蓋住尺標。
+- 設定介面文字色彩的淺色預設配色，不再讓選項側邊欄、淺色／深色切換等選取項目的文字在藍色醒目提示上難以辨識。
+- 淺色外觀下，行號欄與尺標會跟隨預設配色的編輯區背景，不再固定為灰色；深色外觀下也會重新以不同色調與編輯區區分。
+- 只變更介面字型時，不會再次詢問等寬模式下的比例編輯區字型。
+- 「選項」中的分段切換（例如淺色／深色、換行字元）與同頁的下拉選單和按鈕等高；「新文件」頁面也和其他頁面一樣有區段標題。
+- 尋找視窗的選項改為每列一項、左緣對齊，不再換行成參差不齊的列；「在檔案中尋找／取代」的查詢卡片也和下方卡片一樣有標題。
+- 「移至」列與視窗邊緣、分頁和尺標之間保留間距，輸入框文字垂直置中，「依位元組位置」改以淡色切換鈕顯示，不再像第二個「跳轉」按鈕。
+- 內建的 Fixedsys Excelsior 字型與其他內嵌點陣字的字型，在任何大小下都會套用文字色彩。過去在繪製大小剛好有點陣字的字母（例如 16 像素的「A」）會顯示為白色，在淺色背景（包括預覽列印頁面）上看不見。
+- 預覽列印工具列的「列印」改為主要按鈕，「縮放」後的冒號也和介面其他地方一樣移除。
+- 「關於」對話框中，「複製資訊」顯示「已複製」時「鍵盤快捷鍵」按鈕不再移動；設定檔路徑與其他欄位使用相同字級；致謝文字每句各占一行，不再因換行讓「（GPL）」單獨落在下一行。
+- 「鍵盤快捷鍵」清單中，按鍵標籤在列中垂直置中並與指令名稱對齊，名稱不再貼著條紋列邊緣，兩欄之間也留有明顯間距。
+- 「視窗清單」的關閉按鈕，以及「選項」中「按鍵」與「拼字檢查」清單的移除按鈕，改為與列同高、無外框、滑過時變紅的 ×，與尋找歷史的移除按鈕一致，不再是小型外框按鈕。
+- 「執行暫存巨集」對話框開啟後即可直接在指令碼框中輸入，捲動時游標保持在可見範圍內，指令碼無法解析時輸入框會以紅框標示。
+- 「在檔案中尋找」的結果中，超過每行字元上限而截斷的行會以「…」結尾，不再停在字中間；結果面板的關閉按鈕也改為與其他清單相同的無外框 ×。
+- 「在檔案中尋找／取代」對話框中，歷史與瀏覽按鈕改為同尺寸、與輸入框等高的外框按鈕，「尋找」、「取代為」與「資料夾」輸入框的右緣因此對齊。「全部取代」以紅色顯示，表示對未開啟的檔案無法復原；相關警告也移到「取代為」欄位下方，不再位於最後一張卡片之後。
+- 「選項」與其他對話框中的數字欄位改為與旁邊文字欄位相同的外觀（欄位底色與外框，而非按鈕的灰底），並使用相同寬度，無論位數多少都能對齊。「開檔模式」下拉選單與其他下拉選單同寬，較長的選項以「…」截斷，滑過時顯示完整文字。列印的頁首與頁尾欄位以「左」、「中」、「右」作為提示文字，並提供螢幕閱讀器可讀的名稱。
+- 深色外觀下，所有文字欄位（包括對話框與標題列的快速尋找）都改用原本預期的深灰底色，而非接近純黑，與尋找視窗的多行輸入框及數字欄位一致。
+- 「字型」對話框的自動選項改用與「選項 > 一般」相同的名稱（「自動（Fixedsys Excelsior 3.01）」），不再因開頭的括號而看起來縮排；篩選框、清單、大小與說明之間的間距一致，大小也有與「選項」相同的重設按鈕。
+- 以卡片結尾的對話框（例如「排序選項」、「在檔案中尋找」與尋找視窗的選項），按鈕上方不再留下兩倍高的空白：卡片之間的間距改放在每張卡片之前，而非之後。深色外觀下，分段選項（例如遞增／遞減）與按鍵標籤改用與文字欄位相同的底色，而非接近純黑。
+- 「比較檔案」對話框中，選擇已開啟檔案與瀏覽按鈕改為同尺寸、與路徑欄位等高，與「在檔案中尋找」的按鈕一致；檔案卡片也和「文字比較」卡片一樣有標題；滑過路徑欄位時會顯示完整路徑，長路徑不再看不到檔名。
+- 「插入遞增數字」對話框中，數值卡片也和「格式」卡片一樣有標題；前綴與後綴欄位會標示各自用途、提供螢幕閱讀器可讀的名稱，且與數字欄位同寬；「十六進位使用大寫」只在選擇十六進位時可用。
+- 「轉換檔案編碼」對話框中，目前編碼改以一般標籤顏色顯示，不再像停用的控制項般淡色；「加入 BOM」列固定保留，不支援 BOM 的編碼時改為淡色，選擇時對話框高度不再變動；編碼或 BOM 與檔案相同時「轉換」不可用，不再回報一次什麼都沒改變的轉換。
+- 「字數統計」對話框的大數字以千分位分隔（26,467），並把總計（字數、字元數、行數）與「字元組成」（空白、半形、全形、中日韓文字）分成兩張卡片。
+- 「視窗清單」也和其他清單對話框一樣有篩選欄位，開啟後即可輸入，依名稱或資料夾篩選分頁。「視窗清單」與「最近使用的檔案」中的資料夾改用介面字型顯示，只有快捷鍵保留程式碼字型。
+- 「最近使用的檔案」會像「視窗清單」標示使用中分頁那樣標示目前分頁的檔案，已不存在的檔案以淡色顯示（提示會註明檔案不存在；點選仍會嘗試開啟，以免只是磁碟暫時中斷），「關閉」按鈕也和其他只有關閉動作的對話框一樣改為強調色的主要按鈕。
+- 收藏名稱對話框的說明或錯誤訊息上方留有與其他對話框相同的間距；群組名稱空白被拒時名稱欄位會以紅框標示，名稱一改就清除錯誤，螢幕閱讀器也會將此欄位讀作「名稱」。
+- 「移至」列與編輯區同寬，關閉按鈕改為與其他關閉按鈕相同大小的 ×，固定在最右側，不再隨標籤、模式或錯誤訊息移動；標籤也和「尋找」視窗一樣以一般文字顏色顯示。
+- 「移至位置」：在行號與位元組位置之間切換時，欄位、「跳轉」與「依位元組位置」不再左右移動；提示文字會像「移至行」顯示行號範圍那樣顯示位元組範圍（「0 – 1234」）；螢幕閱讀器也會將欄位讀作「移至行」或「移至位置」，而不是提示文字。
+- 「依選項轉為半形／全形」對話框的主要按鈕改稱「轉換」（全部開關關閉時無法按下），並註明將轉換選取的文字或整份文件；開關的變更只在按下「轉換」時保存，按「取消」不會改動已儲存的選項。
+- 「排序選項」對話框的變更只在按下「排序」時保存：「關閉」按鈕改為「取消」，按「取消」、Esc 或標題列的 × 都不會改動已儲存的排序選項。
+- 「清除歷史紀錄」對話框改為逐項列出各類紀錄（最近使用的檔案、搜尋與取代、資料夾、游標位置）及其筆數，不再是一長句問題；沒有可清除的紀錄時「清除」無法按下；清除後立即儲存，當機後也不會恢復已清除的紀錄。
+- 「關於」對話框的資訊卡片改用與其他對話框相同的列（標籤為一般文字顏色、數值靠右，過長的設定檔路徑會截短並在滑過時顯示完整路徑），卡片上下留有一般的 12 點間距，致謝與素材說明之間也分開一點。
+- 「鍵盤快捷鍵」對話框的清單改放在與其他清單對話框相同的外框卡片中，底部被截斷的列看起來就是清單的邊緣；各選單標題與上一個選單之間留有區段間距，並緊貼自己的列。
+- 「頁面設定」的瀏覽器說明上方留有一般的 12 點間距；頁首／頁尾變數說明（「頁面設定」與「選項」的列印頁）也與頁尾欄位分開，因為它同樣適用於頁首。
+
 ## [0.6.11] - 2026-11-30
 
 ### Added

@@ -58,9 +58,13 @@ if ($WithFormatter) { $DistName = "$DistName-dprint" }
 $ZipFile = Join-Path $OutDir "$DistName.zip"
 $StageDir = Join-Path $OutDir "staging-$DistName"
 
-Write-Host "==> 建置 Release 執行檔（$Arch）..."
 Push-Location $Root
 try {
+    cargo fmt --check
+    if ($LASTEXITCODE -ne 0) {
+        throw "Rust formatting check failed (exit code $LASTEXITCODE)."
+    }
+    Write-Host "==> 建置 Release 執行檔（$Arch）..."
     if ($Arch -eq $HostArch) {
         cargo build --release --locked
         $Bin = Join-Path $Root "target\release\$AppName.exe"
@@ -92,6 +96,11 @@ $DictSrc = Join-Path $Root "assets\dictionaries"
 if (Test-Path $DictSrc) {
     Copy-Item $DictSrc -Destination (Join-Path $StageDir "dictionaries") -Recurse
 }
+
+$ThemeSrc = Join-Path $Root "assets\themes"
+$ThemeNotices = Join-Path $StageDir "theme-notices"
+New-Item -ItemType Directory -Path $ThemeNotices | Out-Null
+Copy-Item (Join-Path $ThemeSrc "LICENSE*"), (Join-Path $ThemeSrc "README.md") -Destination $ThemeNotices
 
 # 「帶 DPRINT」版：dprint 執行檔、dprint.json 與 plugins/ 放在 formatters\
 if ($WithFormatter) {

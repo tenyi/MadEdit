@@ -40,7 +40,11 @@ impl DisplayMap {
     /// `line_span(line)` returns the first wrap row of a document line and how
     /// many wrap rows it occupies; for a line past the end it returns
     /// `(total_rows, 0)`. Returns `None` when nothing is folded.
-    pub fn build(folds: &FoldModel, total_rows: usize, line_span: impl Fn(usize) -> (usize, usize)) -> Option<Self> {
+    pub fn build(
+        folds: &FoldModel,
+        total_rows: usize,
+        line_span: impl Fn(usize) -> (usize, usize),
+    ) -> Option<Self> {
         if folds.active().is_empty() {
             return None;
         }
@@ -68,7 +72,11 @@ impl DisplayMap {
         if spans.is_empty() {
             return None;
         }
-        Some(Self { spans, total_rows, hidden_rows })
+        Some(Self {
+            spans,
+            total_rows,
+            hidden_rows,
+        })
     }
 
     /// Number of rows actually on screen.
@@ -110,7 +118,8 @@ impl ViewState {
     /// Refresh detection and the display map for this frame; unfolds the caret's
     /// block so the caret can never live inside a hidden row.
     pub fn refresh_folds(&mut self, doc: &Document, settings: &Settings) {
-        if !settings.code_folding || doc.hex_only || doc.mode != crate::core::model::EditMode::Text {
+        if !settings.code_folding || doc.hex_only || doc.mode != crate::core::model::EditMode::Text
+        {
             if self.folds.is_empty() {
                 self.fold_map = None;
                 return;
@@ -119,7 +128,8 @@ impl ViewState {
             self.fold_map = None;
             return;
         }
-        self.folds.refresh(&doc.editor.lines, &doc.syntax, doc.version);
+        self.folds
+            .refresh(&doc.editor.lines, &doc.syntax, doc.version);
         self.folds.clamp(doc.editor.lines.len());
         if let Some(range) = self.folds.header_of(doc.editor.selection.head.line) {
             self.folds.unfold_at(range.header);
@@ -161,7 +171,8 @@ impl ViewState {
     /// Make sure candidates exist for a document that has never been inspected
     /// (menu command issued before the view painted a frame).
     pub fn ensure_fold_candidates(&mut self, doc: &Document) {
-        self.folds.refresh(&doc.editor.lines, &doc.syntax, doc.version);
+        self.folds
+            .refresh(&doc.editor.lines, &doc.syntax, doc.version);
     }
 
     pub fn fold_all(&mut self) {
@@ -178,15 +189,28 @@ impl ViewState {
             return;
         }
         let wrapped = self.wrapped();
-        let total_rows = if wrapped { self.wrap.rows.len() } else { ed.lines.len() };
+        let total_rows = if wrapped {
+            self.wrap.rows.len()
+        } else {
+            ed.lines.len()
+        };
         let map = {
             let wrap = &self.wrap;
             let line_span = move |line: usize| -> (usize, usize) {
                 if !wrapped {
-                    return (line.min(ed.lines.len()), if line < ed.lines.len() { 1 } else { 0 });
+                    return (
+                        line.min(ed.lines.len()),
+                        if line < ed.lines.len() { 1 } else { 0 },
+                    );
                 }
-                let first = wrap.line_first_row.get(line).map_or(wrap.rows.len(), |&v| v as usize);
-                let next = wrap.line_first_row.get(line + 1).map_or(wrap.rows.len(), |&v| v as usize);
+                let first = wrap
+                    .line_first_row
+                    .get(line)
+                    .map_or(wrap.rows.len(), |&v| v as usize);
+                let next = wrap
+                    .line_first_row
+                    .get(line + 1)
+                    .map_or(wrap.rows.len(), |&v| v as usize);
                 (first, next.saturating_sub(first))
             };
             DisplayMap::build(&self.folds, total_rows, line_span)
@@ -234,7 +258,11 @@ mod tests {
         assert_eq!(map.to_wrap_row(2), 2, "header row stays");
         assert_eq!(map.to_wrap_row(3), 6, "first row after the hidden block");
         assert_eq!(map.to_wrap_row(6), 9);
-        assert_eq!(map.to_wrap_row(9), 9, "rows past the end clamp to the last row");
+        assert_eq!(
+            map.to_wrap_row(9),
+            9,
+            "rows past the end clamp to the last row"
+        );
         assert_eq!(map.to_display_row(2), 2, "header line");
         assert_eq!(map.to_display_row(4), 2, "hidden line maps to the header");
         assert_eq!(map.to_display_row(6), 3);
@@ -286,7 +314,11 @@ mod tests {
         assert_eq!(map.to_wrap_row(2), 2, "header line, first wrapped row");
         assert_eq!(map.to_wrap_row(3), 3, "header keeps all its wrapped rows");
         assert_eq!(map.to_wrap_row(5), 8, "first row after the block");
-        assert_eq!(map.to_display_row(6), 2, "a wrapped row of a hidden line maps to the header");
+        assert_eq!(
+            map.to_display_row(6),
+            2,
+            "a wrapped row of a hidden line maps to the header"
+        );
         assert_eq!(map.to_display_row(8), 5);
     }
 

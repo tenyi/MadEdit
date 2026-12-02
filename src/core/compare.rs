@@ -43,7 +43,14 @@ pub struct Row {
 
 impl Row {
     fn new(left: Option<usize>, right: Option<usize>, kind: RowKind) -> Self {
-        Self { left, right, kind, left_moved: None, right_moved: None, ignored: false }
+        Self {
+            left,
+            right,
+            kind,
+            left_moved: None,
+            right_moved: None,
+            ignored: false,
+        }
     }
 }
 
@@ -62,7 +69,12 @@ pub struct TextOptions {
 
 impl Default for TextOptions {
     fn default() -> Self {
-        Self { ignore_blank_lines: false, ignore_case: false, ignore_whitespace: false, ignore_eol: true }
+        Self {
+            ignore_blank_lines: false,
+            ignore_case: false,
+            ignore_whitespace: false,
+            ignore_eol: true,
+        }
     }
 }
 
@@ -143,7 +155,11 @@ impl TextDiff {
         let mut n = 0;
         out.push(0);
         for r in &self.rows {
-            n += usize::from(if right { r.right.is_some() } else { r.left.is_some() });
+            n += usize::from(if right {
+                r.right.is_some()
+            } else {
+                r.left.is_some()
+            });
             out.push(n);
         }
         out
@@ -151,7 +167,11 @@ impl TextDiff {
 
     /// The row showing a left (`right == false`) or right line.
     pub fn row_of(&self, right: bool, line: usize) -> Option<usize> {
-        if right { self.right_rows.get(line).copied() } else { self.left_rows.get(line).copied() }
+        if right {
+            self.right_rows.get(line).copied()
+        } else {
+            self.left_rows.get(line).copied()
+        }
     }
 }
 
@@ -178,12 +198,20 @@ pub fn diff_lines(left: &[String], right: &[String]) -> TextDiff {
 /// Compares two documents line by line under `opts`. `eols` are each side's line terminators
 /// ([`line_endings`]), compared unless `opts.ignore_eol`; a side without them counts as
 /// having the same terminators as the other.
-pub fn diff_lines_with(left: &[String], right: &[String], eols: [Option<&[Eol]>; 2], opts: TextOptions) -> TextDiff {
+pub fn diff_lines_with(
+    left: &[String],
+    right: &[String],
+    eols: [Option<&[Eol]>; 2],
+    opts: TextOptions,
+) -> TextDiff {
     // Intern lines (as compared: case folded), so the diff compares integers. Lines are
     // matched on their text alone; terminators are compared afterwards, so a file whose every
     // line ends differently still lines up line for line (as in OxideMerge).
     let mut ids: HashMap<Cow<'_, str>, u32> = HashMap::new();
-    let (mut a, mut b) = (Vec::with_capacity(left.len()), Vec::with_capacity(right.len()));
+    let (mut a, mut b) = (
+        Vec::with_capacity(left.len()),
+        Vec::with_capacity(right.len()),
+    );
     for (lines, out) in [(left, &mut a), (right, &mut b)] {
         for l in lines {
             let text = compare_key(l, opts);
@@ -194,9 +222,16 @@ pub fn diff_lines_with(left: &[String], right: &[String], eols: [Option<&[Eol]>;
     let mut ops = Vec::with_capacity(a.len().max(b.len()));
     diff_range(&a, &b, 0, 0, &mut ops, 0, MAX_EDITS);
 
-    let mut out = TextDiff { left_rows: vec![0; a.len()], right_rows: vec![0; b.len()], ..Default::default() };
+    let mut out = TextDiff {
+        left_rows: vec![0; a.len()],
+        right_rows: vec![0; b.len()],
+        ..Default::default()
+    };
     let (mut dels, mut ins) = (Vec::new(), Vec::new());
-    for op in ops.into_iter().chain(std::iter::once(Op::Equal(usize::MAX, usize::MAX))) {
+    for op in ops
+        .into_iter()
+        .chain(std::iter::once(Op::Equal(usize::MAX, usize::MAX)))
+    {
         match op {
             Op::Delete(i) => dels.push(i),
             Op::Insert(j) => ins.push(j),
@@ -257,7 +292,10 @@ fn mark_eol_changes(diff: &mut TextDiff, le: &[Eol], re: &[Eol]) {
     if any {
         diff.hunks.clear();
         let mut start = None;
-        for (i, r) in diff.rows.iter().enumerate().chain(std::iter::once((diff.rows.len(), &Row::new(None, None, RowKind::Same)))) {
+        for (i, r) in diff.rows.iter().enumerate().chain(std::iter::once((
+            diff.rows.len(),
+            &Row::new(None, None, RowKind::Same),
+        ))) {
             match (r.kind == RowKind::Same, start) {
                 (false, None) => start = Some(i),
                 (true, Some(s)) => {
@@ -284,7 +322,10 @@ fn compare_key<'a>(line: &'a str, opts: TextOptions) -> Cow<'a, str> {
 
 /// Drops the changes made only of blank lines from the hunks, marking their rows ignored.
 fn ignore_blank_hunks(diff: &mut TextDiff, left: &[String], right: &[String]) {
-    let blank = |r: &Row| r.left.is_none_or(|l| left[l].trim().is_empty()) && r.right.is_none_or(|l| right[l].trim().is_empty());
+    let blank = |r: &Row| {
+        r.left.is_none_or(|l| left[l].trim().is_empty())
+            && r.right.is_none_or(|l| right[l].trim().is_empty())
+    };
     let rows = &mut diff.rows;
     diff.hunks.retain(|h| {
         if rows[h.clone()].iter().all(blank) {
@@ -309,12 +350,24 @@ const MAX_INLINE_EDITS: usize = 200;
 /// Under `opts`, words that differ only in case (`ignore_case`) are not highlighted, and
 /// whitespace (`ignore_whitespace`) is neither compared nor highlighted.
 pub fn inline_diff(a: &str, b: &str, opts: TextOptions) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
-    let whole = |s: &str| if s.is_empty() { Vec::new() } else { std::iter::once(0..s.len()).collect() };
+    let whole = |s: &str| {
+        if s.is_empty() {
+            Vec::new()
+        } else {
+            std::iter::once(0..s.len()).collect()
+        }
+    };
     if a.len() > MAX_INLINE_BYTES || b.len() > MAX_INLINE_BYTES {
         return (whole(a), whole(b));
     }
     let keep = |s: &str, w: Vec<Range<usize>>| -> Vec<Range<usize>> {
-        if opts.ignore_whitespace { w.into_iter().filter(|r| !s[r.clone()].chars().all(char::is_whitespace)).collect() } else { w }
+        if opts.ignore_whitespace {
+            w.into_iter()
+                .filter(|r| !s[r.clone()].chars().all(char::is_whitespace))
+                .collect()
+        } else {
+            w
+        }
     };
     let (ta, tb) = (keep(a, words(a)), keep(b, words(b)));
     let mut ids: HashMap<Cow<'_, str>, u32> = HashMap::new();
@@ -322,7 +375,11 @@ pub fn inline_diff(a: &str, b: &str, opts: TextOptions) -> (Vec<Range<usize>>, V
     for (s, tokens, out) in [(a, &ta, &mut ia), (b, &tb, &mut ib)] {
         for r in tokens {
             let word = &s[r.clone()];
-            let key = if opts.ignore_case { Cow::Owned(word.to_lowercase()) } else { Cow::Borrowed(word) };
+            let key = if opts.ignore_case {
+                Cow::Owned(word.to_lowercase())
+            } else {
+                Cow::Borrowed(word)
+            };
             let next = ids.len() as u32;
             out.push(*ids.entry(key).or_insert(next));
         }
@@ -416,18 +473,35 @@ fn detect_moved(diff: &mut TextDiff, left: &[String], right: &[String], a: &[u32
 }
 
 /// Appends the edit script turning `a` into `b`; `ao`/`bo` are their offsets in the whole files.
-fn diff_range(a: &[u32], b: &[u32], ao: usize, bo: usize, out: &mut Vec<Op>, depth: usize, max_edits: usize) {
+fn diff_range(
+    a: &[u32],
+    b: &[u32],
+    ao: usize,
+    bo: usize,
+    out: &mut Vec<Op>,
+    depth: usize,
+    max_edits: usize,
+) {
     let prefix = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     out.extend((0..prefix).map(|k| Op::Equal(ao + k, bo + k)));
     let (a, b, ao, bo) = (&a[prefix..], &b[prefix..], ao + prefix, bo + prefix);
-    let suffix = a.iter().rev().zip(b.iter().rev()).take_while(|(x, y)| x == y).count();
+    let suffix = a
+        .iter()
+        .rev()
+        .zip(b.iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
     let (a, b) = (&a[..a.len() - suffix], &b[..b.len() - suffix]);
 
     if a.is_empty() || b.is_empty() {
         out.extend((0..a.len()).map(|i| Op::Delete(ao + i)));
         out.extend((0..b.len()).map(|j| Op::Insert(bo + j)));
     } else {
-        let anchors = if depth < MAX_DEPTH { unique_anchors(a, b) } else { Vec::new() };
+        let anchors = if depth < MAX_DEPTH {
+            unique_anchors(a, b)
+        } else {
+            Vec::new()
+        };
         if anchors.is_empty() {
             match myers(a, b, max_edits) {
                 Some(ops) => out.extend(ops.into_iter().map(|op| match op {
@@ -443,11 +517,27 @@ fn diff_range(a: &[u32], b: &[u32], ao: usize, bo: usize, out: &mut Vec<Op>, dep
         } else {
             let (mut pa, mut pb) = (0, 0);
             for (i, j) in anchors {
-                diff_range(&a[pa..i], &b[pb..j], ao + pa, bo + pb, out, depth + 1, max_edits);
+                diff_range(
+                    &a[pa..i],
+                    &b[pb..j],
+                    ao + pa,
+                    bo + pb,
+                    out,
+                    depth + 1,
+                    max_edits,
+                );
                 out.push(Op::Equal(ao + i, bo + j));
                 (pa, pb) = (i + 1, j + 1);
             }
-            diff_range(&a[pa..], &b[pb..], ao + pa, bo + pb, out, depth + 1, max_edits);
+            diff_range(
+                &a[pa..],
+                &b[pb..],
+                ao + pa,
+                bo + pb,
+                out,
+                depth + 1,
+                max_edits,
+            );
         }
     }
     let (ae, be) = (ao + a.len(), bo + b.len());
@@ -469,7 +559,11 @@ fn unique_anchors(a: &[u32], b: &[u32]) -> Vec<(usize, usize)> {
             e.3 = j;
         }
     }
-    let mut pairs: Vec<(usize, usize)> = seen.values().filter(|e| e.0 == 1 && e.1 == 1).map(|e| (e.2, e.3)).collect();
+    let mut pairs: Vec<(usize, usize)> = seen
+        .values()
+        .filter(|e| e.0 == 1 && e.1 == 1)
+        .map(|e| (e.2, e.3))
+        .collect();
     pairs.sort_unstable();
     // Longest increasing subsequence on the b positions (patience sorting).
     let mut tails: Vec<usize> = Vec::new(); // index into pairs of the smallest tail per length
@@ -507,11 +601,12 @@ fn myers(a: &[u32], b: &[u32], max_edits: usize) -> Option<Vec<Op>> {
         trace.push(v[(off - d - 1) as usize..=(off + d + 1) as usize].to_vec());
         let mut k = -d;
         while k <= d {
-            let mut x = if k == -d || (k != d && v[(off + k - 1) as usize] < v[(off + k + 1) as usize]) {
-                v[(off + k + 1) as usize]
-            } else {
-                v[(off + k - 1) as usize] + 1
-            };
+            let mut x =
+                if k == -d || (k != d && v[(off + k - 1) as usize] < v[(off + k + 1) as usize]) {
+                    v[(off + k + 1) as usize]
+                } else {
+                    v[(off + k - 1) as usize] + 1
+                };
             let mut y = x - k;
             while x < n && y < m && a[x as usize] == b[y as usize] {
                 x += 1;
@@ -532,10 +627,18 @@ fn myers(a: &[u32], b: &[u32], max_edits: usize) -> Option<Vec<Op>> {
         let t = &trace[d as usize];
         let get = |k: isize| t[(k + d + 1) as usize];
         let k = x - y;
-        let prev_k = if k == -d || (k != d && get(k - 1) < get(k + 1)) { k + 1 } else { k - 1 };
+        let prev_k = if k == -d || (k != d && get(k - 1) < get(k + 1)) {
+            k + 1
+        } else {
+            k - 1
+        };
         let prev_x = get(prev_k);
         let prev_y = prev_x - prev_k;
-        let (sx, sy) = if prev_k == k + 1 { (prev_x, prev_x - prev_k + 1) } else { (prev_x + 1, prev_y) };
+        let (sx, sy) = if prev_k == k + 1 {
+            (prev_x, prev_x - prev_k + 1)
+        } else {
+            (prev_x + 1, prev_y)
+        };
         while x > sx && y > sy {
             x -= 1;
             y -= 1;
@@ -615,7 +718,9 @@ impl BinaryDiff {
 
     /// The byte offset each side shows at display cell `d` (`None`: a blank cell).
     pub fn cell(&self, d: usize) -> [Option<usize>; 2] {
-        let Some(s) = self.stretch_at(d) else { return [None, None] };
+        let Some(s) = self.stretch_at(d) else {
+            return [None, None];
+        };
         let k = d - s.at;
         [0, 1].map(|i| (k < s.count[i]).then(|| s.start[i] + k))
     }
@@ -638,7 +743,9 @@ impl BinaryDiff {
     pub fn next_run(&self, a: &[u8], b: &[u8], from: usize) -> Option<Range<usize>> {
         let first = self.stretches.partition_point(|s| s.at + s.len <= from);
         for (i, s) in self.stretches.iter().enumerate().skip(first) {
-            let Some(p) = s.first_diff(a, b, from.max(s.at) - s.at) else { continue };
+            let Some(p) = s.first_diff(a, b, from.max(s.at) - s.at) else {
+                continue;
+            };
             let n = s.leading_diff(a, b, p);
             let mut end = s.at + p + n;
             // A run reaching the end of its stretch can go on into the next ones.
@@ -662,10 +769,15 @@ impl BinaryDiff {
         if before == 0 {
             return None;
         }
-        let last = self.stretches.partition_point(|s| s.at + s.len < before).min(self.stretches.len() - 1);
+        let last = self
+            .stretches
+            .partition_point(|s| s.at + s.len < before)
+            .min(self.stretches.len() - 1);
         for i in (0..=last).rev() {
             let s = &self.stretches[i];
-            let Some(p) = s.last_diff(a, b, before.min(s.at + s.len) - s.at) else { continue };
+            let Some(p) = s.last_diff(a, b, before.min(s.at + s.len) - s.at) else {
+                continue;
+            };
             let n = s.trailing_diff(a, b, p + 1);
             let end = s.at + p + 1;
             let mut start = end - n;
@@ -692,7 +804,10 @@ impl Stretch {
 
     fn shared<'a>(&self, a: &'a [u8], b: &'a [u8]) -> (&'a [u8], &'a [u8]) {
         let both = self.both();
-        (&a[self.start[0]..self.start[0] + both], &b[self.start[1]..self.start[1] + both])
+        (
+            &a[self.start[0]..self.start[0] + both],
+            &b[self.start[1]..self.start[1] + both],
+        )
     }
 
     /// The first differing cell at or after `k`.
@@ -735,8 +850,16 @@ impl Stretch {
             return self.len - k.min(self.len);
         }
         let (x, y) = self.shared(a, b);
-        let n = x[k..].iter().zip(&y[k..]).take_while(|(p, q)| p != q).count();
-        if k + n == both { n + self.len - both } else { n }
+        let n = x[k..]
+            .iter()
+            .zip(&y[k..])
+            .take_while(|(p, q)| p != q)
+            .count();
+        if k + n == both {
+            n + self.len - both
+        } else {
+            n
+        }
     }
 
     /// How many cells before `k` differ in a row.
@@ -747,7 +870,12 @@ impl Stretch {
         let both = self.both();
         let (x, y) = self.shared(a, b);
         let upto = k.min(both);
-        let n = x[..upto].iter().rev().zip(y[..upto].iter().rev()).take_while(|(p, q)| p != q).count();
+        let n = x[..upto]
+            .iter()
+            .rev()
+            .zip(y[..upto].iter().rev())
+            .take_while(|(p, q)| p != q)
+            .count();
         if k > both {
             // The one-sided cells all differ; the shared ones before them count if they run on.
             (k - both) + n
@@ -758,12 +886,19 @@ impl Stretch {
 }
 
 pub fn diff_bytes(a: &[u8], b: &[u8]) -> BinaryDiff {
-    let (moved, alignment_skipped) = if a == b { (Vec::new(), false) } else { moved_blocks(a, b) };
+    let (moved, alignment_skipped) = if a == b {
+        (Vec::new(), false)
+    } else {
+        moved_blocks(a, b)
+    };
     let stretches = layout(&aligned_chain(&moved), [a.len(), b.len()]);
     let mut differing = 0;
     for s in stretches.iter().filter(|s| !s.matched) {
         let both = s.count[0].min(s.count[1]);
-        let (x, y) = (&a[s.start[0]..s.start[0] + both], &b[s.start[1]..s.start[1] + both]);
+        let (x, y) = (
+            &a[s.start[0]..s.start[0] + both],
+            &b[s.start[1]..s.start[1] + both],
+        );
         differing += s.len - both;
         for (cx, cy) in x.chunks(4096).zip(y.chunks(4096)) {
             if cx != cy {
@@ -771,7 +906,12 @@ pub fn diff_bytes(a: &[u8], b: &[u8]) -> BinaryDiff {
             }
         }
     }
-    BinaryDiff { differing, moved, stretches, alignment_skipped }
+    BinaryDiff {
+        differing,
+        moved,
+        stretches,
+        alignment_skipped,
+    }
 }
 
 /// The moved blocks that keep their order in both files, longest in total: those that can be
@@ -782,7 +922,11 @@ fn aligned_chain(moved: &[MovedBlock]) -> Vec<&MovedBlock> {
     // best[i]: the longest total of a chain ending with block i, and the block before it.
     let mut best: Vec<(usize, Option<usize>)> = Vec::with_capacity(blocks.len());
     for (i, m) in blocks.iter().enumerate() {
-        let before = (0..i).filter(|&j| blocks[j].source.end <= m.source.start && blocks[j].target.end <= m.target.start).max_by_key(|&j| best[j].0);
+        let before = (0..i)
+            .filter(|&j| {
+                blocks[j].source.end <= m.source.start && blocks[j].target.end <= m.target.start
+            })
+            .max_by_key(|&j| best[j].0);
         best.push((before.map_or(0, |j| best[j].0) + m.source.len(), before));
     }
     let mut at = (0..blocks.len()).max_by_key(|&i| best[i].0);
@@ -804,16 +948,37 @@ fn layout(chain: &[&MovedBlock], lens: [usize; 2]) -> Vec<Stretch> {
     let mut push = |out: &mut Vec<Stretch>, start: [usize; 2], count: [usize; 2], matched: bool| {
         let len = count[0].max(count[1]);
         if len > 0 {
-            out.push(Stretch { at, len, start, count, matched });
+            out.push(Stretch {
+                at,
+                len,
+                start,
+                count,
+                matched,
+            });
             at += len;
         }
     };
     for m in chain {
-        push(&mut out, next, [m.source.start - next[0], m.target.start - next[1]], false);
-        push(&mut out, [m.source.start, m.target.start], [m.source.len(), m.target.len()], true);
+        push(
+            &mut out,
+            next,
+            [m.source.start - next[0], m.target.start - next[1]],
+            false,
+        );
+        push(
+            &mut out,
+            [m.source.start, m.target.start],
+            [m.source.len(), m.target.len()],
+            true,
+        );
         next = [m.source.end, m.target.end];
     }
-    push(&mut out, next, [lens[0] - next[0], lens[1] - next[1]], false);
+    push(
+        &mut out,
+        next,
+        [lens[0] - next[0], lens[1] - next[1]],
+        false,
+    );
     out
 }
 
@@ -822,7 +987,8 @@ fn layout(chain: &[&MovedBlock], lens: [usize; 2]) -> Vec<Stretch> {
 fn fingerprint(window: &[u8]) -> u64 {
     let first = u64::from_le_bytes(window[..8].try_into().unwrap());
     let second = u64::from_le_bytes(window[8..16].try_into().unwrap());
-    (first.wrapping_mul(0x9e37_79b1_85eb_ca87) ^ second.rotate_left(31)).wrapping_mul(0xc2b2_ae3d_27d4_eb4f)
+    (first.wrapping_mul(0x9e37_79b1_85eb_ca87) ^ second.rotate_left(31))
+        .wrapping_mul(0xc2b2_ae3d_27d4_eb4f)
 }
 
 fn common_prefix(a: &[u8], b: &[u8]) -> usize {
@@ -830,7 +996,11 @@ fn common_prefix(a: &[u8], b: &[u8]) -> usize {
 }
 
 fn common_suffix(a: &[u8], b: &[u8]) -> usize {
-    a.iter().rev().zip(b.iter().rev()).take_while(|(x, y)| x == y).count()
+    a.iter()
+        .rev()
+        .zip(b.iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count()
 }
 
 /// Exact relocations: windows unique in both files at different offsets, extended both ways.
@@ -856,7 +1026,12 @@ fn relocated_blocks(left: &[u8], right: &[u8]) -> Vec<MovedBlock> {
         if right.get(i..i + MIN_MOVED_BLOCK) == Some(w) {
             continue;
         }
-        let s = seeds.entry(fingerprint(w)).or_insert(Seed { left: i, unique: true, right: None, repeated: false });
+        let s = seeds.entry(fingerprint(w)).or_insert(Seed {
+            left: i,
+            unique: true,
+            right: None,
+            repeated: false,
+        });
         s.unique &= s.left == i;
     }
     seeds.retain(|_, s| s.unique);
@@ -892,7 +1067,11 @@ fn relocated_blocks(left: &[u8], right: &[u8]) -> Vec<MovedBlock> {
             }
         }
     }
-    let mut anchors: Vec<(usize, usize)> = seeds.values().filter(|s| s.unique).filter_map(|s| Some((s.left, s.right?))).collect();
+    let mut anchors: Vec<(usize, usize)> = seeds
+        .values()
+        .filter(|s| s.unique)
+        .filter_map(|s| Some((s.left, s.right?)))
+        .collect();
     anchors.sort_unstable();
 
     // The free interval around `at` in one file, or None if a block already covers it.
@@ -904,13 +1083,20 @@ fn relocated_blocks(left: &[u8], right: &[u8]) -> Vec<MovedBlock> {
     let (mut used_l, mut used_r) = (BTreeMap::new(), BTreeMap::new());
     let mut out = Vec::new();
     for (a, b) in anchors {
-        let Some((lo_a, hi_a)) = bounds(&used_l, a, left.len()) else { continue };
-        let Some((lo_b, hi_b)) = bounds(&used_r, b, right.len()) else { continue };
+        let Some((lo_a, hi_a)) = bounds(&used_l, a, left.len()) else {
+            continue;
+        };
+        let Some((lo_b, hi_b)) = bounds(&used_r, b, right.len()) else {
+            continue;
+        };
         if left[a..a + MIN_MOVED_BLOCK] != right[b..b + MIN_MOVED_BLOCK] {
             continue;
         }
         let back = common_suffix(&left[lo_a..a], &right[lo_b..b]);
-        let fwd = common_prefix(&left[a + MIN_MOVED_BLOCK..hi_a], &right[b + MIN_MOVED_BLOCK..hi_b]);
+        let fwd = common_prefix(
+            &left[a + MIN_MOVED_BLOCK..hi_a],
+            &right[b + MIN_MOVED_BLOCK..hi_b],
+        );
         let (mut s, mut t, mut len) = (a - back, b - back, MIN_MOVED_BLOCK + back + fwd);
         // Remember even runs rejected below, so anchors inside one long run are skipped.
         used_l.insert(s, s + len);
@@ -919,11 +1105,17 @@ fn relocated_blocks(left: &[u8], right: &[u8]) -> Vec<MovedBlock> {
         while len > 0 && right.get(s) == Some(&left[s]) && left.get(t) == Some(&right[t]) {
             (s, t, len) = (s + 1, t + 1, len - 1);
         }
-        while len > 0 && right.get(s + len - 1) == Some(&left[s + len - 1]) && left.get(t + len - 1) == Some(&right[t + len - 1]) {
+        while len > 0
+            && right.get(s + len - 1) == Some(&left[s + len - 1])
+            && left.get(t + len - 1) == Some(&right[t + len - 1])
+        {
             len -= 1;
         }
         if len >= MIN_MOVED_BLOCK && right.get(s..s + len) != Some(&left[s..s + len]) {
-            out.push(MovedBlock { source: s..s + len, target: t..t + len });
+            out.push(MovedBlock {
+                source: s..s + len,
+                target: t..t + len,
+            });
             if out.len() == MAX_MOVED_BLOCKS {
                 break;
             }
@@ -937,7 +1129,12 @@ fn relocated_blocks(left: &[u8], right: &[u8]) -> Vec<MovedBlock> {
 /// skipped for size.
 fn moved_blocks(left: &[u8], right: &[u8]) -> (Vec<MovedBlock>, bool) {
     let mut out = relocated_blocks(left, right);
-    let shift_hint = out.iter().map(|m| m.source.start.abs_diff(m.target.start)).filter(|&s| s <= WIDE_BAND).max().unwrap_or(0);
+    let shift_hint = out
+        .iter()
+        .map(|m| m.source.start.abs_diff(m.target.start))
+        .filter(|&s| s <= WIDE_BAND)
+        .max()
+        .unwrap_or(0);
     let runs = aligned_runs(left, right, shift_hint);
     let skipped = runs.is_none();
     add_aligned_runs(&mut out, runs.unwrap_or_default());
@@ -959,13 +1156,24 @@ const ALIGN_CONTEXT: usize = ALIGN_BAND + MIN_MOVED_BLOCK;
 
 /// Shifted runs `(left range, right range)` of equal bytes found by aligning the region
 /// that differs. `None` when the region is too large for the cell budget.
-fn aligned_runs(left: &[u8], right: &[u8], shift_hint: usize) -> Option<Vec<(Range<usize>, Range<usize>)>> {
+fn aligned_runs(
+    left: &[u8],
+    right: &[u8],
+    shift_hint: usize,
+) -> Option<Vec<(Range<usize>, Range<usize>)>> {
     let prefix = common_prefix(left, right);
     let start = prefix.saturating_sub(ALIGN_CONTEXT);
     let suffix = common_suffix(&left[prefix..], &right[prefix..]).saturating_sub(ALIGN_CONTEXT);
-    let (l, r) = (&left[start..left.len() - suffix], &right[start..right.len() - suffix]);
+    let (l, r) = (
+        &left[start..left.len() - suffix],
+        &right[start..right.len() - suffix],
+    );
     let delta = l.len().abs_diff(r.len());
-    let mut shift = if delta <= WIDE_BAND { shift_hint.max(delta) } else { shift_hint };
+    let mut shift = if delta <= WIDE_BAND {
+        shift_hint.max(delta)
+    } else {
+        shift_hint
+    };
     if shift <= ALIGN_BAND {
         // A balanced insertion and deletion has no net shift: look for the bytes after the
         // first change a little further on, before choosing the narrow band.
@@ -975,7 +1183,9 @@ fn aligned_runs(left: &[u8], right: &[u8], shift_hint: usize) -> Option<Vec<(Ran
             .filter_map(|(a, b)| {
                 let needle = a.get(at..at + MIN_MOVED_BLOCK)?;
                 let hay = b.get(at + 1..b.len().min(at + WIDE_BAND + MIN_MOVED_BLOCK))?;
-                hay.windows(MIN_MOVED_BLOCK).position(|w| w == needle).map(|o| o + 1)
+                hay.windows(MIN_MOVED_BLOCK)
+                    .position(|w| w == needle)
+                    .map(|o| o + 1)
             })
             .min();
         shift = shift.max(near.unwrap_or(0));
@@ -988,12 +1198,24 @@ fn aligned_runs(left: &[u8], right: &[u8], shift_hint: usize) -> Option<Vec<(Ran
     } else {
         return None;
     };
-    Some(runs.into_iter().map(|(a, b)| (a.start + start..a.end + start, b.start + start..b.end + start)).collect())
+    Some(
+        runs.into_iter()
+            .map(|(a, b)| {
+                (
+                    a.start + start..a.end + start,
+                    b.start + start..b.end + start,
+                )
+            })
+            .collect(),
+    )
 }
 
 /// Banded edit-distance alignment with a traceback; returns the shifted runs of equal bytes
 /// worth reporting (long, or supported by long neighbours).
-fn align_window<const BAND: usize, const WIDTH: usize>(left: &[u8], right: &[u8]) -> Vec<(Range<usize>, Range<usize>)> {
+fn align_window<const BAND: usize, const WIDTH: usize>(
+    left: &[u8],
+    right: &[u8],
+) -> Vec<(Range<usize>, Range<usize>)> {
     const INF: u32 = u32::MAX / 2;
     const DIAGONAL: u8 = 1;
     const DELETE: u8 = 2;
@@ -1014,7 +1236,10 @@ fn align_window<const BAND: usize, const WIDTH: usize>(left: &[u8], right: &[u8]
             // A substitution is preferred to a pair of gaps unless the bytes support a shift.
             let mut best = (INF, 0);
             if i > 0 && j > 0 {
-                best = (prev[k] + 2 * u32::from(left[i - 1] != right[j - 1]), DIAGONAL);
+                best = (
+                    prev[k] + 2 * u32::from(left[i - 1] != right[j - 1]),
+                    DIAGONAL,
+                );
             }
             if i > 0 && k + 1 < WIDTH && prev[k + 1] + 3 < best.0 {
                 best = (prev[k + 1] + 3, DELETE);
@@ -1041,7 +1266,11 @@ fn align_window<const BAND: usize, const WIDTH: usize>(left: &[u8], right: &[u8]
         match trace[i * WIDTH + j + BAND - i] {
             DIAGONAL if left[i - 1] == right[j - 1] => {
                 let (end_i, end_j) = (i, j);
-                while i > 0 && j > 0 && left[i - 1] == right[j - 1] && trace[i * WIDTH + j + BAND - i] == DIAGONAL {
+                while i > 0
+                    && j > 0
+                    && left[i - 1] == right[j - 1]
+                    && trace[i * WIDTH + j + BAND - i] == DIAGONAL
+                {
                     i -= 1;
                     j -= 1;
                 }
@@ -1058,7 +1287,9 @@ fn align_window<const BAND: usize, const WIDTH: usize>(left: &[u8], right: &[u8]
     }
     runs.reverse();
     // Short runs count only next to long ones; unshifted runs are context, not moves.
-    let nearby = |a: &(Range<usize>, Range<usize>), b: &(Range<usize>, Range<usize>)| (b.0.start - a.0.end) + (b.1.start - a.1.end) <= 2;
+    let nearby = |a: &(Range<usize>, Range<usize>), b: &(Range<usize>, Range<usize>)| {
+        (b.0.start - a.0.end) + (b.1.start - a.1.end) <= 2
+    };
     runs.iter()
         .enumerate()
         .filter(|(index, (a, b))| {
@@ -1068,9 +1299,17 @@ fn align_window<const BAND: usize, const WIDTH: usize>(left: &[u8], right: &[u8]
             let current = &runs[*index];
             let prev = index.checked_sub(1).and_then(|i| runs.get(i));
             let next = runs.get(index + 1);
-            let supported = a.len() >= 8 && (prev.is_some_and(|p| p.0.len() >= 8 && nearby(p, current)) || next.is_some_and(|n| n.0.len() >= 8 && nearby(current, n)));
-            let short_header = a.len() >= 4 && a.start.min(b.start) == 0 && next.is_some_and(|n| n.0.len() >= MIN_MOVED_BLOCK && n.0.start == a.end + 1 && n.1.start == b.end + 1);
-            (a.len() >= MIN_MOVED_BLOCK || supported || short_header) && right.get(a.clone()) != Some(&left[a.clone()]) && left.get(b.clone()) != Some(&right[b.clone()])
+            let supported = a.len() >= 8
+                && (prev.is_some_and(|p| p.0.len() >= 8 && nearby(p, current))
+                    || next.is_some_and(|n| n.0.len() >= 8 && nearby(current, n)));
+            let short_header = a.len() >= 4
+                && a.start.min(b.start) == 0
+                && next.is_some_and(|n| {
+                    n.0.len() >= MIN_MOVED_BLOCK && n.0.start == a.end + 1 && n.1.start == b.end + 1
+                });
+            (a.len() >= MIN_MOVED_BLOCK || supported || short_header)
+                && right.get(a.clone()) != Some(&left[a.clone()])
+                && left.get(b.clone()) != Some(&right[b.clone()])
         })
         .map(|(_, pair)| pair.clone())
         .collect()
@@ -1092,20 +1331,26 @@ fn add_aligned_runs(out: &mut Vec<MovedBlock>, runs: Vec<(Range<usize>, Range<us
             }
         }
         conflicts.sort_unstable_by_key(|r| r.start);
-        let minimum = if conflicts.is_empty() { 1 } else { MIN_MOVED_BLOCK };
+        let minimum = if conflicts.is_empty() {
+            1
+        } else {
+            MIN_MOVED_BLOCK
+        };
         let (mut start, len) = (0, source.len());
         for c in conflicts.into_iter().chain(std::iter::once(len..len)) {
             if out.len() == MAX_MOVED_BLOCKS {
                 return;
             }
             if c.start.saturating_sub(start) >= minimum {
-                out.push(MovedBlock { source: source.start + start..source.start + c.start, target: target.start + start..target.start + c.start });
+                out.push(MovedBlock {
+                    source: source.start + start..source.start + c.start,
+                    target: target.start + start..target.start + c.start,
+                });
             }
             start = start.max(c.end);
         }
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -1117,7 +1362,10 @@ mod tests {
 
     #[test]
     fn inline_diff_marks_the_changed_words() {
-        let (a, b) = ("Built on XPG 2026-06-13 00:39:14 PDT", "Built on XPG 2026-05-22 03:21:24 PDT");
+        let (a, b) = (
+            "Built on XPG 2026-06-13 00:39:14 PDT",
+            "Built on XPG 2026-05-22 03:21:24 PDT",
+        );
         let (ra, rb) = inline_diff(a, b, TextOptions::default());
         assert_eq!(pieces(a, &ra), vec!["06", "13", "00", "39", "14"]);
         assert_eq!(pieces(b, &rb), vec!["05", "22", "03", "21", "24"]);
@@ -1135,20 +1383,38 @@ mod tests {
         assert_eq!(pieces(b, &rb), vec!["的", " def"]);
         assert_eq!(words("a_1  b,c"), vec![0..3, 3..5, 5..6, 6..7, 7..8]);
         let long = "x".repeat(MAX_INLINE_BYTES + 1);
-        assert_eq!(inline_diff(&long, "y", TextOptions::default()), (vec![0..long.len()], vec![0..1]));
-        assert_eq!(inline_diff("", "a", TextOptions::default()), (vec![], vec![0..1]));
+        assert_eq!(
+            inline_diff(&long, "y", TextOptions::default()),
+            (vec![0..long.len()], vec![0..1])
+        );
+        assert_eq!(
+            inline_diff("", "a", TextOptions::default()),
+            (vec![], vec![0..1])
+        );
         // Ignoring case, only the word that differs otherwise is marked.
         let (a, b) = ("Value FOO", "value bar");
-        let case = TextOptions { ignore_case: true, ..TextOptions::default() };
+        let case = TextOptions {
+            ignore_case: true,
+            ..TextOptions::default()
+        };
         assert_eq!(pieces(a, &inline_diff(a, b, case).0), vec!["FOO"]);
         // Ignoring whitespace, a tab for spaces is not marked; the changed word still is.
-        let ws = TextOptions { ignore_whitespace: true, ..TextOptions::default() };
+        let ws = TextOptions {
+            ignore_whitespace: true,
+            ..TextOptions::default()
+        };
         let (wa, wb) = ("if x\t{ go }", "if  x {  stop }");
         let (ra, rb) = inline_diff(wa, wb, ws);
-        assert_eq!((pieces(wa, &ra), pieces(wb, &rb)), (vec!["go"], vec!["stop"]));
+        assert_eq!(
+            (pieces(wa, &ra), pieces(wb, &rb)),
+            (vec!["go"], vec!["stop"])
+        );
         let (ra, _) = inline_diff(wa, wb, TextOptions::default());
         assert!(pieces(wa, &ra).iter().any(|p| p.contains('\t')));
-        assert_eq!(pieces(a, &inline_diff(a, b, TextOptions::default()).0), vec!["Value", "FOO"]);
+        assert_eq!(
+            pieces(a, &inline_diff(a, b, TextOptions::default()).0),
+            vec!["Value", "FOO"]
+        );
 
         // Long, mostly different lines stay within the small word budget: the differing middle
         // (between the shared start and end) is highlighted as one piece.
@@ -1167,7 +1433,10 @@ mod tests {
 
     /// Rebuilds both sides from the rows, proving every line appears once and in order.
     fn sides(d: &TextDiff) -> (Vec<usize>, Vec<usize>) {
-        (d.rows.iter().filter_map(|r| r.left).collect(), d.rows.iter().filter_map(|r| r.right).collect())
+        (
+            d.rows.iter().filter_map(|r| r.left).collect(),
+            d.rows.iter().filter_map(|r| r.right).collect(),
+        )
     }
 
     #[test]
@@ -1195,7 +1464,15 @@ mod tests {
             ]
         );
         assert_eq!(d.hunks, vec![1..2, 4..5]);
-        assert_eq!(d.stats(), TextStats { changed: 1, deleted: 0, inserted: 1, moved: 0 });
+        assert_eq!(
+            d.stats(),
+            TextStats {
+                changed: 1,
+                deleted: 0,
+                inserted: 1,
+                moved: 0
+            }
+        );
         assert_eq!(d.row_of(true, 4), Some(4));
         assert_eq!(d.row_of(false, 3), Some(3));
         assert_eq!(d.line_bounds(false), vec![0, 1, 2, 3, 4, 4]);
@@ -1207,7 +1484,12 @@ mod tests {
 
     #[test]
     fn options_ignore_blank_lines_case_and_line_endings() {
-        let opts = |blank, case, eol| TextOptions { ignore_blank_lines: blank, ignore_case: case, ignore_whitespace: false, ignore_eol: eol };
+        let opts = |blank, case, eol| TextOptions {
+            ignore_blank_lines: blank,
+            ignore_case: case,
+            ignore_whitespace: false,
+            ignore_eol: eol,
+        };
         // Blank lines added or removed on their own are not differences when ignored.
         let a = v(&["one", "", "two", "three"]);
         let b = v(&["one", "two", "", "", "three"]);
@@ -1215,23 +1497,51 @@ mod tests {
         assert_eq!(d.hunks.len(), 2);
         let d = diff_lines_with(&a, &b, [None, None], opts(true, false, true));
         assert!(d.is_identical(), "only blank lines changed");
-        assert!(d.rows.iter().filter(|r| r.kind != RowKind::Same).all(|r| r.ignored));
+        assert!(
+            d.rows
+                .iter()
+                .filter(|r| r.kind != RowKind::Same)
+                .all(|r| r.ignored)
+        );
         assert_eq!(d.stats(), TextStats::default());
         // A change mixing blank and other lines still counts.
-        let d = diff_lines_with(&v(&["x", ""]), &v(&["y"]), [None, None], opts(true, false, true));
+        let d = diff_lines_with(
+            &v(&["x", ""]),
+            &v(&["y"]),
+            [None, None],
+            opts(true, false, true),
+        );
         assert_eq!(d.hunks.len(), 1);
 
         // Case.
         let (a, b) = (v(&["Hello", "World"]), v(&["hello", "WORLD"]));
-        assert_eq!(diff_lines_with(&a, &b, [None, None], opts(false, false, true)).hunks.len(), 1);
+        assert_eq!(
+            diff_lines_with(&a, &b, [None, None], opts(false, false, true))
+                .hunks
+                .len(),
+            1
+        );
         assert!(diff_lines_with(&a, &b, [None, None], opts(false, true, true)).is_identical());
 
         // Whitespace: tabs for spaces, or extra spaces, are not differences when ignored.
-        let (a, b) = (v(&["\tint x = 1;", "f(a,b)"]), v(&["    int x  =  1;", "f(a, b)"]));
-        assert_eq!(diff_lines_with(&a, &b, [None, None], TextOptions::default()).hunks.len(), 1);
-        let ws = TextOptions { ignore_whitespace: true, ..TextOptions::default() };
+        let (a, b) = (
+            v(&["\tint x = 1;", "f(a,b)"]),
+            v(&["    int x  =  1;", "f(a, b)"]),
+        );
+        assert_eq!(
+            diff_lines_with(&a, &b, [None, None], TextOptions::default())
+                .hunks
+                .len(),
+            1
+        );
+        let ws = TextOptions {
+            ignore_whitespace: true,
+            ..TextOptions::default()
+        };
         assert!(diff_lines_with(&a, &b, [None, None], ws).is_identical());
-        assert!(!diff_lines_with(&a, &v(&["\tint x = 2;", "f(a,b)"]), [None, None], ws).is_identical());
+        assert!(
+            !diff_lines_with(&a, &v(&["\tint x = 2;", "f(a,b)"]), [None, None], ws).is_identical()
+        );
 
         // Line endings: the same text with CRLF on one side and LF on the other.
         let a = v(&["a", "b", ""]);
@@ -1239,19 +1549,41 @@ mod tests {
         let eb = line_endings("a\nb\n");
         assert_eq!(ea, vec![Eol::CrLf, Eol::CrLf, Eol::None]);
         assert_eq!(line_endings("x\ry"), vec![Eol::Cr, Eol::None]);
-        assert!(diff_lines_with(&a, &a, [Some(&ea), Some(&eb)], opts(false, false, true)).is_identical());
+        assert!(
+            diff_lines_with(&a, &a, [Some(&ea), Some(&eb)], opts(false, false, true))
+                .is_identical()
+        );
         let d = diff_lines_with(&a, &a, [Some(&ea), Some(&eb)], opts(false, false, false));
-        assert_eq!(d.hunks, vec![0..2], "both terminated lines differ; the last (none) does not");
-        assert_eq!(d.rows[..2], [Row::new(Some(0), Some(0), RowKind::Changed), Row::new(Some(1), Some(1), RowKind::Changed)], "lines still pair up by text");
+        assert_eq!(
+            d.hunks,
+            vec![0..2],
+            "both terminated lines differ; the last (none) does not"
+        );
+        assert_eq!(
+            d.rows[..2],
+            [
+                Row::new(Some(0), Some(0), RowKind::Changed),
+                Row::new(Some(1), Some(1), RowKind::Changed)
+            ],
+            "lines still pair up by text"
+        );
         // Without terminators for a side, styles are not compared.
-        assert!(diff_lines_with(&a, &a, [Some(&ea), None], opts(false, false, false)).is_identical());
+        assert!(
+            diff_lines_with(&a, &a, [Some(&ea), None], opts(false, false, false)).is_identical()
+        );
     }
 
     #[test]
     fn empty_sides() {
         let a = v(&["x", "y"]);
         let d = diff_lines(&a, &[]);
-        assert_eq!(d.rows, vec![Row::new(Some(0), None, RowKind::Deleted), Row::new(Some(1), None, RowKind::Deleted)]);
+        assert_eq!(
+            d.rows,
+            vec![
+                Row::new(Some(0), None, RowKind::Deleted),
+                Row::new(Some(1), None, RowKind::Deleted)
+            ]
+        );
         assert_eq!(d.hunks, vec![0..2]);
         assert!(diff_lines(&[], &[]).is_identical());
     }
@@ -1264,7 +1596,11 @@ mod tests {
         assert_eq!(d.hunks.len(), 2);
         let first = d.rows[d.hunks[0].start];
         assert_eq!(first.left, Some(0));
-        assert_eq!(first.left_moved, Some(4), "left line 0 moved to right line 4");
+        assert_eq!(
+            first.left_moved,
+            Some(4),
+            "left line 0 moved to right line 4"
+        );
         assert_eq!(first.right_moved, None, "\"y\" is not in the left file");
         let last = d.rows[d.hunks[1].start];
         assert_eq!(last.right, Some(4));
@@ -1278,11 +1614,23 @@ mod tests {
         let a = v(&["fn a() {", "  body", "}", "", "keep 1", "keep 2", "keep 3"]);
         let b = v(&["keep 1", "keep 2", "keep 3", "", "fn a() {", "  body", "}"]);
         let d = diff_lines(&a, &b);
-        let moved_left: Vec<_> = d.rows.iter().filter_map(|r| r.left.zip(r.left_moved)).collect();
+        let moved_left: Vec<_> = d
+            .rows
+            .iter()
+            .filter_map(|r| r.left.zip(r.left_moved))
+            .collect();
         assert_eq!(moved_left, vec![(0, 4), (1, 5), (2, 6)]);
-        let moved_right: Vec<_> = d.rows.iter().filter_map(|r| r.right.zip(r.right_moved)).collect();
+        let moved_right: Vec<_> = d
+            .rows
+            .iter()
+            .filter_map(|r| r.right.zip(r.right_moved))
+            .collect();
         assert_eq!(moved_right, vec![(4, 0), (5, 1), (6, 2)]);
-        assert!(d.rows.iter().all(|r| r.left != Some(3) || r.left_moved.is_none()));
+        assert!(
+            d.rows
+                .iter()
+                .all(|r| r.left != Some(3) || r.left_moved.is_none())
+        );
     }
 
     #[test]
@@ -1291,7 +1639,10 @@ mod tests {
         let b = v(&["start", "q", "p", "end"]);
         let d = diff_lines(&a, &b);
         assert_eq!(
-            d.rows.iter().map(|r| (r.left, r.right, r.kind)).collect::<Vec<_>>(),
+            d.rows
+                .iter()
+                .map(|r| (r.left, r.right, r.kind))
+                .collect::<Vec<_>>(),
             vec![
                 (Some(0), Some(0), RowKind::Same),
                 (Some(1), None, RowKind::Deleted),
@@ -1346,7 +1697,16 @@ mod tests {
     #[test]
     fn myers_finds_minimal_script() {
         let ops = myers(&[1, 2, 3, 4], &[1, 3, 4, 5], MAX_EDITS).unwrap();
-        assert_eq!(ops, vec![Op::Equal(0, 0), Op::Delete(1), Op::Equal(2, 1), Op::Equal(3, 2), Op::Insert(3)]);
+        assert_eq!(
+            ops,
+            vec![
+                Op::Equal(0, 0),
+                Op::Delete(1),
+                Op::Equal(2, 1),
+                Op::Equal(3, 2),
+                Op::Insert(3)
+            ]
+        );
     }
 
     fn bytes(seed: u32, len: usize) -> Vec<u8> {
@@ -1376,7 +1736,11 @@ mod tests {
         assert_eq!(d.prev_run(&a, &b, 11), Some(4..5));
         assert_eq!(d.prev_run(&a, &b, 4), None);
         assert!(d.cell_differs(&a, &b, 12) && !d.cell_differs(&a, &b, 0));
-        assert_eq!(d.cell(12), [None, Some(12)], "the shorter side shows blank cells");
+        assert_eq!(
+            d.cell(12),
+            [None, Some(12)],
+            "the shorter side shows blank cells"
+        );
     }
 
     #[test]
@@ -1402,16 +1766,44 @@ mod tests {
         let d = diff_bytes(&a, &b);
         assert!(!d.moved.is_empty());
         // x moved from 0 to 64, and the block with it.
-        assert_eq!(d.moved[0], MovedBlock { source: 0..300, target: 64..364 });
+        assert_eq!(
+            d.moved[0],
+            MovedBlock {
+                source: 0..300,
+                target: 64..364
+            }
+        );
         for m in &d.moved {
             assert_eq!(a[m.source.clone()], b[m.target.clone()]);
             assert!(m.source.len() >= MIN_MOVED_BLOCK);
         }
         // The layout lines the moved block up: the right's first 64 bytes face blank cells.
-        assert_eq!(d.stretches[0], Stretch { at: 0, len: 64, start: [0, 0], count: [0, 64], matched: false });
-        assert_eq!(d.stretches[1], Stretch { at: 64, len: 300, start: [0, 64], count: [300, 300], matched: true });
+        assert_eq!(
+            d.stretches[0],
+            Stretch {
+                at: 0,
+                len: 64,
+                start: [0, 0],
+                count: [0, 64],
+                matched: false
+            }
+        );
+        assert_eq!(
+            d.stretches[1],
+            Stretch {
+                at: 64,
+                len: 300,
+                start: [0, 64],
+                count: [300, 300],
+                matched: true
+            }
+        );
         assert_eq!(d.cell(64), [Some(0), Some(64)]);
-        assert_eq!(d.differing, 64 + 64, "64 inserted bytes, and y's 64 bytes deleted at the end");
+        assert_eq!(
+            d.differing,
+            64 + 64,
+            "64 inserted bytes, and y's 64 bytes deleted at the end"
+        );
         assert_eq!(d.next_run(&a, &b, 0), Some(0..64));
         assert_eq!(d.next_run(&a, &b, 64), Some(364..428));
         assert_eq!(d.prev_run(&a, &b, 364), Some(0..64));
@@ -1424,16 +1816,40 @@ mod tests {
         let q = bytes(12, 80);
         let r = bytes(13, 90);
         let t = bytes(14, 70);
-        let a = [p.clone(), vec![0xAA, 0xBB], q.clone(), vec![1, 2, 3, 4, 5], r.clone(), t.clone()].concat();
+        let a = [
+            p.clone(),
+            vec![0xAA, 0xBB],
+            q.clone(),
+            vec![1, 2, 3, 4, 5],
+            r.clone(),
+            t.clone(),
+        ]
+        .concat();
         let b = [p, q, vec![9, 8, 7, 6, 5], r, vec![0xCC, 0xDD, 0xEE], t].concat();
         let d = diff_bytes(&a, &b);
         // After the deletion, rows realign: q's first byte faces q's first byte.
-        let at = |side: usize, off: usize| (0..d.cells()).find(|&c| d.cell(c)[side] == Some(off)).unwrap();
+        let at = |side: usize, off: usize| {
+            (0..d.cells())
+                .find(|&c| d.cell(c)[side] == Some(off))
+                .unwrap()
+        };
         assert_eq!(d.cell(at(0, 62)), [Some(62), Some(60)]);
         assert_eq!(d.cell(at(0, 60)), [Some(60), None]);
-        assert_eq!(d.cell(at(1, 235)), [None, Some(235)], "inserted bytes face blank cells");
-        assert_eq!(d.cell(at(0, 237)), [Some(237), Some(238)], "t lines up again");
-        assert_eq!(d.differing, 2 + 4 + 3, "deleted, changed (5 and 5 match) and inserted bytes");
+        assert_eq!(
+            d.cell(at(1, 235)),
+            [None, Some(235)],
+            "inserted bytes face blank cells"
+        );
+        assert_eq!(
+            d.cell(at(0, 237)),
+            [Some(237), Some(238)],
+            "t lines up again"
+        );
+        assert_eq!(
+            d.differing,
+            2 + 4 + 3,
+            "deleted, changed (5 and 5 match) and inserted bytes"
+        );
     }
 
     #[test]
@@ -1490,8 +1906,15 @@ mod tests {
         let d = diff_bytes(&a, &b);
         assert_eq!(d.next_run(&a, &b, 0), Some(0..b.len()));
         assert_eq!(d.prev_run(&a, &b, usize::MAX), Some(0..b.len()));
-        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
-        assert!(d.alignment_skipped, "8 MiB is past the alignment budget, and says so");
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(
+            d.alignment_skipped,
+            "8 MiB is past the alignment budget, and says so"
+        );
         let small = diff_bytes(&a[..4096], &b[..4100]);
         assert!(!small.alignment_skipped);
     }

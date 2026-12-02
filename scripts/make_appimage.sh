@@ -100,6 +100,7 @@ if [[ -z "${BIN_IN_APP}" ]]; then
 fi
 mkdir -p "$(dirname "${BIN_IN_APP}")/dictionaries"
 cp -a "${STAGE}/dictionaries/." "$(dirname "${BIN_IN_APP}")/dictionaries/"
+cp -a "${STAGE}/theme-notices" "$(dirname "${BIN_IN_APP}")/"
 
 # 「帶 DPRINT」變體：格式化工具與執行檔放同一層（core/dprint.rs 會在 current_exe 旁找 formatters/）
 if [[ -d "${STAGE}/formatters" ]]; then

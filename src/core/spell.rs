@@ -18,13 +18,22 @@ fn decode_dictionary(aff: &[u8], dic: &[u8]) -> (String, String) {
         .map(|v| String::from_utf8_lossy(v).trim().to_string())
         .unwrap_or_else(|| "ISO8859-1".into());
     // encoding_rs 認得 "iso-8859-N"，Hunspell 慣用 "ISO8859-N"
-    let label = set.to_ascii_lowercase().replacen("iso8859-", "iso-8859-", 1);
-    let enc = encoding_rs::Encoding::for_label(label.as_bytes()).unwrap_or(encoding_rs::WINDOWS_1252);
+    let label = set
+        .to_ascii_lowercase()
+        .replacen("iso8859-", "iso-8859-", 1);
+    let enc =
+        encoding_rs::Encoding::for_label(label.as_bytes()).unwrap_or(encoding_rs::WINDOWS_1252);
     let aff = enc.decode(aff).0.into_owned();
     // 內容已轉成 UTF-8，SET 也要一併改寫
     let aff: String = aff
         .lines()
-        .map(|l| if l.starts_with("SET ") { "SET UTF-8" } else { l })
+        .map(|l| {
+            if l.starts_with("SET ") {
+                "SET UTF-8"
+            } else {
+                l
+            }
+        })
         .collect::<Vec<_>>()
         .join("\n");
     (aff, enc.decode(dic).0.into_owned())
@@ -36,11 +45,17 @@ pub fn dictionary_dirs() -> Vec<PathBuf> {
     if let Some(d) = dirs::config_dir() {
         dirs.push(d.join("MadEdit").join("dictionaries"));
     }
-    if let Some(exe_dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
+    if let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+    {
         dirs.push(exe_dir.join("dictionaries"));
         dirs.push(exe_dir.join("../Resources/dictionaries"));
     }
-    dirs.push(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/dictionaries")));
+    dirs.push(PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/dictionaries"
+    )));
     dirs
 }
 
@@ -48,7 +63,9 @@ pub fn dictionary_dirs() -> Vec<PathBuf> {
 pub fn available_languages() -> Vec<String> {
     let mut langs = vec!["en_US".to_string()];
     for dir in dictionary_dirs() {
-        let Ok(rd) = std::fs::read_dir(dir) else { continue };
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            continue;
+        };
         for entry in rd.flatten() {
             let p = entry.path();
             if p.extension().is_some_and(|e| e == "dic") {
@@ -79,7 +96,8 @@ impl SpellChecker {
                 .ok_or_else(|| format!("找不到 {language} 字典"))?
         };
         let (aff, dic) = decode_dictionary(&aff, &dic);
-        let mut dict = spellbook::Dictionary::new(&aff, &dic).map_err(|e| format!("字典格式錯誤：{e}"))?;
+        let mut dict =
+            spellbook::Dictionary::new(&aff, &dic).map_err(|e| format!("字典格式錯誤：{e}"))?;
         for w in personal {
             let _ = dict.add(w);
         }
@@ -111,13 +129,17 @@ impl SpellChecker {
             if chars[i].is_alphabetic() && !is_cjk(chars[i]) {
                 let start = i;
                 while i < chars.len()
-                    && (chars[i].is_alphabetic() || (chars[i] == '\'' && i + 1 < chars.len() && chars[i + 1].is_alphabetic()))
+                    && (chars[i].is_alphabetic()
+                        || (chars[i] == '\''
+                            && i + 1 < chars.len()
+                            && chars[i + 1].is_alphabetic()))
                     && !is_cjk(chars[i])
                 {
                     i += 1;
                 }
                 // 緊鄰數字或底線的字詞（如變數名稱）不檢查
-                let glued = (start > 0 && (chars[start - 1].is_ascii_digit() || chars[start - 1] == '_'))
+                let glued = (start > 0
+                    && (chars[start - 1].is_ascii_digit() || chars[start - 1] == '_'))
                     || (i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '_'));
                 let word: String = chars[start..i].iter().collect();
                 if !glued && word.chars().count() > 1 && !self.check(&word) {
@@ -146,7 +168,10 @@ mod tests {
         assert!(!sc.check("helo"));
         assert!(sc.suggest("helo").iter().any(|s| s == "hello"));
         assert!(sc.check("MadEdit"));
-        assert_eq!(sc.misspelled_ranges("This is wrnog 中文 x1abc"), vec![(8, 13)]);
+        assert_eq!(
+            sc.misspelled_ranges("This is wrnog 中文 x1abc"),
+            vec![(8, 13)]
+        );
     }
 
     #[test]

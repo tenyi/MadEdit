@@ -1,0 +1,74 @@
+{
+  "$schema": "../../docs/theme.schema.json",
+  "name": "GitHub",
+  "light": {
+    "panel": [246, 248, 250],
+    "window": [255, 255, 255],
+    "text": [31, 35, 40],
+    "selection": [201, 222, 247],
+    "border": [208, 215, 222]
+  },
+  "dark": {
+    "panel": [1, 4, 9],
+    "window": [13, 17, 23],
+    "text": [230, 237, 243],
+    "selection": [25, 46, 72],
+    "border": [48, 54, 61]
+  },
+  "syntax": {
+    "light": {
+      "foreground": [31, 35, 40],
+      "background": [255, 255, 255],
+      "tokens": {
+        "attribute": [5, 80, 174],
+        "boolean": [5, 80, 174],
+        "comment": [110, 119, 129],
+        "constant": [5, 80, 174],
+        "emphasis": [31, 35, 40],
+        "emphasis.strong": [31, 35, 40],
+        "function": [130, 80, 223],
+        "keyword": [207, 34, 46],
+        "link_uri": [10, 48, 105],
+        "number": [5, 80, 174],
+        "operator": [207, 34, 46],
+        "property": [5, 80, 174],
+        "punctuation": [31, 35, 40],
+        "string": [10, 48, 105],
+        "string.escape": [17, 99, 41],
+        "string.regex": [17, 99, 41],
+        "string.special": [10, 48, 105],
+        "tag": [17, 99, 41],
+        "title": [5, 80, 174],
+        "type": [149, 56, 0],
+        "variable": [149, 56, 0]
+      }
+    },
+    "dark": {
+      "foreground": [230, 237, 243],
+      "background": [13, 17, 23],
+      "tokens": {
+        "attribute": [121, 192, 255],
+        "boolean": [121, 192, 255],
+        "comment": [139, 148, 158],
+        "constant": [121, 192, 255],
+        "emphasis": [230, 237, 243],
+        "emphasis.strong": [230, 237, 243],
+        "function": [210, 168, 255],
+        "keyword": [255, 123, 114],
+        "link_uri": [165, 214, 255],
+        "number": [121, 192, 255],
+        "operator": [255, 123, 114],
+        "property": [121, 192, 255],
+        "punctuation": [230, 237, 243],
+        "string": [165, 214, 255],
+        "string.escape": [126, 231, 135],
+        "string.regex": [126, 231, 135],
+        "string.special": [165, 214, 255],
+        "tag": [126, 231, 135],
+        "title": [121, 192, 255],
+        "type": [255, 166, 87],
+        "variable": [255, 166, 87]
+      }
+    }
+  }
+}

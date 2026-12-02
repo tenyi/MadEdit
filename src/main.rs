@@ -3,11 +3,11 @@
 
 mod app;
 mod core;
+#[cfg(target_os = "macos")]
+mod macos;
 mod single_instance;
 #[cfg(test)]
 mod test_support;
-#[cfg(target_os = "macos")]
-mod macos;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -33,9 +33,14 @@ fn main() -> eframe::Result {
     let instance = if screenshot.is_none() {
         let directory = core::settings::Settings::path()
             .and_then(|p| p.parent().map(PathBuf::from))
-            .ok_or_else(|| eframe::Error::AppCreation(Box::new(std::io::Error::other("找不到 MadEdit 設定目錄"))))?;
+            .ok_or_else(|| {
+                eframe::Error::AppCreation(Box::new(std::io::Error::other(
+                    "找不到 MadEdit 設定目錄",
+                )))
+            })?;
         match single_instance::Instance::start(&directory, files.clone())
-            .map_err(|e| eframe::Error::AppCreation(Box::new(e)))? {
+            .map_err(|e| eframe::Error::AppCreation(Box::new(e)))?
+        {
             Some(instance) => Some(instance),
             None => return Ok(()),
         }
@@ -43,7 +48,9 @@ fn main() -> eframe::Result {
         None
     };
 
-    let size = core::settings::Settings::load().window_size.unwrap_or((1200.0, 780.0));
+    let size = core::settings::Settings::load()
+        .window_size
+        .unwrap_or((1200.0, 780.0));
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("MadEdit")
         .with_inner_size([size.0.max(400.0), size.1.max(300.0)])
@@ -55,10 +62,15 @@ fn main() -> eframe::Result {
     {
         viewport = viewport.with_decorations(false);
     }
-    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/madedit-icon.png")) {
+    if let Ok(icon) =
+        eframe::icon_data::from_png_bytes(include_bytes!("../assets/madedit-icon.png"))
+    {
         viewport = viewport.with_icon(icon);
     }
-    let mut options = eframe::NativeOptions { viewport, ..Default::default() };
+    let mut options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
     // egui 預設向顯示卡要求固定的資源上限（OpenGL 後端用 WebGL2 標準值），
     // 舊版 Mesa 軟體繪製（如 Ubuntu 20.04 的 llvmpipe）達不到時會直接啟動失敗。
     // 這裡把要求值壓到顯示卡實際支援的範圍內；編輯器只畫 2D 介面，用不到那麼多。
@@ -70,14 +82,18 @@ fn main() -> eframe::Result {
             desc
         });
     }
-    eframe::run_native("MadEdit", options, Box::new(|cc| {
-        let mut app = app::App::new(cc, files, screenshot);
-        if let Some(instance) = instance {
-            instance.attach_context(&cc.egui_ctx);
-            app.instance = Some(instance);
-        }
-        Ok(Box::new(app))
-    }))
+    eframe::run_native(
+        "MadEdit",
+        options,
+        Box::new(|cc| {
+            let mut app = app::App::new(cc, files, screenshot);
+            if let Some(instance) = instance {
+                instance.attach_context(&cc.egui_ctx);
+                app.instance = Some(instance);
+            }
+            Ok(Box::new(app))
+        }),
+    )
 }
 
 #[cfg(test)]
@@ -85,7 +101,8 @@ mod tests {
     /// 內嵌的視窗圖示（原版調色盤格式 PNG）必須能被 eframe 解碼
     #[test]
     fn test_window_icon_decodes() {
-        let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/madedit-icon.png")).unwrap();
+        let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/madedit-icon.png"))
+            .unwrap();
         assert_eq!((icon.width, icon.height), (48, 48));
     }
 }

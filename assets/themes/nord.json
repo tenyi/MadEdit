@@ -1,0 +1,74 @@
+{
+  "$schema": "../../docs/theme.schema.json",
+  "name": "Nord",
+  "light": {
+    "panel": [248, 250, 252],
+    "window": [254, 254, 254],
+    "text": [76, 79, 105],
+    "selection": [226, 233, 250],
+    "border": [230, 233, 239]
+  },
+  "dark": {
+    "panel": [67, 76, 94],
+    "window": [46, 52, 64],
+    "text": [229, 233, 240],
+    "selection": [54, 61, 75],
+    "border": [59, 66, 82]
+  },
+  "syntax": {
+    "light": {
+      "foreground": [76, 79, 105],
+      "background": [245, 247, 252],
+      "tokens": {
+        "attribute": [94, 139, 138],
+        "boolean": [94, 129, 172],
+        "comment": [107, 116, 137],
+        "constant": [94, 129, 172],
+        "emphasis": [154, 114, 32],
+        "emphasis.strong": [182, 95, 58],
+        "function": [59, 126, 147],
+        "keyword": [94, 129, 172],
+        "link_uri": [59, 126, 147],
+        "number": [138, 95, 132],
+        "operator": [94, 129, 172],
+        "property": [46, 52, 64],
+        "punctuation": [46, 52, 64],
+        "string": [95, 122, 69],
+        "string.escape": [154, 114, 32],
+        "string.regex": [154, 114, 32],
+        "string.special": [95, 122, 69],
+        "tag": [94, 129, 172],
+        "title": [59, 126, 147],
+        "type": [94, 139, 138],
+        "variable": [46, 52, 64]
+      }
+    },
+    "dark": {
+      "foreground": [229, 233, 240],
+      "background": [46, 52, 64],
+      "tokens": {
+        "attribute": [143, 188, 187],
+        "boolean": [158, 183, 207],
+        "comment": [173, 180, 193],
+        "constant": [158, 183, 207],
+        "emphasis": [235, 203, 139],
+        "emphasis.strong": [221, 167, 151],
+        "function": [136, 192, 208],
+        "keyword": [158, 183, 207],
+        "link_uri": [136, 192, 208],
+        "number": [200, 171, 194],
+        "operator": [158, 183, 207],
+        "property": [216, 222, 233],
+        "punctuation": [236, 239, 244],
+        "string": [163, 190, 140],
+        "string.escape": [235, 203, 139],
+        "string.regex": [235, 203, 139],
+        "string.special": [163, 190, 140],
+        "tag": [158, 183, 207],
+        "title": [136, 192, 208],
+        "type": [143, 188, 187],
+        "variable": [216, 222, 233]
+      }
+    }
+  }
+}

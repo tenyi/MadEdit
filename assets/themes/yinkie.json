@@ -1,0 +1,74 @@
+{
+  "$schema": "../../docs/theme.schema.json",
+  "name": "YInkie",
+  "light": {
+    "panel": [249, 243, 235],
+    "window": [234, 226, 216],
+    "text": [43, 39, 38],
+    "selection": [220, 188, 173],
+    "border": [206, 189, 175]
+  },
+  "dark": {
+    "panel": [27, 30, 36],
+    "window": [25, 27, 33],
+    "text": [244, 241, 235],
+    "selection": [83, 48, 44],
+    "border": [52, 55, 63]
+  },
+  "syntax": {
+    "light": {
+      "foreground": [43, 39, 38],
+      "background": [247, 241, 233],
+      "tokens": {
+        "attribute": [19, 124, 110],
+        "boolean": [148, 101, 33],
+        "comment": [114, 109, 106],
+        "constant": [142, 78, 198],
+        "emphasis": [33, 126, 75],
+        "emphasis.strong": [179, 74, 42],
+        "function": [157, 76, 136],
+        "keyword": [179, 74, 42],
+        "link_uri": [78, 98, 224],
+        "number": [148, 101, 33],
+        "operator": [124, 107, 99],
+        "property": [19, 124, 110],
+        "punctuation": [96, 92, 89],
+        "string": [33, 126, 75],
+        "string.escape": [148, 101, 33],
+        "string.regex": [200, 57, 57],
+        "string.special": [89, 119, 56],
+        "tag": [179, 74, 42],
+        "title": [142, 78, 198],
+        "type": [78, 98, 224],
+        "variable": [43, 39, 38]
+      }
+    },
+    "dark": {
+      "foreground": [244, 241, 235],
+      "background": [29, 32, 38],
+      "tokens": {
+        "attribute": [79, 209, 188],
+        "boolean": [232, 176, 75],
+        "comment": [136, 136, 136],
+        "constant": [192, 140, 240],
+        "emphasis": [76, 195, 138],
+        "emphasis.strong": [255, 111, 77],
+        "function": [217, 128, 175],
+        "keyword": [255, 111, 77],
+        "link_uri": [140, 158, 255],
+        "number": [232, 176, 75],
+        "operator": [155, 135, 130],
+        "property": [79, 209, 188],
+        "punctuation": [188, 187, 184],
+        "string": [76, 195, 138],
+        "string.escape": [232, 176, 75],
+        "string.regex": [242, 112, 106],
+        "string.special": [146, 186, 110],
+        "tag": [255, 111, 77],
+        "title": [192, 140, 240],
+        "type": [140, 158, 255],
+        "variable": [244, 241, 235]
+      }
+    }
+  }
+}

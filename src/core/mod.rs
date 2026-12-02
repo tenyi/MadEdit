@@ -1,12 +1,12 @@
 pub mod chinese;
-pub mod compare;
 mod chinese_phrases;
 mod chinese_tables;
-pub mod dprint;
+pub mod compare;
 pub mod document;
+pub mod dprint;
 pub mod editor;
-pub mod favorites;
 pub mod encoding;
+pub mod favorites;
 pub mod fold;
 pub mod hexbuf;
 pub mod model;
@@ -23,7 +23,9 @@ use std::path::Path;
 /// `canonicalize` adds (`\\?\D:\…`, `\\?\UNC\server\share`) is dropped, because neither users
 /// nor Explorer or `cmd` expect it. Other platforms return the path unchanged.
 pub fn display_path(path: &Path) -> String {
-    favorites::clean_path(path.to_path_buf()).display().to_string()
+    favorites::clean_path(path.to_path_buf())
+        .display()
+        .to_string()
 }
 
 /// 逐 8 位元組混合的內容雜湊（FxHash 變體）
@@ -58,8 +60,14 @@ mod tests {
         assert_eq!(display_path(&plain), plain.display().to_string());
         #[cfg(windows)]
         {
-            assert_eq!(display_path(&PathBuf::from(r"\\?\D:\work\a.txt")), plain.display().to_string());
-            assert_eq!(display_path(&PathBuf::from(r"\\?\UNC\server\share\a.txt")), r"\\server\share\a.txt");
+            assert_eq!(
+                display_path(&PathBuf::from(r"\\?\D:\work\a.txt")),
+                plain.display().to_string()
+            );
+            assert_eq!(
+                display_path(&PathBuf::from(r"\\?\UNC\server\share\a.txt")),
+                r"\\server\share\a.txt"
+            );
         }
     }
 }

@@ -20,11 +20,40 @@ use super::document::Document;
 
 /// 各插件支援的副檔名（與 assets/formatters/dprint.json 的插件一致；先到先得）
 pub const LANGUAGES: &[(&str, &[&str])] = &[
-    ("clang-format", &["c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx", "m", "mm"]),
-    ("typescript", &["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"]),
+    (
+        "clang-format",
+        &["c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx", "m", "mm"],
+    ),
+    (
+        "typescript",
+        &["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"],
+    ),
     ("json", &["json", "jsonc"]),
     ("malva", &["css", "scss", "sass", "less"]),
-    ("markup", &["html", "vue", "svelte", "astro", "xml", "svg", "jinja", "jinja2", "j2", "twig", "njk", "vto", "mustache", "hbs", "handlebars", "wsdl", "xsd", "xslt", "xsl"]),
+    (
+        "markup",
+        &[
+            "html",
+            "vue",
+            "svelte",
+            "astro",
+            "xml",
+            "svg",
+            "jinja",
+            "jinja2",
+            "j2",
+            "twig",
+            "njk",
+            "vto",
+            "mustache",
+            "hbs",
+            "handlebars",
+            "wsdl",
+            "xsd",
+            "xslt",
+            "xsl",
+        ],
+    ),
     ("yaml", &["yaml", "yml"]),
     ("toml", &["toml"]),
     ("markdown", &["md", "markdown"]),
@@ -37,7 +66,12 @@ pub const LANGUAGES: &[(&str, &[&str])] = &[
     ("mago", &["php"]),
     ("stylua", &["lua", "luau"]),
     // csharpier 也收 xml，但 markup 排在前面（dprint.json 的插件順序相同），.xml 由 markup 接手
-    ("csharpier", &["cs", "csx", "csproj", "props", "targets", "slnx", "config", "xaml", "axaml"]),
+    (
+        "csharpier",
+        &[
+            "cs", "csx", "csproj", "props", "targets", "slnx", "config", "xaml", "axaml",
+        ],
+    ),
 ];
 
 /// 無副檔名（或點開頭）檔案的對應，與 dprint 的 fileNames 概念相同
@@ -58,11 +92,17 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 
 pub fn plugin_for_extension(ext: &str) -> Option<&'static str> {
     let ext = ext.to_ascii_lowercase();
-    LANGUAGES.iter().find(|(_, exts)| exts.contains(&ext.as_str())).map(|(plugin, _)| *plugin)
+    LANGUAGES
+        .iter()
+        .find(|(_, exts)| exts.contains(&ext.as_str()))
+        .map(|(plugin, _)| *plugin)
 }
 
 pub fn plugin_for_file_name(name: &str) -> Option<&'static str> {
-    FILE_NAMES.iter().find(|(file, _)| *file == name).map(|(_, plugin)| *plugin)
+    FILE_NAMES
+        .iter()
+        .find(|(file, _)| *file == name)
+        .map(|(_, plugin)| *plugin)
 }
 
 /// 沒有檔名時，依目前語法名稱推回代表副檔名（對應 syntax.rs 的 syntect 名稱）
@@ -90,7 +130,9 @@ pub fn extension_for_syntax(syntax: &str) -> Option<&'static str> {
 
 /// 傳給 `dprint fmt --stdin` 的檔名：優先目前檔名，未存檔時用語法推導
 pub fn stdin_file_name(doc: &Document) -> Result<String, String> {
-    if let Some(path) = &doc.path && let Some(name) = path.file_name() {
+    if let Some(path) = &doc.path
+        && let Some(name) = path.file_name()
+    {
         return Ok(name.to_string_lossy().into_owned());
     }
     let ext = extension_for_syntax(&doc.syntax)
@@ -102,22 +144,35 @@ pub fn stdin_file_name(doc: &Document) -> Result<String, String> {
 /// 與拼字字典相同的多重位置策略：macOS App Resources、執行檔旁、開發目錄。
 pub fn formatter_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Some(exe_dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
+    if let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+    {
         dirs.push(exe_dir.join("../Resources/formatters"));
         dirs.push(exe_dir.join("formatters"));
     }
-    dirs.push(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/target/formatters")));
+    dirs.push(PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/target/formatters"
+    )));
     dirs
 }
 
 fn helper_name() -> &'static str {
-    if cfg!(windows) { "dprint.exe" } else { "dprint" }
+    if cfg!(windows) {
+        "dprint.exe"
+    } else {
+        "dprint"
+    }
 }
 
 /// 找出可用的 dprint：隨附版（macOS Helper 布局與可攜布局）優先，再退回 PATH。
 /// 回傳（執行檔, 設定檔）。
 pub fn find_helper() -> Option<(PathBuf, PathBuf)> {
-    if let Some(exe_dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
+    if let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+    {
         // macOS App：Contents/Helpers/dprint + Contents/Resources/formatters/dprint.json
         let helper = exe_dir.join("../Helpers").join(helper_name());
         let config = exe_dir.join("../Resources/formatters/dprint.json");
@@ -133,8 +188,16 @@ pub fn find_helper() -> Option<(PathBuf, PathBuf)> {
         }
     }
     // 乾淨版：使用者自裝的 dprint（PATH），設定檔仍用隨附／開發目錄的那份
-    if let Ok(output) = Command::new("dprint").arg("--version").stdin(Stdio::null()).output() && output.status.success() {
-        let config = formatter_dirs().into_iter().map(|d| d.join("dprint.json")).find(|p| p.is_file())?;
+    if let Ok(output) = Command::new("dprint")
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+        && output.status.success()
+    {
+        let config = formatter_dirs()
+            .into_iter()
+            .map(|d| d.join("dprint.json"))
+            .find(|p| p.is_file())?;
         return Some((PathBuf::from("dprint"), config));
     }
     None
@@ -151,8 +214,17 @@ pub fn format_text(text: &str, file_name: &str) -> Result<String, String> {
         .extension()
         .and_then(|e| e.to_str())
         .and_then(plugin_for_extension)
-        .or_else(|| path.file_name().and_then(|n| n.to_str()).and_then(plugin_for_file_name))
-        .ok_or_else(|| format!("dprint 沒有支援「{file_name}」的格式化插件（支援：{}）。", supported_summary()))?;
+        .or_else(|| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .and_then(plugin_for_file_name)
+        })
+        .ok_or_else(|| {
+            format!(
+                "dprint 沒有支援「{file_name}」的格式化插件（支援：{}）。",
+                supported_summary()
+            )
+        })?;
     let (helper, config) = find_helper().ok_or_else(|| {
         "找不到 dprint。此版本未內建格式化工具；請改用「帶 DPRINT」版本，或自行安裝 dprint 並確認它在 PATH 中。".to_string()
     })?;
@@ -195,13 +267,21 @@ pub fn format_text(text: &str, file_name: &str) -> Result<String, String> {
 
     let output = rx
         .recv_timeout(TIMEOUT)
-        .map_err(|_| format!("dprint 在 {} 秒內沒有完成，已放棄（插件首次編譯可能較久，可再試一次）。", TIMEOUT.as_secs()))?
+        .map_err(|_| {
+            format!(
+                "dprint 在 {} 秒內沒有完成，已放棄（插件首次編譯可能較久，可再試一次）。",
+                TIMEOUT.as_secs()
+            )
+        })?
         .map_err(|e| format!("讀取 dprint 輸出失敗：{e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stderr = stderr.trim();
         if stderr.is_empty() {
-            return Err(format!("dprint 結束代碼 {}（{} 插件）。", output.status, plugin));
+            return Err(format!(
+                "dprint 結束代碼 {}（{} 插件）。",
+                output.status, plugin
+            ));
         }
         return Err(format!("dprint：{stderr}"));
     }
@@ -226,7 +306,11 @@ mod tests {
 
     /// dprint.json 設定區段的鍵名（與插件 id 不同者只有 clang-format → clangFormat）
     fn config_key(plugin: &str) -> &str {
-        if plugin == "clang-format" { "clangFormat" } else { plugin }
+        if plugin == "clang-format" {
+            "clangFormat"
+        } else {
+            plugin
+        }
     }
 
     #[test]
@@ -278,7 +362,10 @@ mod tests {
         assert_eq!(extension_for_syntax("YAML"), Some("yaml"));
         assert_eq!(extension_for_syntax("CSS"), Some("css"));
         assert_eq!(extension_for_syntax("HTML"), Some("html"));
-        assert_eq!(extension_for_syntax("Bourne Again Shell (bash)"), Some("sh"));
+        assert_eq!(
+            extension_for_syntax("Bourne Again Shell (bash)"),
+            Some("sh")
+        );
         assert_eq!(extension_for_syntax("Rust"), None);
 
         let mut doc = Document::default();
@@ -297,7 +384,8 @@ mod tests {
     #[test]
     fn test_bundled_config_lists_exactly_the_supported_plugins() {
         let config: serde_json::Value =
-            serde_json::from_str(include_str!("../../assets/formatters/dprint.json")).expect("dprint.json 可解析");
+            serde_json::from_str(include_str!("../../assets/formatters/dprint.json"))
+                .expect("dprint.json 可解析");
         let plugins: Vec<&str> = config["plugins"]
             .as_array()
             .expect("plugins 陣列")
@@ -316,7 +404,12 @@ mod tests {
         b.sort_unstable();
         assert_eq!(a, b, "dprint.json 與 LANGUAGES 的插件不一致");
         for (plugin, _) in LANGUAGES {
-            assert!(config[config_key(plugin)].is_object(), "dprint.json 缺少 {}（{}）設定", config_key(plugin), plugin);
+            assert!(
+                config[config_key(plugin)].is_object(),
+                "dprint.json 缺少 {}（{}）設定",
+                config_key(plugin),
+                plugin
+            );
         }
     }
 
@@ -326,10 +419,14 @@ mod tests {
     #[test]
     #[ignore = "需要先下載 dprint 與插件（make formatters）"]
     fn dprint_formats_c_via_bundled_helper() {
-        let formatted = format_text("int main(){int x=1;return x;}", "main.cpp").expect("格式化成功");
+        let formatted =
+            format_text("int main(){int x=1;return x;}", "main.cpp").expect("格式化成功");
         assert!(formatted.contains("int main()"), "輸出：{formatted}");
         // 全域 indentWidth = 4（clang-format 0.2.1 外掛不接受區段內選項）
-        assert!(formatted.contains("    int x = 1;"), "應採用 4 空格縮排：{formatted}");
+        assert!(
+            formatted.contains("    int x = 1;"),
+            "應採用 4 空格縮排：{formatted}"
+        );
         // 不支援的格式要拒絕，而不是原樣返回
         let err = format_text("fn main() {}", "main.rs").unwrap_err();
         assert!(err.contains("沒有支援"), "錯誤訊息：{err}");

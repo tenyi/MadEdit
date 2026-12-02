@@ -1,0 +1,74 @@
+{
+  "$schema": "../../docs/theme.schema.json",
+  "name": "Dracula",
+  "light": {
+    "panel": [239, 235, 216],
+    "window": [255, 251, 235],
+    "text": [31, 31, 31],
+    "selection": [221, 212, 228],
+    "border": [224, 220, 206]
+  },
+  "dark": {
+    "panel": [33, 34, 44],
+    "window": [40, 42, 54],
+    "text": [248, 248, 242],
+    "selection": [73, 65, 97],
+    "border": [69, 71, 80]
+  },
+  "syntax": {
+    "light": {
+      "foreground": [31, 31, 31],
+      "background": [255, 251, 235],
+      "tokens": {
+        "attribute": [20, 113, 10],
+        "boolean": [100, 74, 201],
+        "comment": [108, 102, 75],
+        "constant": [100, 74, 201],
+        "emphasis": [132, 110, 21],
+        "emphasis.strong": [163, 77, 20],
+        "function": [20, 113, 10],
+        "keyword": [163, 20, 77],
+        "link_uri": [3, 106, 150],
+        "number": [100, 74, 201],
+        "operator": [163, 20, 77],
+        "property": [3, 106, 150],
+        "punctuation": [31, 31, 31],
+        "string": [132, 110, 21],
+        "string.escape": [163, 20, 77],
+        "string.regex": [203, 58, 42],
+        "string.special": [132, 110, 21],
+        "tag": [163, 20, 77],
+        "title": [100, 74, 201],
+        "type": [3, 106, 150],
+        "variable": [31, 31, 31]
+      }
+    },
+    "dark": {
+      "foreground": [248, 248, 242],
+      "background": [40, 42, 54],
+      "tokens": {
+        "attribute": [80, 250, 123],
+        "boolean": [189, 147, 249],
+        "comment": [98, 114, 164],
+        "constant": [189, 147, 249],
+        "emphasis": [241, 250, 140],
+        "emphasis.strong": [255, 184, 108],
+        "function": [80, 250, 123],
+        "keyword": [255, 121, 198],
+        "link_uri": [139, 233, 253],
+        "number": [189, 147, 249],
+        "operator": [255, 121, 198],
+        "property": [139, 233, 253],
+        "punctuation": [248, 248, 242],
+        "string": [241, 250, 140],
+        "string.escape": [255, 121, 198],
+        "string.regex": [255, 85, 85],
+        "string.special": [241, 250, 140],
+        "tag": [255, 121, 198],
+        "title": [189, 147, 249],
+        "type": [139, 233, 253],
+        "variable": [248, 248, 242]
+      }
+    }
+  }
+}

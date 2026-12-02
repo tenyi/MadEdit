@@ -12,8 +12,8 @@
 
 use egui_kittest::kittest::Queryable;
 
-use super::commands::C;
 use super::App;
+use super::commands::C;
 
 /// Keep the app's real drawing code, but eliminate installed-font and locale differences.
 fn regression_harness(markdown: bool) -> egui_kittest::Harness<'static, App> {
@@ -172,7 +172,11 @@ fn visual_regression_scenes() {
 #[ignore]
 fn shot() {
     let out = std::env::var("MADEDIT_SHOT_OUT").unwrap_or_else(|_| "shot.png".into());
-    let files: Vec<std::path::PathBuf> = std::env::var("MADEDIT_SHOT_FILE").ok().into_iter().map(Into::into).collect();
+    let files: Vec<std::path::PathBuf> = std::env::var("MADEDIT_SHOT_FILE")
+        .ok()
+        .into_iter()
+        .map(Into::into)
+        .collect();
     let cmds = std::env::var("MADEDIT_SHOT_CMDS").unwrap_or_default();
     let mut harness = egui_kittest::Harness::builder()
         .allow_missing_glyphs()
@@ -191,24 +195,43 @@ fn shot() {
     }
     // Comma-separated widget labels to click in order (e.g. a menu title, then a submenu),
     // so open menus can be inspected too.
-    for label in std::env::var("MADEDIT_SHOT_CLICK").unwrap_or_default().split(',').filter(|s| !s.is_empty()) {
+    for label in std::env::var("MADEDIT_SHOT_CLICK")
+        .unwrap_or_default()
+        .split(',')
+        .filter(|s| !s.is_empty())
+    {
         harness.get_by_label(label).click();
         harness.run_steps(3);
     }
     // Same for a right click, e.g. a tab's own context menu. `MADEDIT_SHOT_CLICK` draws with the
     // left button only, so context menus need their own variable.
-    for label in std::env::var("MADEDIT_SHOT_RCLICK").unwrap_or_default().split(',').filter(|s| !s.is_empty()) {
+    for label in std::env::var("MADEDIT_SHOT_RCLICK")
+        .unwrap_or_default()
+        .split(',')
+        .filter(|s| !s.is_empty())
+    {
         harness.get_by_label(label).click_secondary();
         harness.run_steps(3);
     }
     // And for hovering, so tooltips (such as a tab's full path) can be inspected too.
-    for label in std::env::var("MADEDIT_SHOT_HOVER").unwrap_or_default().split(',').filter(|s| !s.is_empty()) {
+    for label in std::env::var("MADEDIT_SHOT_HOVER")
+        .unwrap_or_default()
+        .split(',')
+        .filter(|s| !s.is_empty())
+    {
         harness.get_by_label(label).hover();
         harness.run_steps(4);
     }
     // MADEDIT_SHOT_STEPS=N：畫圖前多跑 N 幀，觀察會隨時間變化的佈局（例如面板高度回饋）
-    if let Some(n) = std::env::var("MADEDIT_SHOT_STEPS").ok().and_then(|s| s.parse::<usize>().ok()) {
+    if let Some(n) = std::env::var("MADEDIT_SHOT_STEPS")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+    {
         harness.run_steps(n);
     }
-    harness.render().expect("繪製失敗").save(&out).expect("無法儲存截圖");
+    harness
+        .render()
+        .expect("繪製失敗")
+        .save(&out)
+        .expect("無法儲存截圖");
 }

@@ -29,9 +29,7 @@ fn embed_windows_icon() {
     std::fs::write(&rc_path, "1 ICON \"madedit-icon.ico\"\n").unwrap();
 
     // .manifest_optional()：圖示屬於裝飾性資源，缺失時不視為建置失敗
-    if let Err(err) = embed_resource::compile(&rc_path, embed_resource::NONE)
-        .manifest_optional()
-    {
+    if let Err(err) = embed_resource::compile(&rc_path, embed_resource::NONE).manifest_optional() {
         println!(
             "cargo:warning=無法嵌入 Windows 圖示資源（視窗圖示仍會正常顯示）: {:?}",
             err

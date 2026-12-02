@@ -29,6 +29,7 @@ The original C++ / wxWidgets **MadEdit** is a classic tool for many developers a
   - Supports jumping to a hex offset (such as `0x1A40`) and hex byte pattern search (such as `4D 5A 90`).
 
 ### 2. Fonts and input methods
+- **Tools → Options → General** sets the interface and editor font families and sizes independently. Font changes preview immediately. The reset buttons restore 13 pt for the interface and 16 pt for the editor. Apply or OK saves changes, and Cancel restores the saved appearance. The editor font can also be changed from **View → Font**.
 - Pick any system font and size for the editor (proportional fonts included). CJK characters automatically fall back to a system CJK font. With a proportional font, turn off fixed-width mode (View > Font); MadEdit offers to do so when you pick one. A monospaced font draws slightly faster, because a proportional font is drawn one character at a time to keep the caret and selection aligned.
 - Supports macOS input methods (Zhuyin, Cangjie, etc.) with preedit display and candidate window positioning.
 - The UI language follows the system, or can be set under "View → Interface Language" and in Options to English, 繁體中文, 简体中文, 日本語, 한국어, Deutsch, Español, Français, Italiano or Português. Language names are always written in their own language.
@@ -66,8 +67,10 @@ The original C++ / wxWidgets **MadEdit** is a classic tool for many developers a
 - **Code folding**: View > Code Folding collapses `{ }` blocks and multi-line comments in C-like files (`.c`, `.cpp`, `.h`, `.java`, `.js`, `.rs`, `.go`, `.php`, `.nut`, `.json`, …), blocks by indentation in Python (plus runs of `#` comments), and braces/comments in PowerShell (`#`, `<# … #>`, here-strings are skipped). Small triangles to the right of the line numbers collapse a range; the header line shows `⋯ N lines`, and clicking it again expands. Fold / Unfold (Ctrl+Shift+`[`), Fold All and Unfold All are in the same menu, the caret's block unfolds automatically, and a collapsed block survives edits inside the surrounding code. Off by default. Enable it in Options > Edit or the View menu.
 - **Run scripts**: Tools > Run Script (F5) executes the current file and streams its output into a resizable "Script Output" panel at the bottom, with exit code, elapsed time (frozen once the run ends) and a Stop button. With text selected, only the selection runs: it is written to a temporary file in the document's own encoding (so a GBK script stays GBK for ANSI interpreters); otherwise the whole file runs, and modified files are saved first. The interpreter follows the extension: `.nut` uses `nut.exe` (next to `MadEdit.exe`, or on `PATH`), `.py` uses `python -u`, `.lua` uses `lua`. On Windows, `.ps1` uses PowerShell and `.bat` or `.cmd` uses cmd. Selection runs use the source document’s directory. F5 shows the current run while it is active. Console output is decoded as UTF-8 when valid and as GBK otherwise, so localized messages are not garbled.
 - **Compare files**: Tools > Compare Files (or Compare Files as Binary) shows two files side by side in their own window. Text is compared line by line, using the editor's content for files that are open; changed, deleted and inserted lines are colored with the changed words highlighted, links between the panes join the matching differences (no blank filler lines), an overview shows every difference, and lines moved elsewhere get their own color with a tooltip and a click to jump to the other place. Binary files compare as aligned hex rows: inserted or deleted bytes face blank cells so the rest lines up again, relocated or shifted blocks are marked as moved, and an overview shows every difference. Options ignore blank lines, case, whitespace (spaces / tabs), or line ending (CRLF / LF / CR) differences. Both panes scroll together; Alt+Down / Alt+Up (or F8 / Shift+F8) step through the differences, and Alt+Right / Alt+Left merge the current text difference into the right / left file as an undoable, unsaved edit in its tab. Files over 10 MiB are compared in the background after a confirmation, behind a cancellable “Comparing…” window.
+- **Theme editor**: open **View → Theme → Edit Theme Colors…** to choose one of 26 presets for both the interface and syntax highlighting. Each preset follows the active light or dark appearance automatically. Preset and color changes preview immediately in the main window. Apply or OK saves them, and Cancel restores the saved appearance. **Restore Default Colors** returns both appearances to MadEdit's defaults. See the [theme asset guide](assets/themes/README.md) and [JSON Schema](docs/theme.schema.json).
 - **Custom syntax and themes**: place Sublime Text `.sublime-syntax` definitions in `syntaxes/` and TextMate `.tmTheme` files in `themes/`, beside `settings.json` (Help > About shows its path; `MADEDIT_CONFIG_DIR` can override the directory). Subfolders are supported; symlinks are skipped. Restart MadEdit after installing files.
-  - Custom definitions take precedence over bundled extension matches and approximate language fallbacks. Choose them from View > Syntax; themes appear in the Syntax Highlighting dialog using the file name without `.tmTheme`. A matching name overrides a bundled resource.
+  - Custom definitions take precedence over bundled extension matches and approximate language fallbacks. Choose them from View > Syntax. A matching theme file name, such as `Ocean (Light).tmTheme`, overrides that preset's syntax palette for the corresponding appearance. See the [theme asset guide](assets/themes/README.md) for default palette names.
+  - On upgrade, earlier syntax preferences that match a bundled preset can select that preset. For other standalone themes, MadEdit uses the selected preset's syntax colors. To keep using your custom palette, copy its file to the matching preset and appearance name.
   - Malformed files are skipped individually with a diagnostic on stderr; valid resources and built-ins remain available.
 - **Macros and tools**: macro record and playback, shortcut reassignment and a searchable shortcut list (Help > Keyboard Shortcuts, F1), spell check, word count, Simplified/Traditional Chinese and Japanese Kanji conversion, JSON / XML formatting, and a dprint-based formatter (Tools > Convert/Format > "dprint Format") for C/C++/Objective-C (clang-format), JavaScript/TypeScript, JSON/JSONC, CSS/SCSS, HTML/XML/SVG/Vue/Svelte, YAML, Markdown, TOML, GraphQL, SQL, Dockerfile, Shell, Python, Go, PHP, Lua and C#.
 
@@ -115,18 +118,20 @@ MadEdit/
 
 ### Requirements
 - **Rust toolchain**: Rust `1.99` or newer (the minimum for latex-rust, which renders math in the Markdown preview)
+- **Rustfmt** for source builds (`rustup component add rustfmt` if it is missing)
 - Supported platforms: **Windows**, **macOS**, **Linux**
 
 ### Development and test commands
 
 ```bash
+make fmt-check         # cargo fmt --check
 make check             # cargo check
 make test              # unit tests and egui_kittest UI interaction tests
 make run               # run the development build
 make build             # optimized release build (cargo build --release --locked)
 ```
 
-`make help` lists all targets. `cargo check`, `cargo test` and `cargo run` still work directly.
+`make help` lists all targets. `make build`, `make run`, and the packaging scripts check formatting before compiling from source. When building directly with Cargo, run `cargo fmt --check` first. `cargo check` and `cargo test` can also run directly.
 
 See [local testing](docs/testing.md) for focused core/UI tests, reviewed offscreen
 baselines (`make test-visual`), the explicit 1 GiB regression (`make test-large`),

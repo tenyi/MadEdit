@@ -116,7 +116,6 @@ pub struct SortOptions {
     pub remove_duplicates: bool,
 }
 
-
 /// 全形／半形轉換選項
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -264,14 +263,136 @@ pub struct ExplorerOptions {
 
 impl Default for ExplorerOptions {
     fn default() -> Self {
-        Self { split: false, ratio: 0.5, filter: String::new(), selected: None, expanded: Vec::new(), sort_column: 0, sort_descending: false, col_widths: Vec::new() }
+        Self {
+            split: false,
+            ratio: 0.5,
+            filter: String::new(),
+            selected: None,
+            expanded: Vec::new(),
+            sort_column: 0,
+            sort_descending: false,
+            col_widths: Vec::new(),
+        }
     }
 }
+
+/// Per-appearance interface colors. Omitted overrides inherit the preset's colors.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ThemeColors {
+    pub panel: Option<[u8; 3]>,
+    pub window: Option<[u8; 3]>,
+    pub text: Option<[u8; 3]>,
+    pub selection: Option<[u8; 3]>,
+    pub border: Option<[u8; 3]>,
+}
+
+impl ThemeColors {
+    pub fn with_overrides(self, overrides: Self) -> Self {
+        Self {
+            panel: overrides.panel.or(self.panel),
+            window: overrides.window.or(self.window),
+            text: overrides.text.or(self.text),
+            selection: overrides.selection.or(self.selection),
+            border: overrides.border.or(self.border),
+        }
+    }
+
+    fn without_defaults(self, base: Self) -> Self {
+        Self {
+            panel: self.panel.filter(|&color| Some(color) != base.panel),
+            window: self.window.filter(|&color| Some(color) != base.window),
+            text: self.text.filter(|&color| Some(color) != base.text),
+            selection: self
+                .selection
+                .filter(|&color| Some(color) != base.selection),
+            border: self.border.filter(|&color| Some(color) != base.border),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThemePreset {
+    #[serde(rename = "$schema")]
+    _schema: Option<String>,
+    pub name: String,
+    pub light: ThemeColors,
+    pub dark: ThemeColors,
+    pub syntax: PresetSyntaxPair,
+}
+
+#[derive(Deserialize)]
+pub struct PresetSyntaxPair {
+    pub light: PresetSyntax,
+    pub dark: PresetSyntax,
+}
+
+#[derive(Deserialize)]
+pub struct PresetSyntax {
+    pub foreground: [u8; 3],
+    pub background: [u8; 3],
+    pub tokens: std::collections::BTreeMap<String, [u8; 3]>,
+}
+
+impl ThemePreset {
+    pub fn syntax_name(&self, dark: bool) -> String {
+        format!("{} ({})", self.name, if dark { "Dark" } else { "Light" })
+    }
+}
+
+pub fn theme_presets() -> &'static [ThemePreset] {
+    static PRESETS: std::sync::OnceLock<Vec<ThemePreset>> = std::sync::OnceLock::new();
+    PRESETS.get_or_init(|| {
+        [
+            include_str!("../../assets/themes/paper.json"),
+            include_str!("../../assets/themes/slate.json"),
+            include_str!("../../assets/themes/ocean.json"),
+            include_str!("../../assets/themes/lavender.json"),
+            include_str!("../../assets/themes/dracula.json"),
+            include_str!("../../assets/themes/colorblind-blue-orange.json"),
+            include_str!("../../assets/themes/breeze.json"),
+            include_str!("../../assets/themes/breeze-classic.json"),
+            include_str!("../../assets/themes/catppuccin-frappe.json"),
+            include_str!("../../assets/themes/catppuccin-macchiato.json"),
+            include_str!("../../assets/themes/catppuccin-mocha.json"),
+            include_str!("../../assets/themes/eldritch-abyss.json"),
+            include_str!("../../assets/themes/eldritch-cthulhu.json"),
+            include_str!("../../assets/themes/github.json"),
+            include_str!("../../assets/themes/gruvbox.json"),
+            include_str!("../../assets/themes/nord.json"),
+            include_str!("../../assets/themes/one.json"),
+            include_str!("../../assets/themes/oxygen.json"),
+            include_str!("../../assets/themes/oxygen-cold.json"),
+            include_str!("../../assets/themes/solarized.json"),
+            include_str!("../../assets/themes/solarized-bordered.json"),
+            include_str!("../../assets/themes/colorblind-teal-rose.json"),
+            include_str!("../../assets/themes/tokyo-night.json"),
+            include_str!("../../assets/themes/tokyo-night-storm.json"),
+            include_str!("../../assets/themes/yinkie.json"),
+            include_str!("../../assets/themes/zion.json"),
+        ]
+        .into_iter()
+        .map(|json| serde_json::from_str(json).expect("valid bundled theme preset"))
+        .collect()
+    })
+}
+
+pub fn theme_preset(name: &str) -> Option<&'static ThemePreset> {
+    if name.is_empty() {
+        return None;
+    }
+    theme_presets().iter().find(|preset| preset.name == name)
+}
+
+pub const DEFAULT_EDITOR_FONT_SIZE: f32 = 16.0;
+pub const DEFAULT_UI_FONT_SIZE: f32 = 13.0;
 
 /// 全部設定
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Settings {    pub auto_check_updates: bool,
+pub struct Settings {
+    pub auto_check_updates: bool,
     pub last_update_check: u64,
     pub skipped_update: String,
     // ── 檢視 ──
@@ -281,6 +402,8 @@ pub struct Settings {    pub auto_check_updates: bool,
     /// 介面字型（選單、對話框、分頁等；空字串表示自動）。
     /// 不影響編輯區與「執行輸出」面板，兩者固定使用編輯區字型
     pub ui_font_family: String,
+    /// Interface body text size in points. Other UI text styles scale with it.
+    pub ui_font_size: f32,
     /// 「執行輸出」面板的「輸出到檔案（result.log）」勾選狀態（跨階段記住，重開程式沿用）
     pub output_log_to_file: bool,
     /// 「執行輸出」面板是否顯示（檢視 → 運行輸出）：記住使用者最後的顯示/隱藏狀態
@@ -321,10 +444,12 @@ pub struct Settings {    pub auto_check_updates: bool,
     pub spell_check: bool,
     pub spell_language: String,
     pub theme: ThemeChoice,
+    /// Bundled interface and syntax preset. An empty name selects MadEdit's defaults.
+    pub theme_preset: String,
+    pub theme_colors_light: ThemeColors,
+    pub theme_colors_dark: ThemeColors,
     /// 介面語言；預設跟隨作業系統
     pub ui_language: UiLanguage,
-    pub syntax_theme_light: String,
-    pub syntax_theme_dark: String,
     pub show_toolbar: bool,
     pub show_menubar: bool,
     pub show_statusbar: bool,
@@ -419,8 +544,9 @@ impl Default for Settings {
             last_update_check: 0,
             skipped_update: String::new(),
             font_family: String::new(),
-            font_size: 16.0,
+            font_size: DEFAULT_EDITOR_FONT_SIZE,
             ui_font_family: String::new(),
+            ui_font_size: DEFAULT_UI_FONT_SIZE,
             output_log_to_file: false,
             show_script_output: false,
             auto_preview: false,
@@ -450,9 +576,10 @@ impl Default for Settings {
             spell_check: false,
             spell_language: "en_US".into(),
             theme: ThemeChoice::System,
+            theme_preset: String::new(),
+            theme_colors_light: ThemeColors::default(),
+            theme_colors_dark: ThemeColors::default(),
             ui_language: UiLanguage::System,
-            syntax_theme_light: "InspiredGitHub".into(),
-            syntax_theme_dark: "base16-ocean.dark".into(),
             show_toolbar: true,
             show_menubar: true,
             show_statusbar: true,
@@ -492,7 +619,11 @@ impl Default for Settings {
 
             new_doc_encoding: "UTF-8".into(),
             new_doc_bom: false,
-            new_doc_newline: if cfg!(windows) { "CRLF".into() } else { "LF".into() },
+            new_doc_newline: if cfg!(windows) {
+                "CRLF".into()
+            } else {
+                "LF".into()
+            },
             new_doc_syntax: "Plain Text".into(),
 
             print: PrintOptions::default(),
@@ -537,10 +668,21 @@ fn plain_if_same(path: PathBuf) -> PathBuf {
     let safe = plain.components().all(|c| match c {
         std::path::Component::Normal(name) => {
             let name = name.to_string_lossy();
-            let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
-            let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-                || ((stem.starts_with("COM") || stem.starts_with("LPT")) && stem.len() == 4 && stem.as_bytes()[3].is_ascii_digit() && stem.as_bytes()[3] != b'0')
-                || ((stem.starts_with("COM") || stem.starts_with("LPT")) && ["¹", "²", "³"].iter().any(|d| stem[3..] == **d));
+            let stem = name
+                .split('.')
+                .next()
+                .unwrap_or("")
+                .trim_end()
+                .to_ascii_uppercase();
+            let reserved = matches!(
+                stem.as_str(),
+                "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+            ) || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+                && stem.len() == 4
+                && stem.as_bytes()[3].is_ascii_digit()
+                && stem.as_bytes()[3] != b'0')
+                || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+                    && ["¹", "²", "³"].iter().any(|d| stem[3..] == **d));
             !reserved && !name.ends_with('.') && !name.ends_with(' ')
         }
         _ => true,
@@ -556,14 +698,41 @@ pub struct SettingsLoadError {
 }
 
 impl Settings {
+    pub fn preset(&self) -> Option<&'static ThemePreset> {
+        theme_preset(&self.theme_preset)
+    }
+
+    pub fn preset_name(&self) -> &'static str {
+        self.preset().map_or("", |preset| preset.name.as_str())
+    }
+
+    pub fn select_preset(&mut self, name: &str) {
+        self.theme_preset = name.into();
+        self.theme_colors_light = ThemeColors::default();
+        self.theme_colors_dark = ThemeColors::default();
+    }
+
+    pub fn theme_colors(&self, dark: bool) -> ThemeColors {
+        let base = self.preset().map_or_else(ThemeColors::default, |preset| {
+            if dark { preset.dark } else { preset.light }
+        });
+        base.with_overrides(if dark {
+            self.theme_colors_dark
+        } else {
+            self.theme_colors_light
+        })
+    }
+
     /// These live settings with the changes a dialog made to its copy: every top-level field
     /// where `edited` differs from `base` (the copy as the dialog started) takes `edited`'s
     /// value, and all other fields keep their live value. The Options dialog is not modal, so
     /// while it is open the recent files, View toggles, zoom and so on keep changing; copying
     /// its whole draft back would revert them.
     pub fn with_edits(&self, base: &Settings, edited: &Settings) -> Settings {
-        use serde_json::{to_value, Value};
-        let (Ok(Value::Object(base)), Ok(Value::Object(edited)), Ok(Value::Object(mut live))) = (to_value(base), to_value(edited), to_value(self)) else {
+        use serde_json::{Value, to_value};
+        let (Ok(Value::Object(base)), Ok(Value::Object(edited)), Ok(Value::Object(mut live))) =
+            (to_value(base), to_value(edited), to_value(self))
+        else {
             return edited.clone();
         };
         for (key, value) in edited {
@@ -606,27 +775,75 @@ impl Settings {
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Self::default(), None),
-            Err(e) => return (Self::default(), Some(Self::corrupt_message(path, &e.to_string()))),
+            Err(e) => {
+                return (
+                    Self::default(),
+                    Some(Self::corrupt_message(path, &e.to_string())),
+                );
+            }
         };
         match serde_json::from_str::<Self>(&text) {
             Ok(mut s) => {
-                s.migrate_encodings(&text);
+                if let Ok(raw) = serde_json::from_str(&text) {
+                    s.migrate_encodings(&raw);
+                    s.migrate_theme_preset(&raw);
+                }
+                if let Some(keys) = s.key_bindings.remove("menuHighlighting") {
+                    s.key_bindings.entry("menuEditTheme".into()).or_insert(keys);
+                }
                 s.clean_recent_files();
                 (s, None)
             }
-            Err(e) => (Self::default(), Some(Self::corrupt_message(path, &e.to_string()))),
+            Err(e) => (
+                Self::default(),
+                Some(Self::corrupt_message(path, &e.to_string())),
+            ),
         }
     }
 
     /// 舊版設定沒有 fallback 編碼，且預設編碼（如 Big5）實際上只是偵測失敗時的備援：
     /// 把它移到 fallback，預設編碼改為 UTF-8。強制使用預設編碼的使用者維持原設定。
-    fn migrate_encodings(&mut self, raw: &str) {
-        let has_fallback = serde_json::from_str::<serde_json::Value>(raw).is_ok_and(|v| v.get("fallback_encoding").is_some());
-        if has_fallback || self.enforce_default_encoding {
+    fn migrate_encodings(&mut self, raw: &serde_json::Value) {
+        if raw.get("fallback_encoding").is_some() || self.enforce_default_encoding {
             return;
         }
         if self.default_encoding != "UTF-8" {
             self.fallback_encoding = std::mem::replace(&mut self.default_encoding, "UTF-8".into());
+        }
+    }
+
+    /// Earlier settings saved full interface palettes and independent syntax names.
+    /// Prefer the exact interface preset. If it was changed, use the saved syntax
+    /// name to recover its base preset and keep the remaining interface overrides.
+    fn migrate_theme_preset(&mut self, raw: &serde_json::Value) {
+        if raw.get("theme_preset").is_some() {
+            return;
+        }
+        let presets = theme_presets();
+        let dark_first = self.theme == ThemeChoice::Dark;
+        let keys: &[&str] = if raw.get("syntax_theme").is_some() {
+            &["syntax_theme"]
+        } else if dark_first {
+            &["syntax_theme_dark", "syntax_theme_light"]
+        } else {
+            &["syntax_theme_light", "syntax_theme_dark"]
+        };
+        let matching_interface = presets
+            .iter()
+            .find(|p| p.light == self.theme_colors_light && p.dark == self.theme_colors_dark);
+        let preset = matching_interface.or_else(|| {
+            keys.iter()
+                .filter_map(|&key| raw.get(key).and_then(serde_json::Value::as_str))
+                .find_map(|name| {
+                    presets
+                        .iter()
+                        .find(|p| p.name == super::syntax::theme_family(name))
+                })
+        });
+        if let Some(preset) = preset {
+            self.theme_preset = preset.name.clone();
+            self.theme_colors_light = self.theme_colors_light.without_defaults(preset.light);
+            self.theme_colors_dark = self.theme_colors_dark.without_defaults(preset.dark);
         }
     }
 
@@ -711,7 +928,8 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("madedit_settings_{}_{}", std::process::id(), name));
+        let d =
+            std::env::temp_dir().join(format!("madedit_settings_{}_{}", std::process::id(), name));
         let _ = std::fs::remove_dir_all(&d);
         d
     }
@@ -722,7 +940,11 @@ mod tests {
         assert!(!settings.code_folding);
         settings.code_folding = true;
         let saved = serde_json::to_string(&settings).unwrap();
-        assert!(serde_json::from_str::<Settings>(&saved).unwrap().code_folding);
+        assert!(
+            serde_json::from_str::<Settings>(&saved)
+                .unwrap()
+                .code_folding
+        );
     }
 
     #[test]
@@ -732,7 +954,8 @@ mod tests {
         edited.tab_size = 8;
         edited.print.line_numbers = !base.print.line_numbers;
         let mut live = base.clone();
-        live.recent_files.push(PathBuf::from("/tmp/opened-meanwhile.txt"));
+        live.recent_files
+            .push(PathBuf::from("/tmp/opened-meanwhile.txt"));
         live.show_ruler = !base.show_ruler;
         live.tab_size = 2;
         let merged = live.with_edits(&base, &edited);
@@ -742,12 +965,101 @@ mod tests {
         assert_eq!(merged.show_ruler, live.show_ruler);
         // Nothing edited: the live settings come back unchanged.
         let same = live.with_edits(&base, &base);
-        assert_eq!(serde_json::to_value(&same).unwrap(), serde_json::to_value(&live).unwrap());
+        assert_eq!(
+            serde_json::to_value(&same).unwrap(),
+            serde_json::to_value(&live).unwrap()
+        );
+    }
+
+    #[test]
+    fn test_legacy_theme_settings_migrate_to_one_preset() {
+        let dir = crate::test_support::TempDir::new("syntax-theme-migration");
+        let path = dir.path().join("settings.json");
+        for (json, expected) in [
+            (
+                r#"{"syntax_theme_light":"InspiredGitHub","syntax_theme_dark":"base16-ocean.dark"}"#,
+                "",
+            ),
+            (
+                r#"{"syntax_theme_light":"Ocean (Light)","syntax_theme_dark":"Ocean (Dark)"}"#,
+                "Ocean",
+            ),
+            (
+                r#"{"theme":"Dark","syntax_theme_light":"Dracula (Light)","syntax_theme_dark":"Ocean (Dark)"}"#,
+                "Ocean",
+            ),
+            (
+                r#"{"theme":"Light","syntax_theme_light":"InspiredGitHub","syntax_theme_dark":"Ocean (Dark)"}"#,
+                "Ocean",
+            ),
+            (
+                r#"{"theme":"Dark","syntax_theme":"","syntax_theme_dark":"Ocean (Dark)"}"#,
+                "",
+            ),
+            (
+                r#"{"syntax_theme":"Local Custom Theme","theme_colors_light":{"panel":[255,232,130]}}"#,
+                "",
+            ),
+            (
+                r#"{"syntax_theme":"Ocean","theme_preset":"Dracula"}"#,
+                "Dracula",
+            ),
+        ] {
+            std::fs::write(&path, json).unwrap();
+            let (settings, error) = Settings::load_from(&path);
+            assert!(error.is_none());
+            assert_eq!(settings.theme_preset, expected, "{json}");
+            let current = serde_json::to_value(settings).unwrap();
+            assert_eq!(current["theme_preset"], expected);
+            assert!(current.get("syntax_theme").is_none());
+            assert!(current.get("syntax_theme_light").is_none());
+            assert!(current.get("syntax_theme_dark").is_none());
+        }
+        let ocean = theme_presets()
+            .iter()
+            .find(|preset| preset.name == "Ocean")
+            .unwrap();
+        let load = |light: ThemeColors, syntax: &str| {
+            let old = serde_json::json!({
+                "theme_colors_light": light,
+                "theme_colors_dark": ocean.dark,
+                "syntax_theme": syntax,
+                "key_bindings": {"menuHighlighting": ["Ctrl+F11"]}
+            });
+            std::fs::write(&path, old.to_string()).unwrap();
+            let (settings, error) = Settings::load_from(&path);
+            assert!(error.is_none());
+            assert_eq!(settings.key_bindings["menuEditTheme"], ["Ctrl+F11"]);
+            assert!(!settings.key_bindings.contains_key("menuHighlighting"));
+            assert_eq!(settings.theme_preset, "Ocean");
+            assert_eq!(settings.theme_colors(false), light);
+            assert_eq!(settings.theme_colors(true), ocean.dark);
+            settings
+        };
+        let exact = load(ocean.light, "Dracula");
+        assert_eq!(exact.theme_colors_light, ThemeColors::default());
+        assert_eq!(exact.theme_colors_dark, ThemeColors::default());
+        let panel = Some([255, 232, 130]);
+        let modified = load(
+            ThemeColors {
+                panel,
+                ..ocean.light
+            },
+            "Ocean",
+        );
+        assert_eq!(
+            modified.theme_colors_light,
+            ThemeColors {
+                panel,
+                ..ThemeColors::default()
+            }
+        );
     }
 
     #[test]
     fn test_legacy_default_encoding_moves_to_fallback() {
-        let path = std::env::temp_dir().join(format!("madedit-enc-migrate-{}.json", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("madedit-enc-migrate-{}.json", std::process::id()));
         std::fs::write(&path, r#"{"default_encoding":"Big5"}"#).unwrap();
         let (s, err) = Settings::load_from(&path);
         let _ = std::fs::remove_file(&path);
@@ -802,7 +1114,10 @@ mod tests {
 
     #[test]
     fn test_auto_reload_external_defaults_off_and_roundtrips() {
-        assert!(!Settings::default().auto_reload_external, "既有行為是顯示提示，不能預設自動覆蓋");
+        assert!(
+            !Settings::default().auto_reload_external,
+            "既有行為是顯示提示，不能預設自動覆蓋"
+        );
         let mut s = Settings::default();
         s.auto_reload_external = true;
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
@@ -826,8 +1141,15 @@ mod tests {
         assert_eq!(back.explorer.ratio, 0.7);
         assert_eq!(back.explorer.filter, "*.rs");
         assert_eq!(back.explorer.selected.as_deref(), Some(r"D:\work"));
-        assert_eq!(back.explorer.expanded, vec![r"D:\".to_string(), r"D:\work".to_string()]);
-        assert_eq!(back.explorer.col_widths, vec![180.0, 115.0, 60.0, 80.0], "欄寬要寫入並讀回設定");
+        assert_eq!(
+            back.explorer.expanded,
+            vec![r"D:\".to_string(), r"D:\work".to_string()]
+        );
+        assert_eq!(
+            back.explorer.col_widths,
+            vec![180.0, 115.0, 60.0, 80.0],
+            "欄寬要寫入並讀回設定"
+        );
         // 舊版設定檔沒有 explorer 欄位：全部回到預設（不分欄、無篩選、無選中）
         let legacy: Settings = serde_json::from_str(r#"{"tab_size": 8}"#).unwrap();
         assert_eq!(legacy.explorer, ExplorerOptions::default());
@@ -845,7 +1167,10 @@ mod tests {
         assert_eq!(s.explorer.selected.as_deref(), Some(r"D:\work"));
         assert_eq!(s.explorer.expanded, vec![r"D:\".to_string()]);
         // 缺少的新欄位回退預設：名稱升冪
-        assert_eq!((s.explorer.sort_column, s.explorer.sort_descending), (0, false));
+        assert_eq!(
+            (s.explorer.sort_column, s.explorer.sort_descending),
+            (0, false)
+        );
     }
 
     #[test]
@@ -878,30 +1203,88 @@ mod tests {
         assert!(loaded.recent_files.is_empty());
         // 原始內容保留在 .bak，之後存回預設值也不會遺失
         loaded.save_to(&p).unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("settings.json.bak")).unwrap(), truncated);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("settings.json.bak")).unwrap(),
+            truncated
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
+    fn test_bundled_theme_presets_have_complete_light_and_dark_palettes() {
+        let presets = theme_presets();
+        assert_eq!(presets.len(), 26);
+        for (i, preset) in presets.iter().enumerate() {
+            assert!(!preset.name.is_empty());
+            assert!(
+                presets[..i].iter().all(|other| other.name != preset.name
+                    && (other.light != preset.light || other.dark != preset.dark)),
+                "{}",
+                preset.name
+            );
+            assert_ne!(preset.light, preset.dark);
+            for palette in [&preset.light, &preset.dark] {
+                assert!(
+                    palette.panel.is_some()
+                        && palette.window.is_some()
+                        && palette.text.is_some()
+                        && palette.selection.is_some()
+                        && palette.border.is_some(),
+                    "{}",
+                    preset.name
+                );
+            }
+        }
+    }
+
+    #[test]
     fn test_settings_roundtrip_and_partial_json() {
-        let mut s = Settings { font_size: 18.0, ui_font_family: "Segoe UI".into(), output_log_to_file: true, show_script_output: true, ..Default::default() };
+        let mut s = Settings {
+            font_size: 18.0,
+            ui_font_family: "Segoe UI".into(),
+            output_log_to_file: true,
+            show_script_output: true,
+            ..Default::default()
+        };
+        s.ui_font_size = 15.0;
+        s.theme_colors_light.panel = Some([240, 235, 225]);
         s.add_recent_file(PathBuf::from("/a"));
         s.add_recent_file(PathBuf::from("/b"));
         s.add_recent_file(PathBuf::from("/a"));
-        assert_eq!(s.recent_files, vec![PathBuf::from("/a"), PathBuf::from("/b")]);
+        assert_eq!(
+            s.recent_files,
+            vec![PathBuf::from("/a"), PathBuf::from("/b")]
+        );
         let json = serde_json::to_string(&s).unwrap();
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back.font_size, 18.0);
         assert_eq!(back.ui_font_family, "Segoe UI");
+        assert_eq!(back.ui_font_size, 15.0);
+        assert_eq!(back.theme_colors_light.panel, Some([240, 235, 225]));
+        assert_eq!(back.theme_colors_dark, ThemeColors::default());
         assert!(back.output_log_to_file, "the log toggle persists");
-        assert!(back.show_script_output, "the Script Output panel state persists");
+        assert!(
+            back.show_script_output,
+            "the Script Output panel state persists"
+        );
         // 舊版設定檔缺少欄位時以預設值補上
         let partial: Settings = serde_json::from_str(r#"{"tab_size": 8}"#).unwrap();
         assert_eq!(partial.tab_size, 8);
         assert!(partial.show_line_numbers);
-        assert!(partial.ui_font_family.is_empty(), "missing ui_font_family means automatic");
-        assert!(!partial.output_log_to_file, "missing log toggle defaults to off");
-        assert!(!partial.show_script_output, "missing Script Output state defaults to hidden");
+        assert!(
+            partial.ui_font_family.is_empty(),
+            "missing ui_font_family means automatic"
+        );
+        assert_eq!(partial.ui_font_size, 13.0);
+        assert_eq!(partial.theme_colors_light, ThemeColors::default());
+        assert!(
+            !partial.output_log_to_file,
+            "missing log toggle defaults to off"
+        );
+        assert!(
+            !partial.show_script_output,
+            "missing Script Output state defaults to hidden"
+        );
     }
 
     #[cfg(windows)]
@@ -911,23 +1294,55 @@ mod tests {
         s.add_recent_file(PathBuf::from(r"\\?\C:\work\a.txt"));
         s.add_recent_file(PathBuf::from(r"\\?\UNC\server\share\b.txt"));
         s.add_recent_file(PathBuf::from(r"C:\work\a.txt"));
-        assert_eq!(s.recent_files, vec![PathBuf::from(r"C:\work\a.txt"), PathBuf::from(r"\\server\share\b.txt")]);
+        assert_eq!(
+            s.recent_files,
+            vec![
+                PathBuf::from(r"C:\work\a.txt"),
+                PathBuf::from(r"\\server\share\b.txt")
+            ]
+        );
         // A list saved by an earlier version is cleaned when loaded.
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.json");
-        let json = serde_json::json!({ "recent_files": [r"\\?\C:\x.txt", r"C:\x.txt", r"\\?\C:\y.txt"] });
+        let json =
+            serde_json::json!({ "recent_files": [r"\\?\C:\x.txt", r"C:\x.txt", r"\\?\C:\y.txt"] });
         std::fs::write(&file, json.to_string()).unwrap();
         let (loaded, err) = Settings::load_from(&file);
         assert!(err.is_none());
-        assert_eq!(loaded.recent_files, vec![PathBuf::from(r"C:\x.txt"), PathBuf::from(r"C:\y.txt")]);
+        assert_eq!(
+            loaded.recent_files,
+            vec![PathBuf::from(r"C:\x.txt"), PathBuf::from(r"C:\y.txt")]
+        );
         // Names only reachable verbatim keep the prefix: a trailing dot or space, a device name.
-        for odd in [r"\\?\C:\data\report.", r"\\?\C:\data\note ", r"\\?\C:\data\con.txt", r"\\?\C:\nul\a.txt", r"\\?\C:\data\COM1"] {
-            assert_eq!(plain_if_same(PathBuf::from(odd)), PathBuf::from(odd), "{odd}");
+        for odd in [
+            r"\\?\C:\data\report.",
+            r"\\?\C:\data\note ",
+            r"\\?\C:\data\con.txt",
+            r"\\?\C:\nul\a.txt",
+            r"\\?\C:\data\COM1",
+        ] {
+            assert_eq!(
+                plain_if_same(PathBuf::from(odd)),
+                PathBuf::from(odd),
+                "{odd}"
+            );
         }
-        for fine in [r"\\?\C:\data\console.txt", r"\\?\C:\data\com10.txt", r"\\?\C:\data\.git\x", r"\\?\C:\data\a.b.txt"] {
-            assert_eq!(plain_if_same(PathBuf::from(fine)), PathBuf::from(&fine[4..]), "{fine}");
+        for fine in [
+            r"\\?\C:\data\console.txt",
+            r"\\?\C:\data\com10.txt",
+            r"\\?\C:\data\.git\x",
+            r"\\?\C:\data\a.b.txt",
+        ] {
+            assert_eq!(
+                plain_if_same(PathBuf::from(fine)),
+                PathBuf::from(&fine[4..]),
+                "{fine}"
+            );
         }
         // The menu still shows such a path without the prefix.
-        assert_eq!(super::super::display_path(std::path::Path::new(r"\\?\C:\data\report.")), r"C:\data\report.");
+        assert_eq!(
+            super::super::display_path(std::path::Path::new(r"\\?\C:\data\report.")),
+            r"C:\data\report."
+        );
     }
 }

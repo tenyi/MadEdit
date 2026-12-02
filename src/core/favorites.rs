@@ -16,20 +16,35 @@ pub struct FavoriteItem {
 
 impl FavoriteItem {
     pub fn new(path: PathBuf) -> Self {
-        Self { path: clean_path(path), name: None }
+        Self {
+            path: clean_path(path),
+            name: None,
+        }
     }
 
     /// 檔名；路徑結尾沒有檔名時退回完整路徑
     pub fn file_name(&self) -> String {
-        self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| self.path.display().to_string())
+        self.path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.path.display().to_string())
     }
 
     /// 面板顯示的文字：自訂名稱優先；否則依「僅顯示名稱」顯示檔名或完整路徑
     pub fn label(&self, names_only: bool) -> String {
-        if let Some(name) = self.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        if let Some(name) = self
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+        {
             return name.to_string();
         }
-        if names_only { self.file_name() } else { self.path.display().to_string() }
+        if names_only {
+            self.file_name()
+        } else {
+            self.path.display().to_string()
+        }
     }
 
     /// 重新命名；空白名稱代表恢復預設顯示（檔名或路徑）
@@ -75,7 +90,11 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 impl FavoriteGroup {
     pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into(), expanded: true, items: Vec::new() }
+        Self {
+            name: name.into(),
+            expanded: true,
+            items: Vec::new(),
+        }
     }
 
     pub fn contains(&self, path: &Path) -> bool {
@@ -152,7 +171,11 @@ pub fn reorder_item(group: &mut FavoriteGroup, from: usize, insertion: usize) ->
 
 /// 群組排序：與 [`reorder_item`] 同一套死區補償，作用於設定檔的群組列表。
 /// 換位成功時回傳被拖動群組的新索引。
-pub fn reorder_group(groups: &mut Vec<FavoriteGroup>, from: usize, insertion: usize) -> Option<usize> {
+pub fn reorder_group(
+    groups: &mut Vec<FavoriteGroup>,
+    from: usize,
+    insertion: usize,
+) -> Option<usize> {
     if from >= groups.len() {
         return None;
     }
@@ -174,7 +197,10 @@ mod tests {
     fn test_group_adds_each_file_once_and_keeps_the_original_name() {
         let mut group = FavoriteGroup::new("專案");
         assert!(group.add(PathBuf::from("/work/a.txt")));
-        assert!(!group.add(PathBuf::from("/work/a.txt")), "同一個檔案不應重複加入");
+        assert!(
+            !group.add(PathBuf::from("/work/a.txt")),
+            "同一個檔案不應重複加入"
+        );
         assert!(group.add(PathBuf::from("/work/b.txt")));
         assert_eq!(group.items.len(), 2);
         assert_eq!(group.items[0].path, PathBuf::from("/work/a.txt"));
@@ -208,7 +234,8 @@ mod tests {
         let back: FavoriteGroup = serde_json::from_str(&text).unwrap();
         assert_eq!(back, group);
         // 舊版資料沒有 name 或 expanded：使用預設值，不會讓整份設定失效
-        let legacy: FavoriteGroup = serde_json::from_str(r#"{"name":"舊群組","items":[{"path":"/a.txt"}]}"#).unwrap();
+        let legacy: FavoriteGroup =
+            serde_json::from_str(r#"{"name":"舊群組","items":[{"path":"/a.txt"}]}"#).unwrap();
         assert!(legacy.items[0].name.is_none());
         assert!(!legacy.expanded);
     }
@@ -222,7 +249,8 @@ mod tests {
 
     #[test]
     fn test_group_dedupes_the_same_file_spelled_differently() {
-        let dir = std::env::temp_dir().join(format!("madedit-favorites-same-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("madedit-favorites-same-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.txt");
@@ -239,8 +267,14 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn test_windows_verbatim_prefix_is_removed_from_favorite_paths() {
-        assert_eq!(FavoriteItem::new(PathBuf::from(r"\\?\C:\work\a.txt")).path, PathBuf::from(r"C:\work\a.txt"));
-        assert_eq!(FavoriteItem::new(PathBuf::from(r"\\?\UNC\server\share\a.txt")).path, PathBuf::from(r"\\server\share\a.txt"));
+        assert_eq!(
+            FavoriteItem::new(PathBuf::from(r"\\?\C:\work\a.txt")).path,
+            PathBuf::from(r"C:\work\a.txt")
+        );
+        assert_eq!(
+            FavoriteItem::new(PathBuf::from(r"\\?\UNC\server\share\a.txt")).path,
+            PathBuf::from(r"\\server\share\a.txt")
+        );
     }
 
     #[test]
@@ -254,7 +288,10 @@ mod tests {
 
         // 跨組：插入到乙組開頭，自訂名稱跟著走
         assert!(move_item_between_groups(&mut a, 1, &mut b, Some(0)));
-        assert_eq!(a.items.iter().map(|i| i.file_name()).collect::<Vec<_>>(), vec!["1.txt"]);
+        assert_eq!(
+            a.items.iter().map(|i| i.file_name()).collect::<Vec<_>>(),
+            vec!["1.txt"]
+        );
         assert_eq!(b.items[0].file_name(), "2.txt");
         assert_eq!(b.items[0].name.as_deref(), Some("乙檔案"));
 
@@ -269,7 +306,10 @@ mod tests {
 
         // insertion None → 追加到末尾
         assert!(move_item_between_groups(&mut a, 0, &mut b, None));
-        assert_eq!(b.items.iter().map(|i| i.file_name()).collect::<Vec<_>>(), vec!["2.txt", "3.txt", "1.txt"]);
+        assert_eq!(
+            b.items.iter().map(|i| i.file_name()).collect::<Vec<_>>(),
+            vec!["2.txt", "3.txt", "1.txt"]
+        );
         assert_eq!(a.items.len(), 0);
     }
 
@@ -284,16 +324,26 @@ mod tests {
         assert!(!reorder_item(&mut g, 1, 2));
         // 1 移到 4 之後（插入點 4）→ remove 後補償為 3
         assert!(reorder_item(&mut g, 1, 4));
-        assert_eq!(g.items.iter().map(|i| i.file_name()).collect::<Vec<_>>(), vec!["1.txt", "3.txt", "4.txt", "2.txt"]);
+        assert_eq!(
+            g.items.iter().map(|i| i.file_name()).collect::<Vec<_>>(),
+            vec!["1.txt", "3.txt", "4.txt", "2.txt"]
+        );
         assert!(!reorder_item(&mut g, 9, 0), "索引超出範圍 → false");
 
-        let mut groups = vec![FavoriteGroup::new("A"), FavoriteGroup::new("B"), FavoriteGroup::new("C")];
+        let mut groups = vec![
+            FavoriteGroup::new("A"),
+            FavoriteGroup::new("B"),
+            FavoriteGroup::new("C"),
+        ];
         // 死區
         assert_eq!(reorder_group(&mut groups, 0, 0), None);
         assert_eq!(reorder_group(&mut groups, 0, 1), None);
         // A 拖到 C 之後
         assert_eq!(reorder_group(&mut groups, 0, 3), Some(2));
-        assert_eq!(groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), vec!["B", "C", "A"]);
+        assert_eq!(
+            groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
+            vec!["B", "C", "A"]
+        );
         assert_eq!(reorder_group(&mut groups, 5, 0), None);
     }
 }

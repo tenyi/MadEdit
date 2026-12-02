@@ -1,0 +1,74 @@
+{
+  "$schema": "../../docs/theme.schema.json",
+  "name": "Catppuccin Macchiato",
+  "light": {
+    "panel": [230, 233, 239],
+    "window": [239, 241, 245],
+    "text": [76, 79, 105],
+    "selection": [208, 215, 247],
+    "border": [188, 192, 204]
+  },
+  "dark": {
+    "panel": [30, 32, 48],
+    "window": [36, 39, 58],
+    "text": [202, 211, 245],
+    "selection": [62, 73, 105],
+    "border": [54, 58, 79]
+  },
+  "syntax": {
+    "light": {
+      "foreground": [76, 79, 105],
+      "background": [230, 233, 239],
+      "tokens": {
+        "attribute": [41, 115, 117],
+        "boolean": [128, 100, 69],
+        "comment": [100, 103, 126],
+        "constant": [134, 78, 187],
+        "emphasis": [51, 116, 93],
+        "emphasis.strong": [91, 101, 163],
+        "function": [110, 92, 175],
+        "keyword": [91, 101, 163],
+        "link_uri": [78, 95, 204],
+        "number": [128, 100, 69],
+        "operator": [99, 103, 130],
+        "property": [41, 115, 117],
+        "punctuation": [100, 103, 126],
+        "string": [51, 116, 93],
+        "string.escape": [128, 100, 69],
+        "string.regex": [184, 63, 69],
+        "string.special": [89, 111, 79],
+        "tag": [91, 101, 163],
+        "title": [134, 78, 187],
+        "type": [78, 95, 204],
+        "variable": [76, 79, 105]
+      }
+    },
+    "dark": {
+      "foreground": [202, 211, 245],
+      "background": [54, 58, 79],
+      "tokens": {
+        "attribute": [79, 209, 188],
+        "boolean": [232, 176, 75],
+        "comment": [156, 164, 194],
+        "constant": [193, 144, 240],
+        "emphasis": [76, 195, 138],
+        "emphasis.strong": [138, 173, 244],
+        "function": [170, 153, 242],
+        "keyword": [138, 173, 244],
+        "link_uri": [140, 158, 255],
+        "number": [232, 176, 75],
+        "operator": [154, 164, 197],
+        "property": [79, 209, 188],
+        "punctuation": [164, 171, 202],
+        "string": [76, 195, 138],
+        "string.escape": [232, 176, 75],
+        "string.regex": [232, 138, 142],
+        "string.special": [146, 186, 110],
+        "tag": [138, 173, 244],
+        "title": [193, 144, 240],
+        "type": [140, 158, 255],
+        "variable": [202, 211, 245]
+      }
+    }
+  }
+}

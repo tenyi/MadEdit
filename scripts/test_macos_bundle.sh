@@ -20,6 +20,9 @@ codesign --verify --deep --strict "${APP}"
 "${APP}/Contents/MacOS/MadEdit"
 [[ -s "${APP}/Contents/Resources/AppIcon.icns" ]]
 [[ -s "${APP}/Contents/Resources/dictionaries/fr_FR.dic" ]]
+for notice in "${ROOT}"/assets/themes/LICENSE* "${ROOT}/assets/themes/README.md"; do
+    cmp "${notice}" "${APP}/Contents/Resources/theme-notices/${notice##*/}"
+done
 [[ "$(plutil -extract CFBundleDocumentTypes.0.LSHandlerRank raw -o - "${APP}/Contents/Info.plist")" == "Alternate" ]]
 [[ "$(plutil -extract LSMinimumSystemVersion raw -o - "${APP}/Contents/Info.plist")" == "11.0" ]]
 [[ "$(plutil -extract LSMinimumSystemVersionByArchitecture.x86_64 raw -o - "${APP}/Contents/Info.plist")" == "10.13" ]]

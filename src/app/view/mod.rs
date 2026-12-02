@@ -14,9 +14,9 @@ use crate::core::document::Document;
 #[cfg(test)]
 use crate::core::editor::EditorState;
 use crate::core::editor::{TextPosition, char_visual_columns, tab_columns_at, tab_size};
+use crate::core::fold::FoldModel;
 #[cfg(test)]
 use crate::core::model::EditMode;
-use crate::core::fold::FoldModel;
 use crate::core::settings::{Settings, WrapMode};
 use crate::core::spell::SpellChecker;
 
@@ -307,10 +307,47 @@ pub struct ViewEnv<'a> {
     pub widths: &'a mut CharWidths,
     pub spell: Option<&'a SpellChecker>,
     pub theme_name: &'a str,
+    pub font_size: f32,
     pub is_dark: bool,
     pub editor_family: &'a str,
     /// 折疊行末尾的提示文字模板，`{n}` 會被替換為隱藏行數
     pub fold_label: &'a str,
+}
+
+pub(super) fn text_background(
+    visuals: &egui::Visuals,
+    preset: &str,
+    (r, g, b): (u8, u8, u8),
+) -> egui::Color32 {
+    if visuals.dark_mode && preset.is_empty() {
+        // Keep MadEdit Default's dark editor and panels the same color.
+        visuals.panel_fill
+    } else {
+        egui::Color32::from_rgb(r, g, b)
+    }
+}
+
+/// Background of the line-number column and the ruler, derived from the editor background so
+/// it follows the preset in both appearances. Light themes move slightly toward the text color
+/// (MadEdit Default stays near the earlier fixed gray 240); dark themes darken the background
+/// by 20%, or move it slightly toward the text color when it is too close to black to darken
+/// (Zion). The result stays opaque: `gamma_multiply` would also scale alpha, and the translucent
+/// color painted over the editor background would blend back into exactly that background.
+pub(super) fn gutter_background(
+    is_dark: bool,
+    bg: egui::Color32,
+    fg: egui::Color32,
+) -> egui::Color32 {
+    if is_dark {
+        let [r, g, b, _] = bg.to_array();
+        if r.max(g).max(b) < 24 {
+            return bg.lerp_to_gamma(fg, 0.06);
+        }
+        let dim = |c: u8| (f32::from(c) * 0.8).round() as u8;
+        egui::Color32::from_rgb(dim(r), dim(g), dim(b))
+    } else {
+        bg.lerp_to_gamma(fg, 0.07)
+    }
 }
 
 /// 編輯區的固定 Id（App 用來判斷焦點與要求焦點）
@@ -378,6 +415,7 @@ pub fn show(
 ) {
     let settings = env.settings;
     let mut lay = Layout::new(settings, doc.mode);
+    lay.font.size = env.font_size;
     let ctx = ui.ctx().clone();
 
     // 量測可見範圍的字元（含行號與控制字元符號）；取樣有上限，避免超長行每幀掃整份文件
@@ -424,15 +462,17 @@ pub fn show(
     };
     let line_count = doc.editor.lines.len();
     let digits = line_count.to_string().len().max(3);
+    // Compact gutter: 4 px around the numbers, a 12 px bookmark strip (a 10 px dot plus a
+    // margin) and a 14 px fold column, just wide enough for the largest fold triangle.
     let num_w = if settings.show_line_numbers {
-        digits as f32 * widths.cell_w + 10.0
+        digits as f32 * widths.cell_w + 8.0
     } else {
         0.0
     };
-    let mark_w = if settings.show_bookmarks { 14.0 } else { 0.0 };
+    let mark_w = if settings.show_bookmarks { 12.0 } else { 0.0 };
     // 折疊手柄放在行號右側、緊貼文字（UltraEdit 樣式），欄位收窄
-    let fold_w = if settings.code_folding { 16.0 } else { 0.0 };
-    let gutter_w = mark_w + num_w + fold_w + 4.0;
+    let fold_w = if settings.code_folding { 14.0 } else { 0.0 };
+    let gutter_w = mark_w + num_w + fold_w + 2.0;
     let text_rect = Rect::from_min_max(
         Pos2::new(full.left() + gutter_w, full.top() + ruler_h),
         Pos2::new(full.right() - sb, full.bottom() - sb),
@@ -459,8 +499,9 @@ pub fn show(
         Pos2::new(text_rect.left(), text_rect.bottom()),
     );
     let gutter_resp = ui.interact(gutter_rect, id.with("gutter"), Sense::click_and_drag());
+    // The vertical bar starts below the ruler, so its track and thumb never cover the ruler.
     let vbar = Rect::from_min_max(
-        Pos2::new(text_rect.right(), full.top()),
+        Pos2::new(text_rect.right(), text_rect.top()),
         Pos2::new(full.right(), text_rect.bottom()),
     );
     let hbar = Rect::from_min_max(
@@ -498,6 +539,48 @@ pub fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_gutter_background_follows_the_preset_in_light_appearance() {
+        use crate::core::{settings::theme_presets, syntax::theme_colors};
+        let gutter = |preset: &str, dark: bool| {
+            let c = theme_colors(preset, dark);
+            let rgb = |(r, g, b)| egui::Color32::from_rgb(r, g, b);
+            let bg = rgb(c.background);
+            (bg, gutter_background(dark, bg, rgb(c.foreground)))
+        };
+        // MadEdit Default keeps the light gray it used before.
+        let (_, default) = gutter("", false);
+        for channel in &default.to_array()[..3] {
+            assert!((237..=243).contains(channel), "default gutter {default:?}");
+        }
+        let mut seen = std::collections::HashSet::new();
+        for preset in theme_presets() {
+            let (bg, light) = gutter(&preset.name, false);
+            assert_ne!(
+                light, bg,
+                "{}: the column must stand apart from the text",
+                preset.name
+            );
+            seen.insert(light);
+            // Dark: an opaque shade of its own, so it shows over the editor background.
+            let (bg, dark) = gutter(&preset.name, true);
+            assert_eq!(dark.a(), 255, "{}: dark gutter is opaque", preset.name);
+            let apart = (0..3)
+                .map(|i| dark.to_array()[i].abs_diff(bg.to_array()[i]))
+                .max()
+                .unwrap_or(0);
+            assert!(
+                apart >= 5,
+                "{}: dark column {dark:?} must stand apart from {bg:?}",
+                preset.name
+            );
+        }
+        assert!(
+            seen.len() > theme_presets().len() / 2,
+            "light presets must not share one gutter color: {seen:?}"
+        );
+    }
 
     fn widths() -> CharWidths {
         CharWidths {

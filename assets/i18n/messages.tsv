@@ -133,7 +133,6 @@ menuPlayRecMacro	Play	播放	再生	재생	Wiedergeben	Reproducir	Lire	Riproduci
 menuSaveRecMacro	Save Recorded Macro...	保存当前录制的宏...	記録したマクロを保存...	기록한 매크로 저장...	Aufgezeichnetes Makro speichern...	Guardar la macro grabada...	Enregistrer la macro enregistrée...	Salva la macro registrata...	Salvar a macro gravada...
 menuEditMacroFile	Edit Saved Macro...	编辑已保存的宏...	保存したマクロを編集...	저장된 매크로 편집...	Gespeichertes Makro bearbeiten...	Editar macro guardada...	Modifier une macro enregistrée...	Modifica macro salvata...	Editar macro salva...
 menuOptions	Options (&O)...	选项(&O)...	オプション(&O)...	옵션(&O)...	Optionen (&O)...	Opciones (&O)...	Options (&O)...	Opzioni (&O)...	Opções (&O)...
-menuHighlighting	Syntax Highlighting (&S)...	语法高亮设置(&S)...	構文強調設定(&S)...	구문 강조 설정(&S)...	Syntaxhervorhebung (&S)...	Resaltado de sintaxis (&S)...	Coloration syntaxique (&S)...	Evidenziazione sintassi (&S)...	Realce de sintaxe (&S)...
 menuFileAssociation	File Associations (&F)...	文件类型关联(&F)...	ファイルの関連付け(&F)...	파일 형식 연결(&F)...	Dateitypen (&F)...	Asociaciones de archivos (&F)...	Associations de fichiers (&F)...	Associazioni file (&F)...	Associações de ficheiros (&F)...
 menuSourceFormatter	Source Formatter (&S)...	源代码格式化设置(&S)...	ソース整形の設定(&S)...	소스 서식 설정(&S)...	Quelltextformatierung (&S)...	Formato del código (&S)...	Mise en forme du code (&S)...	Formattazione sorgente (&S)...	Formatação de código (&S)...
 menuPurgeHistories	Clear History (&P)...	清除历史记录(&P)...	履歴を消去(&P)...	기록 지우기(&P)...	Verlauf löschen (&P)...	Borrar el historial (&P)...	Effacer l'historique (&P)...	Cancella cronologia (&P)...	Limpar histórico (&P)...
@@ -326,7 +325,7 @@ spell.none	(No suggestions)	（没有建议）	（候補なし）	(제안 없음
 spell.add	Add “{q}” to dictionary	将「{q}」加入字典	「{q}」を辞書に追加	"{q}"을(를) 사전에 추가	„{q}“ zum Wörterbuch hinzufügen	Añadir «{q}» al diccionario	Ajouter « {q} » au dictionnaire	Aggiungi «{q}» al dizionario	Adicionar “{q}” ao dicionário
 about.title	About MadEdit	关于 MadEdit	MadEdit について	MadEdit 정보	Über MadEdit	Acerca de MadEdit	À propos de MadEdit	Informazioni su MadEdit	Sobre o MadEdit
 about.tagline	A text and hex editor rewritten in Rust and egui.	用 Rust 与 egui 重制的文本／十六进制编辑器。	Rust と egui で作り直したテキスト／16進エディタです。	Rust와 egui로 다시 만든 텍스트/16진 편집기입니다.	Ein in Rust und egui neu geschriebener Text- und Hex-Editor.	Un editor de texto y hexadecimal reescrito en Rust y egui.	Un éditeur texte et hexadécimal réécrit en Rust et egui.	Un editor di testo ed esadecimale riscritto in Rust ed egui.	Um editor de texto e hexadecimal reescrito em Rust e egui.
-about.credit	The original MadEdit was created by Alston Chen. MadEdit-Mod is maintained by Minggang Li (GPL).	原版 MadEdit 由 Alston Chen 开发，MadEdit-Mod 由 Minggang Li 维护（GPL）。	原版 MadEdit は Alston Chen が開発し、MadEdit-Mod は Minggang Li が保守しています（GPL）。	원본 MadEdit은 Alston Chen이 만들었고, MadEdit-Mod는 Minggang Li가 유지합니다(GPL).	Das ursprüngliche MadEdit stammt von Alston Chen. MadEdit-Mod wird von Minggang Li gepflegt (GPL).	El MadEdit original es de Alston Chen. MadEdit-Mod lo mantiene Minggang Li (GPL).	Le MadEdit d'origine est d'Alston Chen. MadEdit-Mod est maintenu par Minggang Li (GPL).	Il MadEdit originale è di Alston Chen. MadEdit-Mod è mantenuto da Minggang Li (GPL).	O MadEdit original é de Alston Chen. O MadEdit-Mod é mantido por Minggang Li (GPL).
+about.credit	The original MadEdit was created by Alston Chen.\nMadEdit-Mod is maintained by Minggang Li (GPL).	原版 MadEdit 由 Alston Chen 开发。\nMadEdit-Mod 由 Minggang Li 维护，以 GPL 授权。	原版 MadEdit は Alston Chen が開発しました。\nMadEdit-Mod は Minggang Li が保守しています。ライセンスは GPL です。	원본 MadEdit은 Alston Chen이 만들었습니다.\nMadEdit-Mod는 Minggang Li가 유지합니다(GPL).	Das ursprüngliche MadEdit stammt von Alston Chen.\nMadEdit-Mod wird von Minggang Li gepflegt (GPL).	El MadEdit original es de Alston Chen.\nMadEdit-Mod lo mantiene Minggang Li (GPL).	Le MadEdit d'origine est d'Alston Chen.\nMadEdit-Mod est maintenu par Minggang Li (GPL).	Il MadEdit originale è di Alston Chen.\nMadEdit-Mod è mantenuto da Minggang Li (GPL).	O MadEdit original é de Alston Chen.\nO MadEdit-Mod é mantido por Minggang Li (GPL).
 about.assets	Toolbar icons, Chinese conversion tables, and spelling dictionaries come from the original project.	工具栏图标、简繁对照表与拼写字典取自原版。	ツールバーアイコン、簡繁対照表、スペル辞書は原版のものです。	도구 모음 아이콘, 간체/번체 표, 맞춤법 사전은 원본에서 가져왔습니다.	Symbole, Umwandlungstabellen und Wörterbücher stammen aus dem Original.	Los iconos, las tablas de conversión y los diccionarios proceden del original.	Les icônes, tables de conversion et dictionnaires viennent du projet d'origine.	Icone, tabelle di conversione e dizionari provengono dall'originale.	Ícones, tabelas de conversão e dicionários vêm do projeto original.
 about.version	Version {q}	版本 {q}	バージョン {q}	버전 {q}	Version {q}	Versión {q}	Version {q}	Versione {q}	Versão {q}
 about.platform	Platform	平台	プラットフォーム	플랫폼	Plattform	Plataforma	Plateforme	Piattaforma	Plataforma
@@ -349,7 +348,6 @@ dlg.numbers	Insert Incremental Numbers	插入递增数字	連番を挿入	증가
 dlg.sort	Sort Options	排序选项	並べ替えオプション	정렬 옵션	Sortieroptionen	Opciones de ordenación	Options de tri	Opzioni di ordinamento	Opções de ordenação
 dlg.find_files	Find/Replace in Files	在文件中查找／替换	ファイル内を検索／置換	파일에서 찾기/바꾸기	In Dateien suchen/ersetzen	Buscar/reemplazar en archivos	Rechercher/remplacer dans les fichiers	Trova/sostituisci nei file	Localizar/substituir em ficheiros
 dlg.macro	Run Temporary Macro	运行临时宏	一時マクロを実行	임시 매크로 실행	Temporäres Makro ausführen	Ejecutar macro temporal	Exécuter la macro temporaire	Esegui macro temporanea	Executar macro temporária
-dlg.syntax	Syntax Highlighting	语法高亮设置	構文強調設定	구문 강조 설정	Syntaxhervorhebung	Resaltado de sintaxis	Coloration syntaxique	Evidenziazione sintassi	Realce de sintaxe
 dlg.formatter	Source Formatter (AStyle)	源代码格式化设置（AStyle）	ソース整形（AStyle）	소스 서식(AStyle)	Quelltextformatierung (AStyle)	Formato del código (AStyle)	Mise en forme (AStyle)	Formattazione (AStyle)	Formatação (AStyle)
 dlg.history	Clear History	清除历史记录	履歴を消去	기록 지우기	Verlauf löschen	Borrar el historial	Effacer l'historique	Cancella cronologia	Limpar histórico
 dlg.encoding	Convert Encoding	转换文件编码	文字コードを変換	인코딩 변환	Kodierung umwandeln	Convertir codificación	Convertir l'encodage	Converti codifica	Converter codificação
@@ -376,6 +374,20 @@ opt.theme	Theme:	界面主题：	テーマ：	테마:	Design:	Tema:	Thème :	Tem
 opt.theme_system	Match System	跟随系统	システムに合わせる	시스템	System	Sistema	Système	Sistema	Sistema
 opt.theme_light	Light	浅色	ライト	밝게	Hell	Claro	Clair	Chiaro	Claro
 opt.theme_dark	Dark	深色	ダーク	어둡게	Dunkel	Oscuro	Sombre	Scuro	Escuro
+menuEditTheme	Edit Theme Colors…	编辑主题颜色…	テーマ色を編集…	테마 색상 편집…	Designfarben bearbeiten…	Editar colores del tema…	Modifier les couleurs du thème…	Modifica colori del tema…	Editar cores do tema…
+opt.theme_editor	Theme Editor	主题编辑器	テーマエディター	테마 편집기	Designeditor	Editor de temas	Éditeur de thèmes	Editor dei temi	Editor de temas
+theme.preset	Preset	预设	プリセット	프리셋	Vorlage	Preajuste	Préréglage	Preimpostazione	Predefinição
+theme.default_preset	MadEdit Default	MadEdit 默认	MadEdit の既定値	MadEdit 기본값	MadEdit-Standard	Predeterminado de MadEdit	Valeurs par défaut de MadEdit	Predefinito di MadEdit	Padrão do MadEdit
+theme.panel	Panel background	面板背景	パネルの背景	패널 배경	Bereichshintergrund	Fondo del panel	Arrière-plan du panneau	Sfondo del pannello	Fundo do painel
+theme.border	Border	边框	枠線	테두리	Rahmen	Borde	Bordure	Bordo	Borda
+theme.window	Window background	窗口背景	ウィンドウの背景	창 배경	Fensterhintergrund	Fondo de la ventana	Arrière-plan de la fenêtre	Sfondo della finestra	Fundo da janela
+theme.text	Interface text	界面文字	UI テキスト	인터페이스 텍스트	Oberflächentext	Texto de la interfaz	Texte de l’interface	Testo dell’interfaccia	Texto da interface
+theme.selection	Selection background	选区背景	選択範囲の背景	선택 영역 배경	Auswahlhintergrund	Fondo de la selección	Arrière-plan de la sélection	Sfondo della selezione	Fundo da seleção
+theme.reset	Restore Default Colors	恢复默认颜色	既定の色に戻す	기본 색상 복원	Standardfarben wiederherstellen	Restaurar colores predeterminados	Rétablir les couleurs par défaut	Ripristina colori predefiniti	Repor cores predefinidas
+opt.ui_font_size	Interface font size:	界面字体大小：	UI フォントサイズ：	인터페이스 글꼴 크기:	Oberflächenschriftgröße:	Tamaño de fuente de la interfaz:	Taille de police de l’interface :	Dimensione carattere dell’interfaccia:	Tamanho de letra da interface:
+opt.editor_font_size	Editor font size:	编辑区字体大小：	編集フォントサイズ：	편집기 글꼴 크기:	Editor-Schriftgröße:	Tamaño de fuente del editor:	Taille de police de l’éditeur :	Dimensione carattere dell’editor:	Tamanho de letra do editor:
+opt.reset_ui_font_size	Reset interface font size	重置界面字体大小	UI フォントサイズをリセット	인터페이스 글꼴 크기 초기화	Oberflächenschriftgröße zurücksetzen	Restablecer tamaño de fuente de la interfaz	Réinitialiser la taille de police de l’interface	Ripristina dimensione carattere dell’interfaccia	Repor tamanho de letra da interface
+opt.reset_editor_font_size	Reset editor font size	重置编辑区字体大小	編集フォントサイズをリセット	편집기 글꼴 크기 초기화	Editor-Schriftgröße zurücksetzen	Restablecer tamaño de fuente del editor	Réinitialiser la taille de police de l’éditeur	Ripristina dimensione carattere dell’editor	Repor tamanho de letra do editor
 opt.editor_font	Editor font:	编辑区字体：	編集フォント：	편집기 글꼴:	Editor-Schriftart:	Fuente del editor:	Police de l'éditeur :	Carattere dell'editor:	Tipo de letra do editor:
 opt.ui_font	Interface font:	界面字体：	UI フォント：	인터페이스 글꼴:	Oberflächen-Schriftart:	Fuente de la interfaz:	Police de l'interface :	Carattere dell'interfaccia:	Tipo de letra da interface:
 opt.ui_font_auto	Automatic (default)	自动（默认）	自動（既定）	자동(기본)	Automatisch (Standard)	Automática (predeterminada)	Automatique (par défaut)	Automatico (predefinito)	Automático (padrão)
@@ -414,10 +426,13 @@ opt.conflict	{q} is also assigned to “{n}”	{q} 也指派给「{n}」	{q} は
 opt.spell_lang	Dictionary language:	字典语言：	辞書の言語：	사전 언어:	Wörterbuchsprache:	Idioma del diccionario:	Langue du dictionnaire :	Lingua del dizionario:	Idioma do dicionário:
 opt.dict_dir	Put other Hunspell dictionaries (.aff and .dic) in: {q}	可将其他语言的 Hunspell 字典（.aff 与 .dic）放到：{q}	他の言語の Hunspell 辞書（.aff と .dic）を次に置けます：{q}	다른 언어의 Hunspell 사전(.aff, .dic)을 여기에 두세요: {q}	Weitere Hunspell-Wörterbücher (.aff und .dic) hier ablegen: {q}	Puede colocar otros diccionarios Hunspell (.aff y .dic) en: {q}	Placez d'autres dictionnaires Hunspell (.aff et .dic) dans : {q}	Puoi mettere altri dizionari Hunspell (.aff e .dic) in: {q}	Pode colocar outros dicionários Hunspell (.aff e .dic) em: {q}
 opt.personal	Personal dictionary:	个人字典：	ユーザー辞書：	개인 사전:	Persönliches Wörterbuch:	Diccionario personal:	Dictionnaire personnel :	Dizionario personale:	Dicionário pessoal:
-opt.history_ask	Clear recent files, search and replace history, folder history, and caret positions?	要清除最近使用的文件、搜索与替换记录、文件夹记录与光标位置记录吗？	最近使ったファイル、検索と置換、フォルダー、カーソル位置の履歴を消去しますか？	최근 파일, 찾기/바꾸기, 폴더, 커서 위치 기록을 지울까요?	Zuletzt verwendete Dateien, Suchen/Ersetzen, Ordner und Cursorpositionen löschen?	¿Borrar archivos recientes, búsquedas, reemplazos, carpetas y posiciones del cursor?	Effacer les fichiers récents, recherches, remplacements, dossiers et positions du curseur ?	Cancellare file recenti, ricerche, sostituzioni, cartelle e posizioni del cursore?	Limpar ficheiros recentes, pesquisas, substituições, pastas e posições do cursor?
+hist.ask	Clear the following history?	要清除以下历史记录吗？	次の履歴を消去しますか？	다음 기록을 지울까요?	Folgenden Verlauf löschen?	¿Borrar el siguiente historial?	Effacer l'historique suivant ?	Cancellare la cronologia seguente?	Limpar o histórico seguinte?
+hist.finds	Search and replace	查找与替换	検索と置換	찾기 및 바꾸기	Suchen und Ersetzen	Buscar y reemplazar	Recherche et remplacement	Cerca e sostituisci	Procurar e substituir
+hist.dirs	Folders	文件夹	フォルダー	폴더	Ordner	Carpetas	Dossiers	Cartelle	Pastas
+hist.carets	Caret positions	光标位置	カーソル位置	커서 위치	Cursorpositionen	Posiciones del cursor	Positions du curseur	Posizioni del cursore	Posições do cursor
+hist.empty	There is no history to clear.	没有可清除的历史记录。	消去する履歴はありません。	지울 기록이 없습니다.	Es gibt keinen Verlauf zum Löschen.	No hay historial que borrar.	Il n'y a aucun historique à effacer.	Non c'è cronologia da cancellare.	Não há histórico para limpar.
 opt.clear	Clear	清除	消去	지우기	Löschen	Borrar	Effacer	Cancella	Limpar
 font.filter	Filter:	筛选：	絞り込み：	필터:	Filter:	Filtro:	Filtre :	Filtro:	Filtro:
-font.auto	(Automatic monospace font)	（自动选择等宽字体）	（等幅フォントを自動選択）	(고정폭 글꼴 자동 선택)	(Automatische dicktengleiche Schrift)	(Fuente monoespaciada automática)	(Police à chasse fixe automatique)	(Carattere a spaziatura fissa automatico)	(Tipo monoespaçado automático)
 font.size	Size:	大小：	サイズ：	크기:	Größe:	Tamaño:	Taille :	Dimensione:	Tamanho:
 font.cjk	Chinese, Japanese, and Korean characters missing from the font are filled from a system CJK font. Turn off fixed-width mode for proportional fonts.	中文、日文等字符若字体中没有，会自动以系统的 CJK 字体补字。比例字体请搭配关闭「等宽模式」。	フォントにない中日韓の文字はシステムの CJK フォントで補います。プロポーショナルフォントでは等幅モードをオフにしてください。	글꼴에 없는 한중일 문자는 시스템 CJK 글꼴로 채웁니다. 비례 글꼴은 고정폭 모드를 끄세요.	Fehlende CJK-Zeichen werden mit einer Systemschrift ergänzt. Für Proportionalschriften die feste Breite ausschalten.	Los caracteres CJK que falten se toman de una fuente del sistema. Desactive el ancho fijo con fuentes proporcionales.	Les caractères CJK absents sont complétés par une police système. Désactivez la largeur fixe pour une police proportionnelle.	I caratteri CJK mancanti usano un font di sistema. Disattiva la larghezza fissa con font proporzionali.	Caracteres CJK em falta usam um tipo de letra do sistema. Desative a largura fixa com tipos proporcionais.
 font.none	No matching fonts	没有符合的字体	一致するフォントがありません	일치하는 글꼴이 없습니다	Keine passenden Schriften	No hay fuentes que coincidan	Aucune police correspondante	Nessun carattere corrispondente	Nenhum tipo de letra correspondente
@@ -440,6 +455,8 @@ width.digits	Digits	数字	数字	숫자	Ziffern	Dígitos	Chiffres	Cifre	Dígito
 width.symbols	Symbols	符号	記号	기호	Symbole	Símbolos	Symboles	Simboli	Símbolos
 width.space	Spaces	空格	空白	공백	Leerzeichen	Espacios	Espaces	Spazi	Espaços
 width.katakana	Japanese katakana	日文片假名	カタカナ	일본어 가타카나	Japanisches Katakana	Katakana japonés	Katakana japonais	Katakana giapponese	Katakana japonês
+width.scope_all	Nothing is selected: the whole document will be converted.	未选择文字，将转换整个文件。	テキストが選択されていません。文書全体を変換します。	선택한 텍스트가 없어 문서 전체를 변환합니다.	Nichts ausgewählt: Das ganze Dokument wird umgewandelt.	No hay texto seleccionado: se convertirá todo el documento.	Aucun texte sélectionné : tout le document sera converti.	Nessun testo selezionato: verrà convertito l'intero documento.	Nenhum texto selecionado: todo o documento será convertido.
+width.scope_selection	The selected text will be converted.	将转换选择的文字。	選択したテキストを変換します。	선택한 텍스트를 변환합니다.	Der ausgewählte Text wird umgewandelt.	Se convertirá el texto seleccionado.	Le texte sélectionné sera converti.	Verrà convertito il testo selezionato.	O texto selecionado será convertido.
 zoom.out	Zoom Out	缩小字体	縮小	축소	Verkleinern	Alejar	Zoom arrière	Riduci	Reduzir
 zoom.in	Zoom In	放大字体	拡大	확대	Vergrößern	Acercar	Zoom avant	Ingrandisci	Ampliar
 num.initial	Initial value:	起始值：	開始値：	시작 값:	Startwert:	Valor inicial:	Valeur initiale :	Valore iniziale:	Valor inicial:
@@ -475,8 +492,6 @@ fif.warn	Replacing in files that are not open writes to disk and cannot be undon
 fif.find_all	Find All	全部查找	すべて検索	모두 찾기	Alle suchen	Buscar todo	Tout rechercher	Trova tutto	Localizar tudo
 macro.hint	A macro is a JSON list of steps (produced by Start Recording, then edited here):	宏为 JSON 格式的步骤清单（可由「开始录制」产生后在此修改）：	マクロは JSON 形式の手順です（「記録開始」で作り、ここで編集できます）：	매크로는 JSON 단계 목록입니다(기록 시작으로 만든 뒤 여기서 고칠 수 있습니다):	Ein Makro ist eine JSON-Liste von Schritten (über Aufzeichnung erzeugen und hier bearbeiten):	Una macro es una lista JSON de pasos (créela grabando y edítela aquí):	Une macro est une liste JSON d'étapes (produite par l'enregistrement, puis modifiée ici) :	Una macro è un elenco JSON di passi (creato registrando, poi modificato qui):	Uma macro é uma lista JSON de passos (criada ao gravar e editada aqui):
 macro.run	Run	运行	実行	실행	Ausführen	Ejecutar	Exécuter	Esegui	Executar
-hl.light	Light theme:	浅色主题：	ライトテーマ：	밝은 테마:	Helles Design:	Tema claro:	Thème clair :	Tema chiaro:	Tema claro:
-hl.dark	Dark theme:	深色主题：	ダークテーマ：	어두운 테마:	Dunkles Design:	Tema oscuro:	Thème sombre :	Tema scuro:	Tema escuro:
 fmt.options	AStyle command-line options:	AStyle 命令行选项：	AStyle のコマンドラインオプション：	AStyle 명령줄 옵션:	AStyle-Befehlszeilenoptionen:	Opciones de línea de comandos de AStyle:	Options de ligne de commande AStyle :	Opzioni della riga di comando di AStyle:	Opções da linha de comandos do AStyle:
 fmt.hint	The astyle program must be installed. See https://astyle.sourceforge.net/astyle.html	需要系统已安装 astyle 执行档。选项说明请见 https://astyle.sourceforge.net/astyle.html	astyle 実行ファイルが必要です。説明は https://astyle.sourceforge.net/astyle.html	astyle 실행 파일이 설치되어 있어야 합니다. https://astyle.sourceforge.net/astyle.html	Das Programm astyle muss installiert sein. Siehe https://astyle.sourceforge.net/astyle.html	Debe estar instalado astyle. Véase https://astyle.sourceforge.net/astyle.html	Le programme astyle doit être installé. Voir https://astyle.sourceforge.net/astyle.html	Il programma astyle deve essere installato. Vedi https://astyle.sourceforge.net/astyle.html	O programa astyle tem de estar instalado. Ver https://astyle.sourceforge.net/astyle.html
 msg.history_cleared	History cleared	已清除历史记录	履歴を消去しました	기록을 지웠습니다	Verlauf gelöscht	Historial borrado	Historique effacé	Cronologia cancellata	Histórico limpo
@@ -558,6 +573,7 @@ md.mermaid_error	Mermaid syntax error at line {n}, column {q}: 	Mermaid 语法�
 opt.sec.appearance	Appearance	外观	外観	모양	Darstellung	Apariencia	Apparence	Aspetto	Aparência
 opt.sec.open	Opening Files	打开文件	ファイルを開く	파일 열기	Dateien öffnen	Abrir archivos	Ouverture des fichiers	Apertura dei file	Abrir arquivos
 opt.sec.session	Session and Saving	会话与保存	セッションと保存	세션 및 저장	Sitzung und Speichern	Sesión y guardado	Session et enregistrement	Sessione e salvataggio	Sessão e salvamento
+opt.sec.new_defaults	Defaults for New Documents	新文件默认值	新規文書の既定値	새 문서 기본값	Standardwerte für neue Dokumente	Valores predeterminados de documentos nuevos	Valeurs par défaut des nouveaux documents	Valori predefiniti dei nuovi documenti	Padrões para novos documentos
 opt.sec.search	Search	搜索	検索	검색	Suche	Búsqueda	Recherche	Ricerca	Pesquisa
 opt.sec.layout	Layout and Indentation	排版与缩进	レイアウトとインデント	레이아웃 및 들여쓰기	Layout und Einrückung	Diseño y sangría	Mise en page et indentation	Layout e rientro	Layout e recuo
 opt.sec.typing	Typing	输入	入力	입력	Eingabe	Escritura	Saisie	Digitazione	Digitação
@@ -579,6 +595,7 @@ status.options_open	Close the Options dialog first	请先关闭选项对话框	�
 num.base	Base:	进制：	基数：	진법:	Basis:	Base:	Base :	Base:	Base:
 num.align	Alignment:	对齐：	配置：	정렬:	Ausrichtung:	Alineación:	Alignement :	Allineamento:	Alinhamento:
 sort.order	Order:	顺序：	順序：	순서:	Reihenfolge:	Orden:	Ordre :	Ordine:	Ordem:
+fif.what	What to Search	搜索内容	検索内容	검색 내용	Suchbegriff	Qué buscar	Recherche	Cosa cercare	O que pesquisar
 fif.scope	Where to Search	搜索范围	検索範囲	검색 범위	Suchbereich	Ámbito de búsqueda	Portée de la recherche	Ambito di ricerca	Escopo da pesquisa
 fif.match	Matching	匹配方式	照合方法	일치 방법	Abgleich	Coincidencia	Correspondance	Corrispondenza	Correspondência
 fif.whole_word	Whole words only	全字匹配	単語単位で検索	단어 단위로	Nur ganze Wörter	Solo palabras completas	Mots entiers uniquement	Solo parole intere	Somente palavras inteiras
@@ -774,3 +791,11 @@ cmp.no_tabs	No open files	没有已打开的文件	開いているファイル�
 cmp.ignore_ws	Ignore whitespace differences (spaces / tabs)	忽略空白字符差异（空格／Tab）	空白文字の違いを無視（スペース／タブ）	공백 차이 무시(공백 / 탭)	Leerraum-Unterschiede ignorieren (Leerzeichen / Tabs)	Ignorar diferencias de espacios (espacios / tabulaciones)	Ignorer les différences d'espaces (espaces / tabulations)	Ignora differenze di spazi (spazi / tabulazioni)	Ignorar diferenças de espaço (espaços / tabulações)
 cmp.merge_changed	The difference changed; check it before merging	差异已变更，请确认后再合并	差分が変わりました。確認してからマージしてください	차이가 바뀌었습니다. 확인한 뒤 병합하세요	Der Unterschied hat sich geändert; vor dem Übernehmen prüfen	La diferencia cambió; revísela antes de combinar	La différence a changé ; vérifiez-la avant de fusionner	La differenza è cambiata; controllala prima di unire	A diferença mudou; confira antes de mesclar
 cmp.merge_selected	A difference in view is selected; press again to merge it	已选取画面中的差异，再按一次即可合并	表示中の差分を選択しました。もう一度押すとマージします	화면의 차이를 선택했습니다. 다시 누르면 병합합니다	Ein sichtbarer Unterschied ist ausgewählt; zum Übernehmen erneut drücken	Se seleccionó una diferencia visible; pulse de nuevo para combinarla	Une différence visible est sélectionnée ; appuyez de nouveau pour la fusionner	È selezionata una differenza visibile; premi di nuovo per unirla	Uma diferença visível foi selecionada; pressione de novo para mesclá-la
+print.left	Left	左	左	왼쪽	Links	Izquierda	Gauche	Sinistra	Esquerda
+print.center	Center	中	中央	가운데	Mitte	Centro	Centre	Centro	Centro
+print.right	Right	右	右	오른쪽	Rechts	Derecha	Droite	Destra	Direita
+cmp.files	Files	文件	ファイル	파일	Dateien	Archivos	Fichiers	File	Arquivos
+num.values	Numbers	数字	数値	숫자	Zahlen	Números	Nombres	Numeri	Números
+num.prefix	Prefix	前缀	接頭辞	접두사	Präfix	Prefijo	Préfixe	Prefisso	Prefixo
+num.suffix	Suffix	后缀	接尾辞	접미사	Suffix	Sufijo	Suffixe	Suffisso	Sufixo
+wc.kinds	Character types	字符组成	文字の内訳	문자 구성	Zeichenarten	Tipos de caracteres	Types de caractères	Tipi di caratteri	Tipos de caracteres

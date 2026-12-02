@@ -1,0 +1,74 @@
+{
+  "$schema": "../../docs/theme.schema.json",
+  "name": "Solarized Bordered",
+  "light": {
+    "panel": [238, 232, 213],
+    "window": [253, 246, 227],
+    "text": [88, 110, 117],
+    "selection": [199, 219, 223],
+    "border": [221, 216, 199]
+  },
+  "dark": {
+    "panel": [7, 54, 66],
+    "window": [0, 43, 54],
+    "text": [147, 161, 161],
+    "selection": [10, 67, 93],
+    "border": [32, 79, 95]
+  },
+  "syntax": {
+    "light": {
+      "foreground": [84, 105, 112],
+      "background": [238, 232, 213],
+      "tokens": {
+        "attribute": [72, 111, 114],
+        "boolean": [97, 107, 101],
+        "comment": [88, 108, 115],
+        "constant": [126, 85, 175],
+        "emphasis": [76, 111, 108],
+        "emphasis.strong": [78, 109, 125],
+        "function": [89, 104, 143],
+        "keyword": [78, 109, 125],
+        "link_uri": [81, 101, 172],
+        "number": [97, 107, 101],
+        "operator": [87, 108, 115],
+        "property": [72, 111, 114],
+        "punctuation": [88, 108, 115],
+        "string": [76, 111, 108],
+        "string.escape": [97, 107, 101],
+        "string.regex": [169, 75, 78],
+        "string.special": [86, 109, 105],
+        "tag": [78, 109, 125],
+        "title": [126, 85, 175],
+        "type": [81, 101, 172],
+        "variable": [84, 105, 112]
+      }
+    },
+    "dark": {
+      "foreground": [147, 161, 161],
+      "background": [7, 54, 66],
+      "tokens": {
+        "attribute": [79, 209, 188],
+        "boolean": [232, 176, 75],
+        "comment": [140, 156, 156],
+        "constant": [192, 140, 240],
+        "emphasis": [76, 195, 138],
+        "emphasis.strong": [125, 157, 171],
+        "function": [139, 151, 195],
+        "keyword": [125, 157, 171],
+        "link_uri": [140, 158, 255],
+        "number": [232, 176, 75],
+        "operator": [139, 155, 157],
+        "property": [79, 209, 188],
+        "punctuation": [140, 155, 156],
+        "string": [76, 195, 138],
+        "string.escape": [232, 176, 75],
+        "string.regex": [242, 112, 106],
+        "string.special": [146, 186, 110],
+        "tag": [125, 157, 171],
+        "title": [192, 140, 240],
+        "type": [140, 158, 255],
+        "variable": [147, 161, 161]
+      }
+    }
+  }
+}

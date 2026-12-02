@@ -71,9 +71,7 @@ pub(super) fn text(
     let vis = view.visible_rows;
     let colors = syntax::theme_colors(env.theme_name, env.is_dark);
     let visuals = ui.visuals().clone();
-    // 暗色模式下編輯區與其他面板共用同一底色：語法主題自帶的灰藍底（如 base16-ocean 的
-    // #2B303B）在整體深色介面中顯得灰蒙蒙；淺色主題本身已是白底，維持主題原色不動。
-    let bg = if env.is_dark { visuals.panel_fill } else { rgb(colors.background) };
+    let bg = super::text_background(&visuals, env.theme_name, colors.background);
     let fg = rgb(colors.foreground);
     let sel_color = colors
         .selection
@@ -92,11 +90,7 @@ pub(super) fn text(
     // ── 繪製 ──
     let painter = ui.painter_at(full);
     painter.rect_filled(full, CornerRadius::ZERO, bg);
-    let gutter_bg = if env.is_dark {
-        bg.gamma_multiply(0.8)
-    } else {
-        Color32::from_gray(240)
-    };
+    let gutter_bg = super::gutter_background(env.is_dark, bg, fg);
     painter.rect_filled(
         Rect::from_min_max(
             full.min,
@@ -554,7 +548,7 @@ pub(super) fn text(
                 if settings.show_line_numbers {
                     let num_color = if line == sel.head.line { fg } else { faint };
                     painter.text(
-                        Pos2::new(full.left() + mark_w + num_w - 6.0, text_y),
+                        Pos2::new(full.left() + mark_w + num_w - 4.0, text_y),
                         Align2::RIGHT_TOP,
                         (line + 1).to_string(),
                         lay.font.clone(),
@@ -563,7 +557,7 @@ pub(super) fn text(
                 }
                 if settings.show_bookmarks && ed.bookmarks.contains(&line) {
                     painter.circle_filled(
-                        Pos2::new(full.left() + mark_w / 2.0 + 1.0, y + lay.row_h / 2.0),
+                        Pos2::new(full.left() + mark_w / 2.0, y + lay.row_h / 2.0),
                         (lay.row_h * 0.22).min(5.0),
                         Color32::from_rgb(60, 120, 230),
                     );
@@ -590,7 +584,11 @@ pub(super) fn text(
                             Pos2::new(cx, cy + s * 0.85),
                         ]
                     };
-                    painter.add(egui::Shape::convex_polygon(points, marker_color, Stroke::NONE));
+                    painter.add(egui::Shape::convex_polygon(
+                        points,
+                        marker_color,
+                        Stroke::NONE,
+                    ));
                 }
             }
 
@@ -700,15 +698,16 @@ pub(super) fn text(
 
     // 尺標
     if settings.show_ruler {
+        // The band spans the full width, over the scroll bar column too; ticks stay over the text.
         let r = Rect::from_min_max(
             Pos2::new(full.left(), full.top()),
-            Pos2::new(text_rect.right(), text_rect.top()),
+            Pos2::new(full.right(), text_rect.top()),
         );
         painter.rect_filled(r, CornerRadius::ZERO, gutter_bg);
         painter.hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, faint));
         let rp = painter.with_clip_rect(Rect::from_min_max(
             Pos2::new(text_rect.left(), r.top()),
-            r.max,
+            Pos2::new(text_rect.right(), r.bottom()),
         ));
         let first_col = (view.scroll_x / widths.cell_w).floor() as usize;
         let cols = (text_rect.width() / widths.cell_w).ceil() as usize + 1;
@@ -772,9 +771,15 @@ pub(super) fn scrollbars(
         .is_some_and(|p| frame.full.contains(p));
     let v_bar = frame.vbar_resp.hovered() || frame.vbar_resp.dragged();
     let h_bar = frame.hbar_resp.hovered() || frame.hbar_resp.dragged();
-    let v_t = ui.ctx().animate_bool_responsive(frame.id.with("vbar_hover"), v_bar);
-    let h_t = ui.ctx().animate_bool_responsive(frame.id.with("hbar_hover"), h_bar);
-    let outer_t = ui.ctx().animate_bool_responsive(frame.id.with("outer_hover"), outer_hover);
+    let v_t = ui
+        .ctx()
+        .animate_bool_responsive(frame.id.with("vbar_hover"), v_bar);
+    let h_t = ui
+        .ctx()
+        .animate_bool_responsive(frame.id.with("hbar_hover"), h_bar);
+    let outer_t = ui
+        .ctx()
+        .animate_bool_responsive(frame.id.with("outer_hover"), outer_hover);
     if (v_t <= 0.0 && h_t <= 0.0) && outer_t <= 0.0 {
         return;
     }
@@ -787,11 +792,15 @@ pub(super) fn scrollbars(
     // 內容沒有溢出（滑塊佔滿全條）時不顯示該方向的滾動條
     let v_overflow = v_thumb.height() < frame.vbar.height() - 2.0;
     // 豎向：寬度上限與 egui 相同（bar_width 10px），只扣靠邊一側的 bar_inner_margin（4px）
-    let v_width = lerp(style.floating_width..=style.bar_width, v_t).min((frame.vbar.width() - margin).max(1.0));
+    let v_width = lerp(style.floating_width..=style.bar_width, v_t)
+        .min((frame.vbar.width() - margin).max(1.0));
     let v_handle_opacity = if v_bar {
         style.interact_handle_opacity
     } else {
-        lerp(style.dormant_handle_opacity..=style.active_handle_opacity, outer_t)
+        lerp(
+            style.dormant_handle_opacity..=style.active_handle_opacity,
+            outer_t,
+        )
     };
     let v_bg_opacity = if v_bar {
         style.interact_background_opacity
@@ -819,11 +828,15 @@ pub(super) fn scrollbars(
     if let Some(bar) = horizontal
         && bar.max_scroll > 0.5
     {
-        let h_width = lerp(style.floating_width..=style.bar_width, h_t).min(bar.track.height().max(1.0));
+        let h_width =
+            lerp(style.floating_width..=style.bar_width, h_t).min(bar.track.height().max(1.0));
         let h_handle_opacity = if h_bar {
             style.interact_handle_opacity
         } else {
-            lerp(style.dormant_handle_opacity..=style.active_handle_opacity, outer_t)
+            lerp(
+                style.dormant_handle_opacity..=style.active_handle_opacity,
+                outer_t,
+            )
         };
         let h_bg_opacity = if h_bar {
             style.interact_background_opacity

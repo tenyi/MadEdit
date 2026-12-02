@@ -1,0 +1,74 @@
+{
+  "$schema": "../../docs/theme.schema.json",
+  "name": "Eldritch Abyss",
+  "light": {
+    "panel": [226, 230, 232],
+    "window": [240, 243, 244],
+    "text": [30, 32, 41],
+    "selection": [243, 205, 229],
+    "border": [226, 230, 232]
+  },
+  "dark": {
+    "panel": [37, 39, 56],
+    "window": [23, 25, 40],
+    "text": [216, 230, 230],
+    "selection": [29, 70, 63],
+    "border": [37, 39, 56]
+  },
+  "syntax": {
+    "light": {
+      "foreground": [30, 32, 41],
+      "background": [240, 243, 244],
+      "tokens": {
+        "attribute": [17, 124, 112],
+        "boolean": [149, 101, 33],
+        "comment": [108, 111, 117],
+        "constant": [142, 78, 198],
+        "emphasis": [31, 125, 76],
+        "emphasis.strong": [178, 72, 135],
+        "function": [163, 75, 169],
+        "keyword": [178, 72, 135],
+        "link_uri": [78, 98, 224],
+        "number": [149, 101, 33],
+        "operator": [121, 106, 121],
+        "property": [17, 124, 112],
+        "punctuation": [85, 87, 94],
+        "string": [31, 125, 76],
+        "string.escape": [149, 101, 33],
+        "string.regex": [201, 57, 58],
+        "string.special": [89, 120, 57],
+        "tag": [178, 72, 135],
+        "title": [142, 78, 198],
+        "type": [78, 98, 224],
+        "variable": [30, 32, 41]
+      }
+    },
+    "dark": {
+      "foreground": [216, 230, 230],
+      "background": [23, 25, 40],
+      "tokens": {
+        "attribute": [79, 209, 188],
+        "boolean": [232, 176, 75],
+        "comment": [122, 131, 138],
+        "constant": [192, 140, 240],
+        "emphasis": [76, 195, 138],
+        "emphasis.strong": [45, 204, 130],
+        "function": [133, 166, 196],
+        "keyword": [45, 204, 130],
+        "link_uri": [140, 158, 255],
+        "number": [232, 176, 75],
+        "operator": [113, 142, 138],
+        "property": [79, 209, 188],
+        "punctuation": [166, 177, 181],
+        "string": [76, 195, 138],
+        "string.escape": [232, 176, 75],
+        "string.regex": [242, 112, 106],
+        "string.special": [146, 186, 110],
+        "tag": [45, 204, 130],
+        "title": [192, 140, 240],
+        "type": [140, 158, 255],
+        "variable": [216, 230, 230]
+      }
+    }
+  }
+}

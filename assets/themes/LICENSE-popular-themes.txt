@@ -1,0 +1,30 @@
+The palettes of dracula.json, github.json, gruvbox.json and one.json, and the syntax colors of
+catppuccin-mocha.json, nord.json, solarized.json and tokyo-night.json, come from these works, each
+under the MIT License below:
+
+- dracula.json: Dracula (https://draculatheme.com), Copyright (c) 2016 Dracula Theme
+- github.json: primer/github-vscode-theme, Copyright (c) 2020 Primer
+- gruvbox.json: morhetz/gruvbox, Copyright (c) Pavel Pertsev (morhetz), under the MIT/X11 License
+- one.json: Atom's one-light-syntax and one-dark-syntax, Copyright (c) 2011-2022 GitHub Inc.
+- catppuccin-mocha.json: Catppuccin (https://catppuccin.com), Copyright (c) 2021 Catppuccin
+- nord.json: Nord (https://www.nordtheme.com), Copyright (c) 2016-present Sven Greb
+- solarized.json: Solarized (https://ethanschoonover.com/solarized), Copyright (c) 2011 Ethan
+  Schoonover
+- tokyo-night.json: enkia/tokyo-night-vscode-theme, Copyright (c) 2018-present Enkia
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without restriction,
+including without limitation the rights to use, copy, modify, merge, publish, distribute,
+sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or
+substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
+NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT
+OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

@@ -21,11 +21,44 @@ macro_rules! icon_table {
 }
 
 icon_table!(
-    "new", "fileopen", "filesave", "saveall", "fileclose", "closeall", "print", "undo", "redo", "cut", "copy",
-    "paste", "indent", "unindent", "comment", "uncomment", "find", "findnext", "findprev", "replace",
-    "goposition", "nowrap", "wrapbywin", "wrapbycol", "textmode", "columnmode", "hexmode", "bookmark_toggle",
-    "bookmark_next", "bookmark_prev", "bookmark_clear", "preview", "encoding", "syntax", "reload", "quit",
-    "help", "down",
+    "new",
+    "fileopen",
+    "filesave",
+    "saveall",
+    "fileclose",
+    "closeall",
+    "print",
+    "undo",
+    "redo",
+    "cut",
+    "copy",
+    "paste",
+    "indent",
+    "unindent",
+    "comment",
+    "uncomment",
+    "find",
+    "findnext",
+    "findprev",
+    "replace",
+    "goposition",
+    "nowrap",
+    "wrapbywin",
+    "wrapbycol",
+    "textmode",
+    "columnmode",
+    "hexmode",
+    "bookmark_toggle",
+    "bookmark_next",
+    "bookmark_prev",
+    "bookmark_clear",
+    "preview",
+    "encoding",
+    "syntax",
+    "reload",
+    "quit",
+    "help",
+    "down",
 );
 
 /// Pixels darker than this relative luminance have less than about 3:1 contrast against the
@@ -39,7 +72,11 @@ const LIGHT_FILL_LUMINANCE: f32 = 0.35;
 pub fn luminance(r: u8, g: u8, b: u8) -> f32 {
     let lin = |c: u8| {
         let c = c as f32 / 255.0;
-        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
     };
     0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
 }
@@ -77,7 +114,13 @@ fn silhouette_dark_pixels(img: &RgbaImage) -> Vec<bool> {
         out
     };
     let touches_outside = |x: u32, y: u32| {
-        x == 0 || y == 0 || x == w - 1 || y == h - 1 || neighbours(x, y).into_iter().any(|(nx, ny)| !opaque(img, nx, ny))
+        x == 0
+            || y == 0
+            || x == w - 1
+            || y == h - 1
+            || neighbours(x, y)
+                .into_iter()
+                .any(|(nx, ny)| !opaque(img, nx, ny))
     };
     let on_light_fill = |x: u32, y: u32| {
         neighbours(x, y).into_iter().any(|(nx, ny)| {
@@ -137,7 +180,11 @@ fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
         return (0.0, 0.0, l);
     }
     let d = max - min;
-    let s = if l > 0.5 { d / (2.0 - max - min) } else { d / (max + min) };
+    let s = if l > 0.5 {
+        d / (2.0 - max - min)
+    } else {
+        d / (max + min)
+    };
     let h = if max == r {
         (g - b) / d + if g < b { 6.0 } else { 0.0 }
     } else if max == g {
@@ -153,7 +200,11 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [u8; 3] {
     if s == 0.0 {
         return [to_u8(l); 3];
     }
-    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
+    let q = if l < 0.5 {
+        l * (1.0 + s)
+    } else {
+        l + s - l * s
+    };
     let p = 2.0 * l - q;
     let hue = |mut t: f32| {
         if t < 0.0 {
@@ -172,7 +223,11 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [u8; 3] {
             p
         }
     };
-    [to_u8(hue(h + 1.0 / 3.0)), to_u8(hue(h)), to_u8(hue(h - 1.0 / 3.0))]
+    [
+        to_u8(hue(h + 1.0 / 3.0)),
+        to_u8(hue(h)),
+        to_u8(hue(h - 1.0 / 3.0)),
+    ]
 }
 
 /// Decodes an embedded icon.
@@ -214,15 +269,21 @@ mod tests {
                 };
                 if touches_outside {
                     edge += 1;
-                    let near = (x.saturating_sub(radius)..=(x + radius).min(w - 1))
-                        .any(|nx| (y.saturating_sub(radius)..=(y + radius).min(h - 1)).any(|ny| stands_out(nx, ny)));
+                    let near = (x.saturating_sub(radius)..=(x + radius).min(w - 1)).any(|nx| {
+                        (y.saturating_sub(radius)..=(y + radius).min(h - 1))
+                            .any(|ny| stands_out(nx, ny))
+                    });
                     if near {
                         visible += 1;
                     }
                 }
             }
         }
-        if edge == 0 { 1.0 } else { visible as f32 / edge as f32 }
+        if edge == 0 {
+            1.0
+        } else {
+            visible as f32 / edge as f32
+        }
     }
 
     /// Share of the icon's opaque pixels that sit in a solid patch blending into the panel:
@@ -249,7 +310,11 @@ mod tests {
                 }
             }
         }
-        if total == 0 { 0.0 } else { hidden as f32 / total as f32 }
+        if total == 0 {
+            0.0
+        } else {
+            hidden as f32 / total as f32
+        }
     }
 
     /// The light theme shows the original art, whose bevelled icons (Indent, Comment) have a
@@ -265,10 +330,16 @@ mod tests {
             let dark = visible_outline(&dark_img, DARK_BG, 1);
             let mass = hidden_mass(&dark_img, DARK_BG);
             if light < 0.6 || dark < 0.9 || mass > 0.02 {
-                failures.push(format!("{name}: light {light:.2}, dark {dark:.2}, hidden on dark {mass:.2}"));
+                failures.push(format!(
+                    "{name}: light {light:.2}, dark {dark:.2}, hidden on dark {mass:.2}"
+                ));
             }
         }
-        assert!(failures.is_empty(), "icons that are hard to see:\n{}", failures.join("\n"));
+        assert!(
+            failures.is_empty(),
+            "icons that are hard to see:\n{}",
+            failures.join("\n")
+        );
     }
 
     /// The checks must catch the original problem: the black binoculars vanish on dark, both
@@ -278,7 +349,11 @@ mod tests {
         let (_, bytes) = ICONS.iter().find(|(n, _)| *n == "find").unwrap();
         let img = decode(bytes).unwrap();
         assert!(visible_outline(&img, DARK_BG, 1) < 0.5);
-        assert!(hidden_mass(&img, DARK_BG) > 0.1, "{}", hidden_mass(&img, DARK_BG));
+        assert!(
+            hidden_mass(&img, DARK_BG) > 0.1,
+            "{}",
+            hidden_mass(&img, DARK_BG)
+        );
     }
 
     #[test]
@@ -288,13 +363,32 @@ mod tests {
         for y in 1..6 {
             for x in 1..6 {
                 let edge = x == 1 || y == 1 || x == 5 || y == 5;
-                img.put_pixel(x, y, if edge { image::Rgba([0, 0, 0, 255]) } else { image::Rgba([255, 255, 255, 255]) });
+                img.put_pixel(
+                    x,
+                    y,
+                    if edge {
+                        image::Rgba([0, 0, 0, 255])
+                    } else {
+                        image::Rgba([255, 255, 255, 255])
+                    },
+                );
             }
         }
         img.put_pixel(3, 3, image::Rgba([0, 0, 0, 255]));
         let dark = dark_variant(&img);
-        assert!(luminance(dark.get_pixel(1, 1)[0], dark.get_pixel(1, 1)[1], dark.get_pixel(1, 1)[2]) > 0.5, "outline is lightened");
-        assert_eq!(dark.get_pixel(3, 3).0, [0, 0, 0, 255], "enclosed text pixel keeps its color");
+        assert!(
+            luminance(
+                dark.get_pixel(1, 1)[0],
+                dark.get_pixel(1, 1)[1],
+                dark.get_pixel(1, 1)[2]
+            ) > 0.5,
+            "outline is lightened"
+        );
+        assert_eq!(
+            dark.get_pixel(3, 3).0,
+            [0, 0, 0, 255],
+            "enclosed text pixel keeps its color"
+        );
     }
 
     /// Writes a 2x montage of every icon on the light panel, on the dark panel as drawn before,
@@ -316,13 +410,18 @@ mod tests {
                     for px in 0..cell * scale {
                         let (ix, iy) = (px / scale, py / scale);
                         let mut c = image::Rgba([bg[0], bg[1], bg[2], 255]);
-                        if (2..2 + img.width()).contains(&ix) && (2..2 + img.height()).contains(&iy) {
+                        if (2..2 + img.width()).contains(&ix) && (2..2 + img.height()).contains(&iy)
+                        {
                             let p = img.get_pixel(ix - 2, iy - 2);
                             if p[3] >= 128 {
                                 c = image::Rgba([p[0], p[1], p[2], 255]);
                             }
                         }
-                        sheet.put_pixel(col as u32 * cell * scale + px, row as u32 * cell * scale + py, c);
+                        sheet.put_pixel(
+                            col as u32 * cell * scale + px,
+                            row as u32 * cell * scale + py,
+                            c,
+                        );
                     }
                 }
             }

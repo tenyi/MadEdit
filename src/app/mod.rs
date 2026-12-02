@@ -1,44 +1,46 @@
 //! egui 主程式：多文件分頁、選單、工具列、狀態列、對話框與快捷鍵派送
 
 mod actions;
-mod updates;
 pub mod commands;
 mod compare;
-mod i18n;
-mod icons;
 mod dialogs;
 mod explorer;
-mod shell_icons;mod favorites;
-mod form;
+mod favorites;
 mod find;
 mod findfiles;
 pub mod fonts;
+mod form;
 pub mod hexview;
+mod i18n;
+mod icons;
+mod imgpreview;
 mod macros;
-mod menus;
 mod mdmath;
 mod mdpreview;
+mod menus;
 mod preview;
 mod print;
-mod svgpreview;
-mod imgpreview;
 mod runner;
+mod shell_icons;
+mod svgpreview;
 #[cfg(windows)]
 mod titlebar;
+mod updates;
 
 /// Windows 自繪標題欄的應用程式圖示（egui 貼圖，從內嵌 PNG 載入一次後快取）。
 #[cfg(windows)]
 fn load_app_icon(ctx: &egui::Context) -> TextureHandle {
-    let img = image::load_from_memory(include_bytes!("../../assets/madedit-icon.png")).expect("app icon decodes");
+    let img = image::load_from_memory(include_bytes!("../../assets/madedit-icon.png"))
+        .expect("app icon decodes");
     let size = [img.width() as usize, img.height() as usize];
     let image = egui::ColorImage::from_rgba_unmultiplied(size, &img.to_rgba8());
     ctx.load_texture("madedit-app-icon", image, egui::TextureOptions::default())
 }
+#[cfg(test)]
+mod ui_tests;
 pub mod view;
 #[cfg(test)]
 mod visual_tests;
-#[cfg(test)]
-mod ui_tests;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -49,7 +51,10 @@ use crate::core::document::{Document, OpenOptions, SaveError};
 use crate::core::editor;
 use crate::core::encoding;
 use crate::core::model::{EditMode, NewLineFormat};
-use crate::core::settings::{SessionFile, Settings, SettingsLoadError, ThemeChoice};
+use crate::core::settings::{
+    DEFAULT_UI_FONT_SIZE, SessionFile, Settings, SettingsLoadError, ThemeChoice, ThemeColors,
+    theme_preset,
+};
 use crate::core::spell::SpellChecker;
 
 use commands::C;
@@ -78,7 +83,15 @@ pub struct Tab {
 
 impl Tab {
     fn new(doc: Document) -> Self {
-        Self { doc, view: ViewState::default(), hex: HexViewState::default(), disk_changed: false, md_preview: None, svg_preview: None, img_preview: None }
+        Self {
+            doc,
+            view: ViewState::default(),
+            hex: HexViewState::default(),
+            disk_changed: false,
+            md_preview: None,
+            svg_preview: None,
+            img_preview: None,
+        }
     }
 }
 
@@ -95,7 +108,12 @@ fn same_target(a: &Path, b: &Path) -> bool {
 pub(crate) fn is_raster_image_path(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
-        .map(|e| matches!(e.to_ascii_lowercase().as_str(), "bmp" | "jpg" | "jpeg" | "png" | "gif" | "webp"))
+        .map(|e| {
+            matches!(
+                e.to_ascii_lowercase().as_str(),
+                "bmp" | "jpg" | "jpeg" | "png" | "gif" | "webp"
+            )
+        })
         .unwrap_or(false)
 }
 
@@ -106,7 +124,11 @@ pub enum Confirm {
     /// 解碼有錯的文件仍要存檔
     SaveLossy { id: u64, path: Option<PathBuf> },
     /// 目前編碼無法表示部分字元：可改以 UTF-8 存檔
-    SaveUnmappable { id: u64, path: Option<PathBuf>, message: String },
+    SaveUnmappable {
+        id: u64,
+        path: Option<PathBuf>,
+        message: String,
+    },
     /// 磁碟上的檔案在開啟後被其他程式修改，仍要覆寫
     OverwriteExternal { id: u64, path: Option<PathBuf> },
     /// 重新載入會遺失未存檔修改
@@ -118,7 +140,19 @@ pub enum Confirm {
     /// A proportional editor font was picked while fixed-width mode is on: offer to turn it off.
     ProportionalFont,
     /// Tools > Compare Files with a file (`big`) over 10 MiB: compare anyway, in the background.
-    LargeCompare { paths: [PathBuf; 2], binary: bool, big: PathBuf },
+    LargeCompare {
+        paths: [PathBuf; 2],
+        binary: bool,
+        big: PathBuf,
+    },
+}
+
+#[derive(PartialEq)]
+struct ThemeStyle {
+    choice: ThemeChoice,
+    font_size: f32,
+    light: ThemeColors,
+    dark: ThemeColors,
 }
 
 pub struct App {
@@ -142,8 +176,11 @@ pub struct App {
     fonts: FontManager,
     /// 已套用的（編輯區字型、介面字型）設定值
     font_applied: Option<(String, String)>,
+    theme_applied: Option<ThemeStyle>,
     /// The editor font was replaced this frame; checked next frame, once the fonts are active.
     fonts_changed: bool,
+    /// The editor family (not just the interface font) changed with `fonts_changed`.
+    editor_font_changed: bool,
     widths: CharWidths,
     /// Toolbar icon textures: (light theme, dark theme). See `icons.rs`.
     icons: HashMap<&'static str, (TextureHandle, TextureHandle)>,
@@ -152,6 +189,8 @@ pub struct App {
     app_icon: Option<TextureHandle>,
     #[cfg(windows)]
     titlebar_installed: bool,
+    #[cfg(target_os = "macos")]
+    titlebar_tint: crate::macos::TitlebarTint,
     status: Option<(String, f64)>,
     find: FindBar,
     goto: GotoBar,
@@ -224,7 +263,11 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext, files: Vec<PathBuf>, screenshot: Option<PathBuf>) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext,
+        files: Vec<PathBuf>,
+        screenshot: Option<PathBuf>,
+    ) -> Self {
         // 自動化截圖以預設設定啟動，不還原或覆寫使用者的工作階段。
         let (settings, settings_error) = if screenshot.is_some() {
             (Settings::default(), None)
@@ -236,7 +279,13 @@ impl App {
 
     /// Builds the app from settings already loaded; tests start it from chosen settings here,
     /// since `Settings::load_checked` never reads a file under `cfg(test)`.
-    fn with_settings(cc: &eframe::CreationContext, files: Vec<PathBuf>, screenshot: Option<PathBuf>, settings: Settings, settings_error: Option<SettingsLoadError>) -> Self {
+    fn with_settings(
+        cc: &eframe::CreationContext,
+        files: Vec<PathBuf>,
+        screenshot: Option<PathBuf>,
+        settings: Settings,
+        settings_error: Option<SettingsLoadError>,
+    ) -> Self {
         #[cfg(target_os = "macos")]
         crate::macos::attach_context(&cc.egui_ctx);
         let auto_reload_was_on = settings.auto_reload_external;
@@ -257,13 +306,17 @@ impl App {
             prev_preview_tab: false,
             fonts: FontManager::new(),
             font_applied: None,
+            theme_applied: None,
             fonts_changed: false,
+            editor_font_changed: false,
             widths: CharWidths::default(),
             icons: HashMap::new(),
             #[cfg(windows)]
             app_icon: None,
             #[cfg(windows)]
             titlebar_installed: false,
+            #[cfg(target_os = "macos")]
+            titlebar_tint: crate::macos::TitlebarTint::default(),
             status: None,
             find: FindBar::default(),
             goto: GotoBar::default(),
@@ -289,7 +342,11 @@ impl App {
             auto_reload_was_on,
             allow_close: false,
             // 測試時不連接系統剪貼簿，避免結果受使用者剪貼簿內容影響或覆寫它
-            clipboard: if cfg!(test) { None } else { arboard::Clipboard::new().ok() },
+            clipboard: if cfg!(test) {
+                None
+            } else {
+                arboard::Clipboard::new().ok()
+            },
             screenshot: screenshot.map(|p| (p, 0)),
             shot_slot: Default::default(),
             pending: Vec::new(),
@@ -318,9 +375,7 @@ impl App {
         app.fonts.apply(&cc.egui_ctx, &fam, &ui_fam);
         app.font_applied = Some((fam, ui_fam));
         // 沿用上次的「輸出到檔案」勾選；以續寫模式開檔（失敗就靜默停用，不打擾啟動）
-        if app.settings.output_log_to_file
-            && app.runner.set_log_enabled_append(true).is_err()
-        {
+        if app.settings.output_log_to_file && app.runner.set_log_enabled_append(true).is_err() {
             app.runner.disable_log();
             app.settings.output_log_to_file = false;
         }
@@ -349,7 +404,10 @@ impl App {
         if let Some(err) = settings_error {
             let text = app.settings_error_text(&err);
             if app.confirm.is_none() {
-                app.confirm = Some(Confirm::Message { title: app.t("msg.settings_bad", "設定檔損毀").to_string(), text });
+                app.confirm = Some(Confirm::Message {
+                    title: app.t("msg.settings_bad", "設定檔損毀").to_string(),
+                    text,
+                });
             } else {
                 app.set_status(text);
             }
@@ -370,28 +428,53 @@ impl App {
 
     /// 空白替代文件；第一次需要時才建立，避免佔用第一個「未命名-N」的編號。
     fn empty_tab(&self) -> &Tab {
-        self.empty_tab.get_or_init(|| Tab::new(Document::new_untitled(encoding_rs::UTF_8, false, NewLineFormat::Unix, "Plain Text")))
+        self.empty_tab.get_or_init(|| {
+            Tab::new(Document::new_untitled(
+                encoding_rs::UTF_8,
+                false,
+                NewLineFormat::Unix,
+                "Plain Text",
+            ))
+        })
     }
 
     fn empty_tab_mut(&mut self) -> &mut Tab {
         if self.empty_tab.get().is_none() {
-            let _ = self.empty_tab.set(Tab::new(Document::new_untitled(encoding_rs::UTF_8, false, NewLineFormat::Unix, "Plain Text")));
+            let _ = self.empty_tab.set(Tab::new(Document::new_untitled(
+                encoding_rs::UTF_8,
+                false,
+                NewLineFormat::Unix,
+                "Plain Text",
+            )));
         }
-        self.empty_tab.get_mut().expect("empty_tab initialized above")
+        self.empty_tab
+            .get_mut()
+            .expect("empty_tab initialized above")
     }
 
     pub fn doc(&self) -> &Document {
-        self.tabs.get(self.active).map(|tab| &tab.doc).unwrap_or(&self.empty_tab().doc)
+        self.tabs
+            .get(self.active)
+            .map(|tab| &tab.doc)
+            .unwrap_or(&self.empty_tab().doc)
     }
 
     pub fn doc_mut(&mut self) -> &mut Document {
         let active = self.active;
-        if active < self.tabs.len() { &mut self.tabs[active].doc } else { &mut self.empty_tab_mut().doc }
+        if active < self.tabs.len() {
+            &mut self.tabs[active].doc
+        } else {
+            &mut self.empty_tab_mut().doc
+        }
     }
 
     pub fn tab_mut(&mut self) -> &mut Tab {
         let active = self.active;
-        if active < self.tabs.len() { &mut self.tabs[active] } else { self.empty_tab_mut() }
+        if active < self.tabs.len() {
+            &mut self.tabs[active]
+        } else {
+            self.empty_tab_mut()
+        }
     }
 
     fn index_of(&self, id: u64) -> Option<usize> {
@@ -401,18 +484,27 @@ impl App {
     /// Shows `msg` in the status bar. The bar is one row high: line breaks become spaces, so
     /// a message built from multi-line text (a pasted search query) cannot grow it into a block.
     pub fn set_status(&mut self, msg: impl Into<String>) {
-        self.status = Some((msg.into().replace("\r\n", " ").replace(['\r', '\n'], " "), 0.0));
+        self.status = Some((
+            msg.into().replace("\r\n", " ").replace(['\r', '\n'], " "),
+            0.0,
+        ));
     }
 
     /// 設定檔損毀提示。譯文裡的 `\n` 是跳脫的換行
     fn settings_error_text(&self, err: &SettingsLoadError) -> String {
         let raw = match &err.backup {
             Ok(path) => self
-                .t("msg.settings_reset", "設定檔無法讀取，已改用預設設定。\n原設定檔已備份為 {q}\n\n錯誤：{n}")
+                .t(
+                    "msg.settings_reset",
+                    "設定檔無法讀取，已改用預設設定。\n原設定檔已備份為 {q}\n\n錯誤：{n}",
+                )
                 .replace("{q}", &path.display().to_string())
                 .replace("{n}", &err.detail),
             Err(e) => self
-                .t("msg.settings_reset_nobak", "設定檔無法讀取，已改用預設設定（備份失敗：{q}）。\n\n錯誤：{n}")
+                .t(
+                    "msg.settings_reset_nobak",
+                    "設定檔無法讀取，已改用預設設定（備份失敗：{q}）。\n\n錯誤：{n}",
+                )
                 .replace("{q}", e)
                 .replace("{n}", &err.detail),
         };
@@ -441,8 +533,10 @@ impl App {
 
     pub fn open_options(&self) -> OpenOptions {
         OpenOptions {
-            default_encoding: encoding::encoding_for_name(&self.settings.default_encoding).unwrap_or(encoding_rs::UTF_8),
-            fallback_encoding: encoding::encoding_for_name(&self.settings.fallback_encoding).unwrap_or(encoding_rs::BIG5),
+            default_encoding: encoding::encoding_for_name(&self.settings.default_encoding)
+                .unwrap_or(encoding_rs::UTF_8),
+            fallback_encoding: encoding::encoding_for_name(&self.settings.fallback_encoding)
+                .unwrap_or(encoding_rs::BIG5),
             enforce_default_encoding: self.settings.enforce_default_encoding,
             max_text_size: self.settings.max_text_file_mb.max(1) * 1024 * 1024,
         }
@@ -456,7 +550,11 @@ impl App {
         if idx >= self.tabs.len() {
             return;
         }
-        let preview = preview && self.tabs[idx].md_preview.as_ref().is_some_and(|pv| pv.placement == mdpreview::Placement::Tab);
+        let preview = preview
+            && self.tabs[idx]
+                .md_preview
+                .as_ref()
+                .is_some_and(|pv| pv.placement == mdpreview::Placement::Tab);
         if idx != self.active || preview != self.is_preview_tab() {
             self.prev_active = self.active;
             self.prev_preview_tab = self.is_preview_tab();
@@ -470,17 +568,29 @@ impl App {
 
     fn is_preview_tab(&self) -> bool {
         self.preview_tab_active
-            && self.tabs.get(self.active).and_then(|tab| tab.md_preview.as_ref()).is_some_and(|pv| pv.placement == mdpreview::Placement::Tab)
+            && self
+                .tabs
+                .get(self.active)
+                .and_then(|tab| tab.md_preview.as_ref())
+                .is_some_and(|pv| pv.placement == mdpreview::Placement::Tab)
     }
 
     /// 目前是否顯示 SVG 圖形預覽分頁
     pub(crate) fn is_svg_preview_tab(&self) -> bool {
-        self.svg_preview_tab_active && self.tabs.get(self.active).is_some_and(|tab| tab.svg_preview.is_some())
+        self.svg_preview_tab_active
+            && self
+                .tabs
+                .get(self.active)
+                .is_some_and(|tab| tab.svg_preview.is_some())
     }
 
     /// 目前是否顯示點陣圖片預覽分頁
     pub(crate) fn is_img_preview_tab(&self) -> bool {
-        self.img_preview_tab_active && self.tabs.get(self.active).is_some_and(|tab| tab.img_preview.is_some())
+        self.img_preview_tab_active
+            && self
+                .tabs
+                .get(self.active)
+                .is_some_and(|tab| tab.img_preview.is_some())
     }
 
     /// 指定分頁是否已開啟任一種預覽（Markdown、SVG 或點陣圖片）
@@ -491,15 +601,22 @@ impl App {
     }
 
     fn tab_pages(&self) -> Vec<(usize, bool)> {
-        self.tabs.iter().enumerate().flat_map(|(i, tab)| {
-            let preview = tab.md_preview.as_ref().is_some_and(|pv| pv.placement == mdpreview::Placement::Tab);
-            let svg = tab.svg_preview.is_some();
-            let img = tab.img_preview.is_some();
-            std::iter::once((i, false))
-                .chain(preview.then_some((i, true)))
-                .chain(svg.then_some((i, false)))
-                .chain(img.then_some((i, false)))
-        }).collect()
+        self.tabs
+            .iter()
+            .enumerate()
+            .flat_map(|(i, tab)| {
+                let preview = tab
+                    .md_preview
+                    .as_ref()
+                    .is_some_and(|pv| pv.placement == mdpreview::Placement::Tab);
+                let svg = tab.svg_preview.is_some();
+                let img = tab.img_preview.is_some();
+                std::iter::once((i, false))
+                    .chain(preview.then_some((i, true)))
+                    .chain(svg.then_some((i, false)))
+                    .chain(img.then_some((i, false)))
+            })
+            .collect()
     }
 
     fn activate_page(&mut self, page: usize) {
@@ -532,11 +649,18 @@ impl App {
                 if path.is_absolute() {
                     path.to_path_buf()
                 } else {
-                    std::env::current_dir().map(|d| d.join(path)).unwrap_or_else(|_| path.to_path_buf())
+                    std::env::current_dir()
+                        .map(|d| d.join(path))
+                        .unwrap_or_else(|_| path.to_path_buf())
                 }
             }
         };
-        if let Some(i) = self.tabs.iter().position(|t| t.doc.path.as_deref().is_some_and(|p| same_target(p, &canon))) {
+        if let Some(i) = self.tabs.iter().position(|t| {
+            t.doc
+                .path
+                .as_deref()
+                .is_some_and(|p| same_target(p, &canon))
+        }) {
             self.activate(i);
             // 勾選「預覽」總開關時，重開已開啟的檔案同樣自動分發到對應的預覽
             if self.settings.auto_preview {
@@ -562,16 +686,25 @@ impl App {
                     OpenViewMode::Auto => {}
                 }
                 if self.settings.restore_caret_position
-                    && let Some(&(l, c)) = self.settings.caret_positions.get(&canon.to_string_lossy().to_string())
+                    && let Some(&(l, c)) = self
+                        .settings
+                        .caret_positions
+                        .get(&canon.to_string_lossy().to_string())
                 {
                     doc.editor.set_caret(l, c);
                 }
                 let mut notes = Vec::new();
                 if doc.hex_only {
-                    notes.push(format!("檔案大於 {} MB，以十六進位模式開啟", self.settings.max_text_file_mb));
+                    notes.push(format!(
+                        "檔案大於 {} MB，以十六進位模式開啟",
+                        self.settings.max_text_file_mb
+                    ));
                 }
                 if doc.has_decode_error {
-                    notes.push(format!("無法以 {} 正確解碼，請以「檢視 → 編碼」重新解碼", doc.encoding.name()));
+                    notes.push(format!(
+                        "無法以 {} 正確解碼，請以「檢視 → 編碼」重新解碼",
+                        doc.encoding.name()
+                    ));
                 }
                 if doc.mixed_newlines {
                     notes.push("檔案混用多種換行字元，存檔時會統一".to_string());
@@ -579,7 +712,11 @@ impl App {
                 self.push_tab(doc);
                 self.settings.add_recent_file(canon);
                 let shown = crate::core::display_path(&path);
-                self.set_status(if notes.is_empty() { self.tf("msg.opened", "已開啟 {q}", None, Some(&shown)) } else { notes.join("；") });
+                self.set_status(if notes.is_empty() {
+                    self.tf("msg.opened", "已開啟 {q}", None, Some(&shown))
+                } else {
+                    notes.join("；")
+                });
                 // 勾選「預覽」總開關時，依副檔名自動分發到對應的預覽
                 if self.settings.auto_preview {
                     self.dispatch_auto_preview();
@@ -594,7 +731,10 @@ impl App {
                         self.confirm = Some(Confirm::CreateNew { path: canon });
                     }
                 } else {
-                    self.confirm = Some(Confirm::Message { title: self.t("msg.open_fail", "開啟失敗").to_string(), text: format!("{}\n{e}", crate::core::display_path(&path)) });
+                    self.confirm = Some(Confirm::Message {
+                        title: self.t("msg.open_fail", "開啟失敗").to_string(),
+                        text: format!("{}\n{e}", crate::core::display_path(&path)),
+                    });
                 }
                 false
             }
@@ -653,8 +793,12 @@ impl App {
     /// macOS 連按兩下空白鍵會自動輸入「. 」；Windows 會悄悄剝掉結尾的點與空白，
     /// 造成實際檔名與畫面不一致，因此統一在此清掉。清理後若為空則維持原樣。
     pub fn trim_file_name(p: PathBuf) -> PathBuf {
-        let Some(name) = p.file_name().and_then(|n| n.to_str()) else { return p };
-        let clean = name.trim().trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+            return p;
+        };
+        let clean = name
+            .trim()
+            .trim_end_matches(|c: char| c == '.' || c.is_whitespace());
         if clean.is_empty() || clean == name {
             return p;
         }
@@ -666,7 +810,9 @@ impl App {
         let id = self.tabs[idx].doc.id;
         let path = if as_new || self.tabs[idx].doc.path.is_none() {
             let name = self.tabs[idx].doc.display_name();
-            let mut dlg = rfd::FileDialog::new().set_title(self.t("msg.save_as", "另存新檔")).set_file_name(&name);
+            let mut dlg = rfd::FileDialog::new()
+                .set_title(self.t("msg.save_as", "另存新檔"))
+                .set_file_name(&name);
             if let Some(dir) = self.tabs[idx].doc.path.as_ref().and_then(|p| p.parent()) {
                 dlg = dlg.set_directory(dir);
             }
@@ -687,7 +833,9 @@ impl App {
 
     /// 實際存檔並處理錯誤
     fn save_with(&mut self, id: u64, path: Option<PathBuf>, allow_lossy: bool) -> bool {
-        let Some(idx) = self.index_of(id) else { return false };
+        let Some(idx) = self.index_of(id) else {
+            return false;
+        };
         let target = path.clone().or_else(|| self.tabs[idx].doc.path.clone());
         if self.settings.auto_backup
             && let Some(t) = &target
@@ -715,7 +863,10 @@ impl App {
             Err(SaveError::Unmappable(u)) => {
                 let samples: String = u.samples.iter().collect();
                 let message = self
-                    .t("msg.unmappable", "目前編碼無法表示 {n} 個字元（例如「{q}」）")
+                    .t(
+                        "msg.unmappable",
+                        "目前編碼無法表示 {n} 個字元（例如「{q}」）",
+                    )
                     .replace("{n}", &u.count.to_string())
                     .replace("{q}", &samples);
                 self.confirm = Some(Confirm::SaveUnmappable { id, path, message });
@@ -723,12 +874,20 @@ impl App {
             }
             Err(e) => {
                 let text = match &e {
-                    SaveError::Io(err) => self.tf("msg.write_failed", "寫入檔案失敗：{q}", None, Some(&err.to_string())),
+                    SaveError::Io(err) => self.tf(
+                        "msg.write_failed",
+                        "寫入檔案失敗：{q}",
+                        None,
+                        Some(&err.to_string()),
+                    ),
                     SaveError::NoPath => self.t("msg.no_path", "尚未指定檔案路徑").to_string(),
                     SaveError::ReadOnly => self.t("msg.readonly", "文件為唯讀").to_string(),
                     _ => e.to_string(),
                 };
-                self.confirm = Some(Confirm::Message { title: self.t("msg.save_fail", "存檔失敗").to_string(), text });
+                self.confirm = Some(Confirm::Message {
+                    title: self.t("msg.save_fail", "存檔失敗").to_string(),
+                    text,
+                });
                 false
             }
         }
@@ -804,7 +963,12 @@ impl App {
                 self.tabs[i].view.keep_scroll_on_reload();
                 self.set_status(self.t("msg.reloaded", "已重新載入"));
             }
-            Err(e) => self.confirm = Some(Confirm::Message { title: self.t("msg.reload_fail", "重新載入失敗").to_string(), text: e.to_string() }),
+            Err(e) => {
+                self.confirm = Some(Confirm::Message {
+                    title: self.t("msg.reload_fail", "重新載入失敗").to_string(),
+                    text: e.to_string(),
+                })
+            }
         }
     }
 
@@ -815,7 +979,12 @@ impl App {
         for &c in commands::ALL {
             let keys: Vec<String> = match self.settings.key_bindings.get(c.id()) {
                 Some(list) => list.clone(),
-                None => c.default_keys().split('|').filter(|k| !k.is_empty()).map(str::to_string).collect(),
+                None => c
+                    .default_keys()
+                    .split('|')
+                    .filter(|k| !k.is_empty())
+                    .map(str::to_string)
+                    .collect(),
             };
             for k in keys {
                 if let Some(sc) = commands::parse_shortcut(&k) {
@@ -827,26 +996,118 @@ impl App {
     }
 
     pub fn shortcut_text(&self, c: C, ctx: &egui::Context) -> String {
-        self.bindings.iter().find(|(_, cc)| *cc == c).map(|(sc, _)| ctx.format_shortcut(sc)).unwrap_or_default()
+        self.bindings
+            .iter()
+            .find(|(_, cc)| *cc == c)
+            .map(|(sc, _)| ctx.format_shortcut(sc))
+            .unwrap_or_default()
+    }
+
+    fn appearance_value<T: PartialEq>(&self, field: impl Fn(&Settings) -> &T) -> &T {
+        if let Some(Dialog::Options(options)) = &self.dialog
+            && let Some(value) = options.edited(&field)
+        {
+            return value;
+        }
+        field(&self.settings)
+    }
+
+    fn appearance_palette(&self, dark: bool) -> ThemeColors {
+        if !matches!(self.dialog, Some(Dialog::Options(_))) {
+            return self.settings.theme_colors(dark);
+        }
+        let preset = theme_preset(self.appearance_value(|s| &s.theme_preset));
+        let base = preset.map_or_else(ThemeColors::default, |preset| {
+            if dark { preset.dark } else { preset.light }
+        });
+        let overrides = if dark {
+            self.appearance_value(|s| &s.theme_colors_dark)
+        } else {
+            self.appearance_value(|s| &s.theme_colors_light)
+        };
+        base.with_overrides(*overrides)
+    }
+
+    fn appearance_preset_name(&self) -> &'static str {
+        if let Some(Dialog::Options(options)) = &self.dialog
+            && let Some(name) = options.edited(|s| &s.theme_preset)
+        {
+            return theme_preset(name).map_or("", |preset| preset.name.as_str());
+        }
+        self.settings.preset_name()
+    }
+
+    fn editor_font_size(&self) -> f32 {
+        *self.appearance_value(|s| &s.font_size)
+    }
+
+    /// Light or dark as previewed in the Theme Editor, else the (draft) Interface theme.
+    fn appearance_choice(&self) -> ThemeChoice {
+        if let Some(Dialog::Options(options)) = &self.dialog
+            && let Some(dark) = options.previewed_appearance()
+        {
+            return if dark {
+                ThemeChoice::Dark
+            } else {
+                ThemeChoice::Light
+            };
+        }
+        *self.appearance_value(|s| &s.theme)
     }
 
     pub fn apply_theme(&mut self, ctx: &egui::Context) {
-        ctx.set_theme(match self.settings.theme {
+        let theme = ThemeStyle {
+            choice: self.appearance_choice(),
+            font_size: self.appearance_value(|s| &s.ui_font_size).clamp(10.0, 18.0),
+            light: self.appearance_palette(false),
+            dark: self.appearance_palette(true),
+        };
+        if self.theme_applied.as_ref() == Some(&theme) {
+            return;
+        }
+        ctx.set_theme(match theme.choice {
             ThemeChoice::System => egui::ThemePreference::System,
             ThemeChoice::Light => egui::ThemePreference::Light,
             ThemeChoice::Dark => egui::ThemePreference::Dark,
         });
         // set_theme only stores the preference; the shared shape and accent settings must be
         // written into both the light and dark styles so a later system theme switch keeps them.
-        install_style(ctx);
+        install_style(ctx, &theme);
+        self.theme_applied = Some(theme);
+        ctx.request_repaint();
+    }
+
+    fn sync_fonts(&mut self, ctx: &egui::Context) {
+        let editor = self.appearance_value(|s| &s.font_family);
+        let interface = self.appearance_value(|s| &s.ui_font_family);
+        if self
+            .font_applied
+            .as_ref()
+            .is_some_and(|(a, b)| a == editor && b == interface)
+        {
+            return;
+        }
+        let wanted = (editor.clone(), interface.clone());
+        self.editor_font_changed |= self
+            .font_applied
+            .as_ref()
+            .is_none_or(|(applied, _)| applied != editor);
+        self.fonts.apply(ctx, &wanted.0, &wanted.1);
+        self.font_applied = Some(wanted);
+        self.fonts_changed = true;
+        ctx.request_repaint();
     }
 
     /// Theme picked from the View menu or the toolbar: takes effect at once and is saved
-    /// right away, unlike the Options dialog, which only applies on OK / Apply.
+    /// right away, unlike the Options dialog, which only saves on OK / Apply.
     pub fn set_theme(&mut self, ctx: &egui::Context, choice: ThemeChoice) {
         self.settings.theme = choice;
+        // The Theme Editor's preview would otherwise keep showing the other appearance.
+        if let Some(Dialog::Options(options)) = &mut self.dialog {
+            options.set_preview_appearance(preview_for(choice));
+        }
         self.apply_theme(ctx);
-        let _ = self.settings.save();
+        self.save_settings();
     }
 
     /// Writes the settings file now, for preferences changed outside the Options dialog
@@ -864,7 +1125,11 @@ impl App {
     /// (for System, whatever the OS uses). The result is always Light or Dark and is saved, so
     /// the next launch starts in it; only a fresh install, without settings, follows the system.
     pub fn toggle_theme(&mut self, ctx: &egui::Context) {
-        let next = if App::is_dark(ctx) { ThemeChoice::Light } else { ThemeChoice::Dark };
+        let next = if App::is_dark(ctx) {
+            ThemeChoice::Light
+        } else {
+            ThemeChoice::Dark
+        };
         self.set_theme(ctx, next);
     }
 
@@ -872,12 +1137,11 @@ impl App {
         ctx.global_style().visuals.dark_mode
     }
 
-    pub fn syntax_theme(&self, dark: bool) -> String {
-        if dark { self.settings.syntax_theme_dark.clone() } else { self.settings.syntax_theme_light.clone() }
-    }
-
     pub fn load_spell(&mut self) {
-        match SpellChecker::load(&self.settings.spell_language, &self.settings.personal_dictionary) {
+        match SpellChecker::load(
+            &self.settings.spell_language,
+            &self.settings.personal_dictionary,
+        ) {
             Ok(s) => {
                 self.spell = Some(s);
                 self.spell_error = None;
@@ -899,11 +1163,20 @@ impl App {
         // Pixel art stays crisp when enlarged, but the 32 px art is drawn at 16 pt, i.e. shrunk
         // on 1x displays, where nearest sampling drops every other row and column and with
         // them thin outlines; linear minification averages them instead.
-        let pixel_art = egui::TextureOptions { minification: egui::TextureFilter::Linear, ..egui::TextureOptions::NEAREST };
+        let pixel_art = egui::TextureOptions {
+            minification: egui::TextureFilter::Linear,
+            ..egui::TextureOptions::NEAREST
+        };
         for &(name, bytes) in icons::ICONS {
             if let Some(img) = icons::decode(bytes) {
                 let dark = icons::dark_variant(&img);
-                self.icons.insert(name, (texture(name.to_string(), &img, pixel_art), texture(format!("{name}-dark"), &dark, pixel_art)));
+                self.icons.insert(
+                    name,
+                    (
+                        texture(name.to_string(), &img, pixel_art),
+                        texture(format!("{name}-dark"), &dark, pixel_art),
+                    ),
+                );
             }
         }
         // Application icon for the About dialog; it is colorful, so both themes share it. It is
@@ -920,22 +1193,50 @@ impl App {
     fn allowed_in_text_field(c: C) -> bool {
         matches!(
             c,
-            C::New | C::Open | C::Save | C::SaveAs | C::SaveAll | C::Close | C::Exit | C::Find | C::FindNext | C::FindPrevious
-                | C::Replace | C::QuickFind | C::FindInFiles | C::GoToLine | C::GoToPosition | C::NextWindow
-                | C::PreviousWindow | C::ToggleWindow | C::FullScreen | C::Print | C::RecentFilesList | C::RunScript | C::SwitchTab1
-                | C::SwitchTab2 | C::SwitchTab3 | C::SwitchTab4 | C::SwitchTab5 | C::SwitchTab6 | C::SwitchTab7
-                | C::SwitchTab8 | C::SwitchLastTab
+            C::New
+                | C::Open
+                | C::Save
+                | C::SaveAs
+                | C::SaveAll
+                | C::Close
+                | C::Exit
+                | C::Find
+                | C::FindNext
+                | C::FindPrevious
+                | C::Replace
+                | C::QuickFind
+                | C::FindInFiles
+                | C::GoToLine
+                | C::GoToPosition
+                | C::NextWindow
+                | C::PreviousWindow
+                | C::ToggleWindow
+                | C::FullScreen
+                | C::Print
+                | C::RecentFilesList
+                | C::RunScript
+                | C::SwitchTab1
+                | C::SwitchTab2
+                | C::SwitchTab3
+                | C::SwitchTab4
+                | C::SwitchTab5
+                | C::SwitchTab6
+                | C::SwitchTab7
+                | C::SwitchTab8
+                | C::SwitchLastTab
         )
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         let focused = ctx.memory(|m| m.focused());
-        let editor_focus = !self.is_preview_tab() && (focused.is_none() || self.editor_has_focus(ctx));
+        let editor_focus =
+            !self.is_preview_tab() && (focused.is_none() || self.editor_has_focus(ctx));
         let mut fired: Vec<C> = Vec::new();
         let mut alt_fired = false;
         let mut pasted: Option<String> = None;
         let bindings = self.bindings.clone();
-        let capturing = matches!(self.dialog, Some(Dialog::Options(ref o)) if o.capturing.is_some());
+        let capturing =
+            matches!(self.dialog, Some(Dialog::Options(ref o)) if o.capturing.is_some());
         if capturing || self.confirm.is_some() || self.compare_job.is_some() {
             return;
         }
@@ -952,11 +1253,19 @@ impl App {
         }
         ctx.input_mut(|i| {
             i.events.retain(|ev| match ev {
-                Event::Key { key, pressed: true, .. } if compare_keys && compare::CompareView::is_own_key(*key) => true,
-                Event::Key { key, pressed: true, modifiers, .. } => {
-                    let hit = bindings
-                        .iter()
-                        .find(|(sc, _)| sc.logical_key == *key && commands::modifiers_match(*modifiers, sc.modifiers));
+                Event::Key {
+                    key, pressed: true, ..
+                } if compare_keys && compare::CompareView::is_own_key(*key) => true,
+                Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => {
+                    let hit = bindings.iter().find(|(sc, _)| {
+                        sc.logical_key == *key
+                            && commands::modifiers_match(*modifiers, sc.modifiers)
+                    });
                     match hit {
                         Some((sc, c)) if editor_focus || Self::allowed_in_text_field(*c) => {
                             fired.push(*c);
@@ -996,7 +1305,9 @@ impl App {
     }
 
     fn editor_has_focus(&self, ctx: &egui::Context) -> bool {
-        let Some(f) = ctx.memory(|m| m.focused()) else { return false };
+        let Some(f) = ctx.memory(|m| m.focused()) else {
+            return false;
+        };
         let doc_id = self.doc().id;
         f == view::editor_id(doc_id) || f == hexview::hex_id(doc_id)
     }
@@ -1048,7 +1359,12 @@ impl App {
         }
         if just_enabled {
             // 剛開啟選項：也處理已經顯示提示、且沒有未存檔修改的分頁。
-            changed.extend(self.tabs.iter().filter(|tab| tab.disk_changed).map(|tab| tab.doc.id));
+            changed.extend(
+                self.tabs
+                    .iter()
+                    .filter(|tab| tab.disk_changed)
+                    .map(|tab| tab.doc.id),
+            );
             changed.sort_unstable();
             changed.dedup();
         }
@@ -1067,9 +1383,16 @@ impl App {
             self.last_disk_check = now;
             self.check_disk_changes();
         }
-        if self.settings.auto_save && now - self.last_autosave > self.settings.auto_save_minutes.max(1) as f64 * 60.0 {
+        if self.settings.auto_save
+            && now - self.last_autosave > self.settings.auto_save_minutes.max(1) as f64 * 60.0
+        {
             self.last_autosave = now;
-            let ids: Vec<u64> = self.tabs.iter().filter(|t| t.doc.path.is_some() && t.doc.is_modified() && !t.disk_changed).map(|t| t.doc.id).collect();
+            let ids: Vec<u64> = self
+                .tabs
+                .iter()
+                .filter(|t| t.doc.path.is_some() && t.doc.is_modified() && !t.disk_changed)
+                .map(|t| t.doc.id)
+                .collect();
             for id in ids {
                 self.save_with(id, None, false);
             }
@@ -1097,7 +1420,11 @@ impl App {
             .filter_map(|t| {
                 let p = t.doc.path.clone()?;
                 let h = t.doc.editor.selection.head;
-                Some(SessionFile { path: p, line: h.line, col: h.col })
+                Some(SessionFile {
+                    path: p,
+                    line: h.line,
+                    col: h.col,
+                })
             })
             .collect();
         self.settings.session_active = self.active;
@@ -1124,15 +1451,14 @@ impl App {
         let close_tip = self.t("btn.close", "關閉").to_string();
         let close_preview_tip = self.t("md.close", "關閉預覽").to_string();
         let copy_path = self.t("tab.copy_path", "複製完整路徑").to_string();
-        // 選取的分頁和下面的編輯區同色才會連成一體：暗色下編輯區用統一的面板底色（見
-        // view::paint 的背景規則），淺色沿用語法主題底色；十六進位模式用 Hex 檢視的底色。
+        // Use the editor background to visually join the active tab to its content.
         let dark = Self::is_dark(ui.ctx());
         let content_bg = match self.doc().mode {
             EditMode::Hex => ui.visuals().extreme_bg_color,
-            _ if dark => ui.visuals().panel_fill,
             _ => {
-                let c = crate::core::syntax::theme_colors(&self.syntax_theme(dark), dark).background;
-                Color32::from_rgb(c.0, c.1, c.2)
+                let preset = self.appearance_preset_name();
+                let background = crate::core::syntax::theme_colors(preset, dark).background;
+                view::text_background(ui.visuals(), preset, background)
             }
         };
         let strip = ui.max_rect();
@@ -1143,125 +1469,183 @@ impl App {
         // 來源分頁浮起跟隨指針（帶陰影、置頂），鄰居動畫滑開一個空位；鬆手才提交搬移。
         let mut drag_stopped_flag = false;
         // 每個分頁的 (索引, 矩形, 繪製形狀區間起訖)，供幀末平移形狀實現拖動預覽
-        let mut tab_shapes: Vec<(usize, egui::Rect, egui::layers::ShapeIdx, egui::layers::ShapeIdx)> = Vec::new();
-        egui::ScrollArea::horizontal().id_salt("tabs").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                ui.add_space(8.0);
-                for (i, t) in self.tabs.iter().enumerate() {
-                    let mut name = t.doc.display_name();
-                    if t.doc.is_modified() {
-                        name.push_str(" *");
-                    }
-                    if t.doc.read_only {
-                        name.push_str(" 🔒");
-                    }
-                    let selected = i == self.active && !preview_active;
-                    let tooltip = t.doc.path.as_ref().map(|p| crate::core::display_path(p)).unwrap_or_else(|| unsaved.clone());
-                    let close_name = format!("{close_tip} {}", t.doc.display_name());
-                    let shape_from = next_shape_idx(ui);
-                    let form::FlatTab { rect, body, close: close_btn } =
-                        form::flat_tab(ui, ("doc-tab", i), &name, selected, content_bg, Some(&close_name));
-                    let shape_to = next_shape_idx(ui);
-                    tab_shapes.push((i, rect, shape_from, shape_to));
-                    if selected {
-                        active_rect = Some(rect);
-                    }
-                    let body = body.on_hover_text(tooltip);
-                    if body.clicked() {
-                        activate = Some((i, false));
-                    }
-                    // 拖動排序：按下即記錄來源分頁；繪製預覽在 for 迴圈後統一處理
-                    if body.drag_started() {
-                        egui::DragAndDrop::set_payload(ui.ctx(), i);
-                    }
-                    if body.drag_stopped() {
-                        drag_stopped_flag = true;
-                    }
-                    // 左鍵雙擊分頁標題即關閉這個分頁（未儲存的變更仍會先詢問）。
-                    if body.middle_clicked() || body.double_clicked() {
-                        close = Some(t.doc.id);
-                    }
-                    body.context_menu(|ui| {
-                        ui.set_min_width(menus::SUBMENU_MIN_WIDTH);
-                        for c in [C::Save, C::SaveAs, C::Reload, C::Close, C::CloseOthers, C::CloseLeft, C::CloseRight, C::CloseAll] {
-                            if ui.button(menus::check_label(false, &self.cmd_text(c))).clicked() {
-                                menu_cmd = Some((i, c));
-                                ui.close();
-                            }
+        let mut tab_shapes: Vec<(
+            usize,
+            egui::Rect,
+            egui::layers::ShapeIdx,
+            egui::layers::ShapeIdx,
+        )> = Vec::new();
+        egui::ScrollArea::horizontal()
+            .id_salt("tabs")
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.add_space(8.0);
+                    for (i, t) in self.tabs.iter().enumerate() {
+                        let mut name = t.doc.display_name();
+                        if t.doc.is_modified() {
+                            name.push_str(" *");
                         }
-                        // 開啟檔案所在資料夾（未存檔的文件沒有資料夾可開）
-                        if ui
-                            .add_enabled(t.doc.path.is_some(), egui::Button::new(menus::check_label(false, &self.cmd_text(C::OpenFolder))))
-                            .clicked()
-                        {
-                            menu_cmd = Some((i, C::OpenFolder));
-                            ui.close();
+                        if t.doc.read_only {
+                            name.push_str(" 🔒");
                         }
-                        // 複製完整路徑，緊接在「開啟資料夾」之後（Windows 上不含 `\\?\` 前綴）
-                        if let Some(p) = &t.doc.path
-                            && ui.button(menus::check_label(false, &copy_path)).clicked()
-                        {
-                            ui.ctx().copy_text(crate::core::display_path(p));
-                            ui.close();
-                        }
-                        // 預覽：切換此分頁的預覽（依副檔名分發到 Markdown／HTML／圖形預覽）
-                        ui.separator();
-                        if ui
-                            .add(egui::Button::new(menus::check_label(self.is_tab_preview_open(i), &self.cmd_text(C::PreviewAuto))))
-                            .clicked()
-                        {
-                            menu_cmd = Some((i, C::PreviewAuto));
-                            ui.close();
-                        }
-                    });
-                    if close_btn.is_some_and(|btn| btn.clicked()) {
-                        close = Some(t.doc.id);
-                    }
-                    // A document's Markdown preview tab follows it, in the same flat style.
-                    if t.md_preview.as_ref().is_some_and(|pv| pv.placement == mdpreview::Placement::Tab) {
-                        let name = format!("{} — {preview_title}", t.doc.display_name());
-                        let selected = i == self.active && preview_active;
-                        let close_name = format!("{close_preview_tip} {}", t.doc.display_name());
+                        let selected = i == self.active && !preview_active;
+                        let tooltip = t
+                            .doc
+                            .path
+                            .as_ref()
+                            .map(|p| crate::core::display_path(p))
+                            .unwrap_or_else(|| unsaved.clone());
+                        let close_name = format!("{close_tip} {}", t.doc.display_name());
                         let shape_from = next_shape_idx(ui);
-                        let form::FlatTab { rect, body, close: close_btn } =
-                            form::flat_tab(ui, ("preview-tab", i), &name, selected, content_bg, Some(&close_name));
+                        let form::FlatTab {
+                            rect,
+                            body,
+                            close: close_btn,
+                        } = form::flat_tab(
+                            ui,
+                            ("doc-tab", i),
+                            &name,
+                            selected,
+                            content_bg,
+                            Some(&close_name),
+                        );
                         let shape_to = next_shape_idx(ui);
                         tab_shapes.push((i, rect, shape_from, shape_to));
                         if selected {
                             active_rect = Some(rect);
                         }
+                        let body = body.on_hover_text(tooltip);
                         if body.clicked() {
-                            activate = Some((i, true));
+                            activate = Some((i, false));
                         }
-                        // 預覽分頁同樣可拖動（與其文件分頁一起移動）
+                        // 拖動排序：按下即記錄來源分頁；繪製預覽在 for 迴圈後統一處理
                         if body.drag_started() {
                             egui::DragAndDrop::set_payload(ui.ctx(), i);
                         }
                         if body.drag_stopped() {
                             drag_stopped_flag = true;
                         }
-                        // 雙擊預覽分頁標題同樣關閉它。
-                        if body.middle_clicked() || body.double_clicked() || close_btn.is_some_and(|btn| btn.clicked()) {
-                            close_preview = Some(i);
+                        // 左鍵雙擊分頁標題即關閉這個分頁（未儲存的變更仍會先詢問）。
+                        if body.middle_clicked() || body.double_clicked() {
+                            close = Some(t.doc.id);
+                        }
+                        body.context_menu(|ui| {
+                            ui.set_min_width(menus::SUBMENU_MIN_WIDTH);
+                            for c in [
+                                C::Save,
+                                C::SaveAs,
+                                C::Reload,
+                                C::Close,
+                                C::CloseOthers,
+                                C::CloseLeft,
+                                C::CloseRight,
+                                C::CloseAll,
+                            ] {
+                                if ui
+                                    .button(menus::check_label(false, &self.cmd_text(c)))
+                                    .clicked()
+                                {
+                                    menu_cmd = Some((i, c));
+                                    ui.close();
+                                }
+                            }
+                            // 開啟檔案所在資料夾（未存檔的文件沒有資料夾可開）
+                            if ui
+                                .add_enabled(
+                                    t.doc.path.is_some(),
+                                    egui::Button::new(menus::check_label(
+                                        false,
+                                        &self.cmd_text(C::OpenFolder),
+                                    )),
+                                )
+                                .clicked()
+                            {
+                                menu_cmd = Some((i, C::OpenFolder));
+                                ui.close();
+                            }
+                            // 複製完整路徑，緊接在「開啟資料夾」之後（Windows 上不含 `\\?\` 前綴）
+                            if let Some(p) = &t.doc.path
+                                && ui.button(menus::check_label(false, &copy_path)).clicked()
+                            {
+                                ui.ctx().copy_text(crate::core::display_path(p));
+                                ui.close();
+                            }
+                            // 預覽：切換此分頁的預覽（依副檔名分發到 Markdown／HTML／圖形預覽）
+                            ui.separator();
+                            if ui
+                                .add(egui::Button::new(menus::check_label(
+                                    self.is_tab_preview_open(i),
+                                    &self.cmd_text(C::PreviewAuto),
+                                )))
+                                .clicked()
+                            {
+                                menu_cmd = Some((i, C::PreviewAuto));
+                                ui.close();
+                            }
+                        });
+                        if close_btn.is_some_and(|btn| btn.clicked()) {
+                            close = Some(t.doc.id);
+                        }
+                        // A document's Markdown preview tab follows it, in the same flat style.
+                        if t.md_preview
+                            .as_ref()
+                            .is_some_and(|pv| pv.placement == mdpreview::Placement::Tab)
+                        {
+                            let name = format!("{} — {preview_title}", t.doc.display_name());
+                            let selected = i == self.active && preview_active;
+                            let close_name =
+                                format!("{close_preview_tip} {}", t.doc.display_name());
+                            let shape_from = next_shape_idx(ui);
+                            let form::FlatTab {
+                                rect,
+                                body,
+                                close: close_btn,
+                            } = form::flat_tab(
+                                ui,
+                                ("preview-tab", i),
+                                &name,
+                                selected,
+                                content_bg,
+                                Some(&close_name),
+                            );
+                            let shape_to = next_shape_idx(ui);
+                            tab_shapes.push((i, rect, shape_from, shape_to));
+                            if selected {
+                                active_rect = Some(rect);
+                            }
+                            if body.clicked() {
+                                activate = Some((i, true));
+                            }
+                            // 預覽分頁同樣可拖動（與其文件分頁一起移動）
+                            if body.drag_started() {
+                                egui::DragAndDrop::set_payload(ui.ctx(), i);
+                            }
+                            if body.drag_stopped() {
+                                drag_stopped_flag = true;
+                            }
+                            // 雙擊預覽分頁標題同樣關閉它。
+                            if body.middle_clicked()
+                                || body.double_clicked()
+                                || close_btn.is_some_and(|btn| btn.clicked())
+                            {
+                                close_preview = Some(i);
+                            }
                         }
                     }
-                }
-                ui.add_space(8.0);
-                // 拖動預覽：來源分頁浮起跟隨指針，鄰居滑開空位（不改變實際順序）
-                paint_tab_drag(ui, &tab_shapes, strip);
-                // 激活分頁變化的那一幀，把它捲動到可見（帶 [usize; bool] 之外再取一次 rect 以免借用衝突）
-                if want_tab_scroll
-                    && let Some(rect) = active_rect
-                {
-                    // 僅當橫向不完全可見時才捲動，避免每次切換都強制移動使用者的捲動位置
-                    let clip = ui.clip_rect();
-                    if rect.left() < clip.left() || rect.right() > clip.right() {
-                        ui.scroll_to_rect(rect, None);
+                    ui.add_space(8.0);
+                    // 拖動預覽：來源分頁浮起跟隨指針，鄰居滑開空位（不改變實際順序）
+                    paint_tab_drag(ui, &tab_shapes, strip);
+                    // 激活分頁變化的那一幀，把它捲動到可見（帶 [usize; bool] 之外再取一次 rect 以免借用衝突）
+                    if want_tab_scroll && let Some(rect) = active_rect {
+                        // 僅當橫向不完全可見時才捲動，避免每次切換都強制移動使用者的捲動位置
+                        let clip = ui.clip_rect();
+                        if rect.left() < clip.left() || rect.right() > clip.right() {
+                            ui.scroll_to_rect(rect, None);
+                        }
                     }
-                }
+                });
             });
-        });
         if want_tab_scroll {
             self.tab_scroll_done = Some((self.active, preview_active));
         }
@@ -1326,12 +1710,18 @@ impl App {
         }
     }
 
-    fn status_bar(&mut self, ui: &mut egui::Ui) {        if self.tabs.is_empty() {
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        if self.tabs.is_empty() {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(self.t("st.no_document", "沒有開啟的檔案")).weak());
                 if let Some((msg, _)) = &self.status {
                     ui.separator();
-                    ui.add(egui::Label::new(msg.as_str()).truncate().sense(egui::Sense::hover())).on_hover_text(msg.as_str());
+                    ui.add(
+                        egui::Label::new(msg.as_str())
+                            .truncate()
+                            .sense(egui::Sense::hover()),
+                    )
+                    .on_hover_text(msg.as_str());
                 }
             });
             return;
@@ -1352,12 +1742,22 @@ impl App {
                 let h = ed.selection.head;
                 let block = if ed.selection.is_block() {
                     let b = ed.selection.visual_bounds(ed);
-                    Some(((b.max_line - b.min_line + 1).to_string(), (b.max_vcol - b.min_vcol).to_string()))
+                    Some((
+                        (b.max_line - b.min_line + 1).to_string(),
+                        (b.max_vcol - b.min_vcol).to_string(),
+                    ))
                 } else {
                     None
                 };
                 let (vcol, char_pos, sel_chars) = ed.status_info(doc.version);
-                Some((h.line + 1, ed.lines.len(), vcol + 1, char_pos, sel_chars, block))
+                Some((
+                    h.line + 1,
+                    ed.lines.len(),
+                    vcol + 1,
+                    char_pos,
+                    sel_chars,
+                    block,
+                ))
             } else {
                 None
             };
@@ -1371,16 +1771,36 @@ impl App {
                 doc.syntax.clone(),
                 doc.mode,
                 doc.read_only,
-                if doc.mode == EditMode::Hex { doc.hex.as_ref().is_some_and(|h| h.overwrite) } else { doc.editor.overwrite_mode },
+                if doc.mode == EditMode::Hex {
+                    doc.hex.as_ref().is_some_and(|h| h.overwrite)
+                } else {
+                    doc.editor.overwrite_mode
+                },
                 doc.selecting_mode,
             )
         };
-        let (position, text, has_bom, newline, mixed_newlines, encoding, syntax, mode, read_only, overwrite, selecting) = snap;
+        let (
+            position,
+            text,
+            has_bom,
+            newline,
+            mixed_newlines,
+            encoding,
+            syntax,
+            mode,
+            read_only,
+            overwrite,
+            selecting,
+        ) = snap;
         let recording = self.macros.recording;
         let status = self.status.clone();
         ui.horizontal(|ui| {
             if let Some((caret, len, sel)) = position {
-                ui.monospace(self.t("st.offset", "位移 {n} / {q}").replace("{n}", &caret).replace("{q}", &len));
+                ui.monospace(
+                    self.t("st.offset", "位移 {n} / {q}")
+                        .replace("{n}", &caret)
+                        .replace("{q}", &len),
+                );
                 ui.separator();
                 ui.monospace(self.tf("st.sel", "選取 {n}", Some(sel), None));
             } else if let Some((line, total, col, chars, sel, block)) = text {
@@ -1394,7 +1814,11 @@ impl App {
                 ui.monospace(self.tf("st.char", "字元 {n}", Some(chars), None));
                 ui.separator();
                 if let Some((rows, cols)) = block {
-                    ui.monospace(self.t("st.block", "列塊 {n}×{q}").replace("{n}", &rows).replace("{q}", &cols));
+                    ui.monospace(
+                        self.t("st.block", "列塊 {n}×{q}")
+                            .replace("{n}", &rows)
+                            .replace("{q}", &cols),
+                    );
                 } else {
                     ui.monospace(self.tf("st.sel", "選取 {n}", Some(sel), None));
                 }
@@ -1406,7 +1830,11 @@ impl App {
                 NewLineFormat::Unix => "LF",
                 NewLineFormat::Mac => "CR",
             };
-            let mixed = if mixed_newlines { self.t("st.mixed", "(混合)") } else { "" };
+            let mixed = if mixed_newlines {
+                self.t("st.mixed", "(混合)")
+            } else {
+                ""
+            };
             ui.monospace(format!("{encoding}{bom} {nl}{mixed}"));
             ui.separator();
             ui.monospace(syntax);
@@ -1417,7 +1845,11 @@ impl App {
                 EditMode::Hex => self.t("st.hex", "十六進位"),
             });
             ui.separator();
-            ui.monospace(if read_only { self.t("st.readonly", "唯讀") } else { self.t("st.writable", "可寫") });
+            ui.monospace(if read_only {
+                self.t("st.readonly", "唯讀")
+            } else {
+                self.t("st.writable", "可寫")
+            });
             ui.separator();
             ui.monospace(if overwrite { "OVR" } else { "INS" });
             if selecting {
@@ -1426,11 +1858,19 @@ impl App {
             }
             if recording {
                 ui.separator();
-                ui.colored_label(ui.visuals().error_fg_color, self.t("st.recording", "● 錄製巨集"));
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    self.t("st.recording", "● 錄製巨集"),
+                );
             }
             if let Some((msg, _)) = &status {
                 ui.separator();
-                ui.add(egui::Label::new(msg.as_str()).truncate().sense(egui::Sense::hover())).on_hover_text(msg.as_str());
+                ui.add(
+                    egui::Label::new(msg.as_str())
+                        .truncate()
+                        .sense(egui::Sense::hover()),
+                )
+                .on_hover_text(msg.as_str());
             }
         });
     }
@@ -1447,11 +1887,22 @@ impl App {
         // Amber warning banner in both themes: pale amber with dark text in light mode,
         // deep amber with light text in dark mode, so the message stays readable either way.
         let (banner_bg, banner_fg, banner_danger) = if ui.visuals().dark_mode {
-            (Color32::from_rgb(74, 52, 16), Color32::from_rgb(255, 228, 176), Color32::from_rgb(255, 160, 140))
+            (
+                Color32::from_rgb(74, 52, 16),
+                Color32::from_rgb(255, 228, 176),
+                Color32::from_rgb(255, 160, 140),
+            )
         } else {
-            (Color32::from_rgb(255, 244, 214), Color32::from_rgb(72, 48, 8), Color32::from_rgb(168, 32, 24))
+            (
+                Color32::from_rgb(255, 244, 214),
+                Color32::from_rgb(72, 48, 8),
+                Color32::from_rgb(168, 32, 24),
+            )
         };
-        let banner = egui::Frame::new().fill(banner_bg).inner_margin(egui::Margin::symmetric(10, 6)).corner_radius(8.0);
+        let banner = egui::Frame::new()
+            .fill(banner_bg)
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .corner_radius(8.0);
         banner.show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.colored_label(
@@ -1466,7 +1917,10 @@ impl App {
                     ),
                 );
                 if modified {
-                    ui.colored_label(banner_danger, self.t("banner.lose", "重新載入會遺失目前未存檔的修改。"));
+                    ui.colored_label(
+                        banner_danger,
+                        self.t("banner.lose", "重新載入會遺失目前未存檔的修改。"),
+                    );
                 }
                 if exists && ui.button(self.t("btn.reload", "重新載入")).clicked() {
                     if modified {
@@ -1486,19 +1940,34 @@ impl App {
 
     /// 所有分頁關閉後的空白工作區：不自動建立新檔、不結束程式，只提示如何開始。
     fn empty_workspace(&mut self, ui: &mut egui::Ui) {
-        let hint = self.t("empty.hint", "使用「檔案 → 新增」或「開啟舊檔」開始，也可以從左側「文件視圖」開啟檔案。");
+        let hint = self.t(
+            "empty.hint",
+            "使用「檔案 → 新增」或「開啟舊檔」開始，也可以從左側「文件視圖」開啟檔案。",
+        );
         let new_label = commands::plain_label(&self.cmd_text(C::New));
         let open_label = commands::plain_label(&self.cmd_text(C::Open));
         ui.vertical_centered(|ui| {
             ui.add_space((ui.available_height() * 0.28).max(24.0));
-            ui.label(egui::RichText::new(self.t("st.no_document", "沒有開啟的檔案")).size(18.0).strong());
+            ui.label(
+                egui::RichText::new(self.t("st.no_document", "沒有開啟的檔案"))
+                    .size(18.0)
+                    .strong(),
+            );
             ui.add_space(6.0);
             ui.add(egui::Label::new(egui::RichText::new(hint).weak()).wrap());
             ui.add_space(14.0);
             let button_pad = ui.spacing().button_padding.x * 2.0;
             let spacing = ui.spacing().item_spacing.x;
             let measure = |text: &str| {
-                ui.painter().layout_no_wrap(text.to_string(), egui::TextStyle::Button.resolve(ui.style()), ui.visuals().text_color()).size().x + button_pad
+                ui.painter()
+                    .layout_no_wrap(
+                        text.to_string(),
+                        egui::TextStyle::Button.resolve(ui.style()),
+                        ui.visuals().text_color(),
+                    )
+                    .size()
+                    .x
+                    + button_pad
             };
             let row_width = measure(&new_label) + measure(&open_label) + spacing;
             let left = ((ui.available_width() - row_width) / 2.0).max(0.0);
@@ -1516,7 +1985,8 @@ impl App {
 
     fn editor_area(&mut self, ui: &mut egui::Ui) {
         let dark = Self::is_dark(ui.ctx());
-        let theme = self.syntax_theme(dark);
+        let size = self.editor_font_size();
+        let preset = self.appearance_preset_name();
         editor::set_tab_size(self.settings.tab_size);
         let fold_label = self.t("fold.collapsed", "⋯ {n} 行");
         let idx = self.active;
@@ -1526,7 +1996,16 @@ impl App {
         let focus_now = std::mem::take(&mut self.focus_editor);
         let child = ui;
         if tab.doc.mode == EditMode::Hex {
-            let focused = hexview::show(child, &mut tab.doc, &mut tab.hex, &self.settings, &mut self.widths, &family, dark);
+            let focused = hexview::show(
+                child,
+                &mut tab.doc,
+                &mut tab.hex,
+                &self.settings,
+                &mut self.widths,
+                size,
+                &family,
+                dark,
+            );
             out.focused = focused;
             if focus_now {
                 child.memory_mut(|m| m.request_focus(hexview::hex_id(tab.doc.id)));
@@ -1536,7 +2015,8 @@ impl App {
                 settings: &self.settings,
                 widths: &mut self.widths,
                 spell: self.spell.as_ref(),
-                theme_name: &theme,
+                theme_name: preset,
+                font_size: size,
                 is_dark: dark,
                 editor_family: &family,
                 fold_label: &fold_label,
@@ -1560,7 +2040,9 @@ impl App {
             let fill = self.settings.auto_fill_column_paste;
             let doc = self.doc_mut();
             let hint = doc.to_end_hint();
-            doc.edit(crate::core::document::EditKind::Other, hint, |ed| ed.paste_from_clipboard(fill));
+            doc.edit(crate::core::document::EditKind::Other, hint, |ed| {
+                ed.paste_from_clipboard(fill)
+            });
         }
         if let Some(w) = out.add_word {
             if !self.settings.personal_dictionary.contains(&w) {
@@ -1581,8 +2063,23 @@ impl App {
 /// Vertical spacing keeps the old compact values (padding 2, spacing 3): the Edit menu has
 /// dozens of rows, and although long menus scroll (`menus::menu`), taller rows would make
 /// them scroll on an ordinary laptop screen.
-fn install_style(ctx: &egui::Context) {
+/// The Theme Editor preview that matches an Interface theme choice (System: none).
+pub(super) fn preview_for(choice: ThemeChoice) -> Option<bool> {
+    match choice {
+        ThemeChoice::System => None,
+        ThemeChoice::Light => Some(false),
+        ThemeChoice::Dark => Some(true),
+    }
+}
+
+fn install_style(ctx: &egui::Context, theme: &ThemeStyle) {
+    let size = theme.font_size;
     ctx.all_styles_mut(|style| {
+        style.text_styles = egui::style::default_text_styles();
+        for font in style.text_styles.values_mut() {
+            font.size *= size / DEFAULT_UI_FONT_SIZE;
+        }
+        style.spacing.interact_size.y = 20.0_f32.max(size + 7.0);
         style.spacing.button_padding = egui::vec2(6.0, 2.0);
         style.spacing.item_spacing = egui::vec2(6.0, 3.0);
         style.spacing.window_margin = egui::Margin::symmetric(12, 10);
@@ -1595,32 +2092,104 @@ fn install_style(ctx: &egui::Context) {
         visuals.window_corner_radius = egui::CornerRadius::same(10);
         visuals.menu_corner_radius = egui::CornerRadius::same(8);
         let shadow = if visuals.dark_mode { 96 } else { 32 };
-        visuals.window_shadow = egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(shadow) };
-        visuals.popup_shadow = egui::Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(shadow) };
-        // Warning / error text (status bar, dialogs, find bar) must stay readable as small text:
-        // egui's default light-mode orange is only about 3:1 against the panel; these reach 4.5:1+.
-        if visuals.dark_mode {
-            visuals.warn_fg_color = Color32::from_rgb(255, 170, 60);
-            visuals.error_fg_color = Color32::from_rgb(255, 110, 100);
-            visuals.selection.bg_fill = Color32::from_rgb(46, 92, 160);
-            visuals.selection.stroke.color = Color32::from_rgb(226, 236, 255);
-            visuals.hyperlink_color = Color32::from_rgb(140, 186, 255);
+        visuals.window_shadow = egui::Shadow {
+            offset: [0, 8],
+            blur: 24,
+            spread: 0,
+            color: Color32::from_black_alpha(shadow),
+        };
+        visuals.popup_shadow = egui::Shadow {
+            offset: [0, 4],
+            blur: 16,
+            spread: 0,
+            color: Color32::from_black_alpha(shadow),
+        };
+        let colors = if visuals.dark_mode {
+            &theme.dark
         } else {
-            visuals.warn_fg_color = Color32::from_rgb(160, 80, 0);
-            visuals.error_fg_color = Color32::from_rgb(190, 30, 30);
-            // The hex view and the editor fallback paint selections at 60% of this color on
-            // white, so it must be strong enough to stay visible after that fade.
-            visuals.selection.bg_fill = Color32::from_rgb(160, 200, 255);
-            visuals.selection.stroke.color = Color32::from_rgb(12, 52, 120);
-            visuals.hyperlink_color = Color32::from_rgb(16, 90, 180);
-        }
+            &theme.light
+        };
+        apply_theme_colors(visuals, colors);
     });
+}
+
+/// The colors shared by the built-in appearance, active UI, and theme editor preview.
+/// Fill of text and number fields in the dark appearance.
+const TEXT_FIELD_DARK: Color32 = Color32::from_gray(24);
+
+fn apply_theme_colors(visuals: &mut egui::Visuals, colors: &ThemeColors) {
+    let dark = visuals.dark_mode;
+    let defaults = if dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    let rgb = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
+    visuals.panel_fill = colors.panel.map(rgb).unwrap_or(defaults.panel_fill);
+    visuals.window_fill = colors.window.map(rgb).unwrap_or(defaults.window_fill);
+    // The preset's text color goes on ordinary widget text only. `override_text_color` would
+    // also replace the light text of selected items (Options sidebar, segmented controls) and
+    // leave it dark on the blue accent with light presets.
+    visuals.override_text_color = None;
+    for (widget, default) in [
+        (
+            &mut visuals.widgets.noninteractive,
+            defaults.widgets.noninteractive,
+        ),
+        (&mut visuals.widgets.inactive, defaults.widgets.inactive),
+        (&mut visuals.widgets.hovered, defaults.widgets.hovered),
+        (&mut visuals.widgets.active, defaults.widgets.active),
+        (&mut visuals.widgets.open, defaults.widgets.open),
+    ] {
+        widget.fg_stroke.color = colors.text.map(rgb).unwrap_or(default.fg_stroke.color);
+    }
+    visuals.window_stroke.color = colors
+        .border
+        .map(rgb)
+        .unwrap_or(defaults.window_stroke.color);
+    visuals.widgets.noninteractive.bg_stroke.color = colors
+        .border
+        .map(rgb)
+        .unwrap_or(defaults.widgets.noninteractive.bg_stroke.color);
+    // Warning / error text (status bar, dialogs, find bar) must stay readable as small text:
+    // egui's default light-mode orange is only about 3:1 against the panel; these reach 4.5:1+.
+    if visuals.dark_mode {
+        visuals.warn_fg_color = Color32::from_rgb(255, 170, 60);
+        visuals.error_fg_color = Color32::from_rgb(255, 110, 100);
+        visuals.selection.bg_fill = Color32::from_rgb(46, 92, 160);
+        visuals.selection.stroke.color = Color32::from_rgb(226, 236, 255);
+        visuals.hyperlink_color = Color32::from_rgb(140, 186, 255);
+        // Text fields a little softer than egui's near-black, still darker than the panels.
+        // Set here, on the context's style, because egui's text fields read their fill from it
+        // and ignore a fill set on a single `Ui`.
+        visuals.text_edit_bg_color = Some(TEXT_FIELD_DARK);
+    } else {
+        visuals.warn_fg_color = Color32::from_rgb(160, 80, 0);
+        visuals.error_fg_color = Color32::from_rgb(190, 30, 30);
+        // The hex view and the editor fallback paint selections at 60% of this color on
+        // white, so it must be strong enough to stay visible after that fade.
+        visuals.selection.bg_fill = Color32::from_rgb(160, 200, 255);
+        visuals.selection.stroke.color = Color32::from_rgb(12, 52, 120);
+        visuals.hyperlink_color = Color32::from_rgb(16, 90, 180);
+    }
+    if let Some([r, g, b]) = colors.selection {
+        visuals.selection.bg_fill = Color32::from_rgb(r, g, b);
+        visuals.selection.stroke.color = if icons::luminance(r, g, b) > 0.179 {
+            Color32::BLACK
+        } else {
+            Color32::WHITE
+        };
+    }
 }
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // 最小化時 eframe 不呼叫 ui；開檔與還原必須在仍會執行的 logic 處理。
-        let requests = self.instance.as_ref().map(|instance| instance.requests()).unwrap_or_default();
+        let requests = self
+            .instance
+            .as_ref()
+            .map(|instance| instance.requests())
+            .unwrap_or_default();
         for files in requests {
             self.open_external_files(ctx, files);
         }
@@ -1631,7 +2200,10 @@ impl eframe::App for App {
 
         // 啟用分頁變化即視為「存取」該檔案：最近存取清單隨開啟／切換即時刷新
         // （與文件視圖面板的「最近存取」一致；未存檔與預覽分頁沒有路徑，不登記）。
-        let active_key = self.tabs.get(self.active).map(|t| (t.doc.id, self.preview_tab_active));
+        let active_key = self
+            .tabs
+            .get(self.active)
+            .map(|t| (t.doc.id, self.preview_tab_active));
         if self.recent_noted != active_key {
             self.recent_noted = active_key;
             if !self.is_preview_tab()
@@ -1658,20 +2230,24 @@ impl eframe::App for App {
         if self.fonts_changed {
             self.fonts_changed = false;
             self.widths.invalidate();
-            if self.settings.fixed_width && self.confirm.is_none() && fonts::editor_is_proportional(&ctx) {
+            // Changing only the interface font must not ask about the editor font again.
+            if std::mem::take(&mut self.editor_font_changed)
+                && self.settings.fixed_width
+                && self.appearance_value(|s| &s.font_family) == &self.settings.font_family
+                && self.confirm.is_none()
+                && fonts::editor_is_proportional(&ctx)
+            {
                 self.confirm = Some(Confirm::ProportionalFont);
             }
         }
-        // 字型：編輯區或介面字型設定改變時重建
-        let wanted_fonts = (self.settings.font_family.clone(), self.settings.ui_font_family.clone());
-        if self.font_applied.as_ref() != Some(&wanted_fonts) {
-            self.fonts.apply(&ctx, &wanted_fonts.0, &wanted_fonts.1);
-            self.font_applied = Some(wanted_fonts);
-            self.fonts_changed = true;
-        }
-
         // 拖放開檔
-        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect()
+        });
         for p in dropped {
             self.open_path(&p);
         }
@@ -1695,10 +2271,20 @@ impl eframe::App for App {
         }
 
         // Ctrl/⌘ + 滾輪縮放字型
-        let zoom = ctx.input(|i| if i.modifiers.command { i.smooth_scroll_delta().y } else { 0.0 });
+        let zoom = ctx.input(|i| {
+            if i.modifiers.command {
+                i.smooth_scroll_delta().y
+            } else {
+                0.0
+            }
+        });
         // 滑鼠在並排的 Markdown 預覽上時，Ctrl+滾輪交給預覽自己縮放
         let over_preview = self.is_preview_tab()
-            || self.tabs.get(self.active).and_then(|tab| tab.md_preview.as_ref()).is_some_and(|p| p.docked() && ui.rect_contains_pointer(p.rect));
+            || self
+                .tabs
+                .get(self.active)
+                .and_then(|tab| tab.md_preview.as_ref())
+                .is_some_and(|p| p.docked() && ui.rect_contains_pointer(p.rect));
         if zoom != 0.0 && ui.rect_contains_pointer(ui.max_rect()) && !over_preview {
             self.settings.font_size = (self.settings.font_size + zoom.signum()).clamp(6.0, 72.0);
             self.save_settings();
@@ -1735,7 +2321,9 @@ impl eframe::App for App {
         }
         if self.settings.show_toolbar && show_bars {
             // 不畫面板分隔線：標題欄（含選單列）與工具列之間不需要一條橫線。
-            egui::Panel::top("toolbar").show_separator_line(false).show(ui, |ui| self.toolbar(ui));
+            egui::Panel::top("toolbar")
+                .show_separator_line(false)
+                .show(ui, |ui| self.toolbar(ui));
         }
         // 狀態列先配置，才會橫跨整個視窗；文件視圖在其上方、緊接工具列底部，
         // 接下來的分頁列與搜尋結果都只佔編輯區寬度，與編輯器左右並排。
@@ -1765,28 +2353,61 @@ impl eframe::App for App {
         }
         if show_bars {
             let strip = form::tab_strip_bg(ui);
-            let frame = egui::Frame::new().fill(strip).inner_margin(egui::Margin { left: 0, right: 0, top: 2, bottom: 0 });
-            egui::Panel::top("tabs").show_separator_line(false).frame(frame).show(ui, |ui| self.tab_bar(ui));
+            let frame = egui::Frame::new().fill(strip).inner_margin(egui::Margin {
+                left: 0,
+                right: 0,
+                top: 2,
+                bottom: 0,
+            });
+            egui::Panel::top("tabs")
+                .show_separator_line(false)
+                .frame(frame)
+                .show(ui, |ui| self.tab_bar(ui));
         }
         if self.fif.show_results {
-            egui::Panel::bottom("fif-results").resizable(true).default_size(180.0).show(ui, |ui| self.find_results_panel(ui));
+            egui::Panel::bottom("fif-results")
+                .resizable(true)
+                .default_size(180.0)
+                .show(ui, |ui| self.find_results_panel(ui));
         }
         if self.runner.show {
-            egui::Panel::bottom("script-output").resizable(true).default_size(180.0).show(ui, |ui| self.script_output_panel(ui));
+            egui::Panel::bottom("script-output")
+                .resizable(true)
+                .default_size(180.0)
+                .show(ui, |ui| self.script_output_panel(ui));
         }
         // 並排面板先分配空間；獨立預覽分頁則在中央區域繪製。
-        if self.tabs.get(self.active).and_then(|tab| tab.md_preview.as_ref()).is_some_and(|pv| pv.docked()) {
+        if self
+            .tabs
+            .get(self.active)
+            .and_then(|tab| tab.md_preview.as_ref())
+            .is_some_and(|pv| pv.docked())
+        {
             self.show_markdown_preview(ui);
         }
-        if self.tabs.get(self.active).and_then(|tab| tab.svg_preview.as_ref()).is_some_and(|pv| pv.docked()) {
+        if self
+            .tabs
+            .get(self.active)
+            .and_then(|tab| tab.svg_preview.as_ref())
+            .is_some_and(|pv| pv.docked())
+        {
             self.show_svg_preview(ui);
         }
-        if self.tabs.get(self.active).and_then(|tab| tab.img_preview.as_ref()).is_some_and(|pv| pv.docked()) {
+        if self
+            .tabs
+            .get(self.active)
+            .and_then(|tab| tab.img_preview.as_ref())
+            .is_some_and(|pv| pv.docked())
+        {
             self.show_img_preview(ui);
         }
         // 分隔線的拖曳範圍會跨入編輯區；留出抓取空間，避免稍後建立的捲軸搶走事件。
         let mut editor_margin = egui::Margin::ZERO;
-        if let Some(pv) = self.tabs.get(self.active).and_then(|tab| tab.md_preview.as_ref()) {
+        if let Some(pv) = self
+            .tabs
+            .get(self.active)
+            .and_then(|tab| tab.md_preview.as_ref())
+        {
             let gap = ui.style().interaction.resize_grab_radius_side.ceil() as i8 + 1;
             match pv.placement {
                 mdpreview::Placement::Right => editor_margin.right = gap,
@@ -1794,7 +2415,11 @@ impl eframe::App for App {
                 mdpreview::Placement::Tab => {}
             }
         }
-        if let Some(pv) = self.tabs.get(self.active).and_then(|tab| tab.svg_preview.as_ref()) {
+        if let Some(pv) = self
+            .tabs
+            .get(self.active)
+            .and_then(|tab| tab.svg_preview.as_ref())
+        {
             let gap = ui.style().interaction.resize_grab_radius_side.ceil() as i8 + 1;
             match pv.placement {
                 mdpreview::Placement::Right => editor_margin.right = gap,
@@ -1802,7 +2427,11 @@ impl eframe::App for App {
                 mdpreview::Placement::Tab => {}
             }
         }
-        if let Some(pv) = self.tabs.get(self.active).and_then(|tab| tab.img_preview.as_ref()) {
+        if let Some(pv) = self
+            .tabs
+            .get(self.active)
+            .and_then(|tab| tab.img_preview.as_ref())
+        {
             let gap = ui.style().interaction.resize_grab_radius_side.ceil() as i8 + 1;
             match pv.placement {
                 mdpreview::Placement::Right => editor_margin.right = gap,
@@ -1812,28 +2441,39 @@ impl eframe::App for App {
         }
         // Opaque panel color: the find / go-to bars and the gaps around them must not show the
         // window's clear color, which is dark even in light mode.
-        let editor_frame = egui::Frame::new().inner_margin(editor_margin).fill(ui.visuals().panel_fill);
-        egui::CentralPanel::default().frame(editor_frame).show(ui, |ui| {
-            if self.tabs.is_empty() {
-                self.empty_workspace(ui);
-            } else if self.is_preview_tab() {
-                self.show_markdown_preview(ui);
-            } else if self.is_svg_preview_tab() {
-                self.show_svg_preview(ui);
-            } else if self.is_img_preview_tab() {
-                self.show_img_preview(ui);
-            } else {
-                self.disk_banner(ui);
-                self.find_bar(ui);
-                self.goto_bar(ui);
-                self.editor_area(ui);
-            }
-        });
+        let editor_frame = egui::Frame::new()
+            .inner_margin(editor_margin)
+            .fill(ui.visuals().panel_fill);
+        egui::CentralPanel::default()
+            .frame(editor_frame)
+            .show(ui, |ui| {
+                if self.tabs.is_empty() {
+                    self.empty_workspace(ui);
+                } else if self.is_preview_tab() {
+                    self.show_markdown_preview(ui);
+                } else if self.is_svg_preview_tab() {
+                    self.show_svg_preview(ui);
+                } else if self.is_img_preview_tab() {
+                    self.show_img_preview(ui);
+                } else {
+                    self.disk_banner(ui);
+                    self.find_bar(ui);
+                    self.goto_bar(ui);
+                    self.editor_area(ui);
+                }
+            });
 
         self.show_dialogs(&ctx);
+        self.apply_theme(&ctx);
+        self.sync_fonts(&ctx);
         self.show_print_preview(&ctx);
         self.show_compare(&ctx);
         self.show_confirm(&ctx);
+        #[cfg(target_os = "macos")]
+        {
+            let panel = self.appearance_palette(Self::is_dark(&ctx)).panel;
+            self.titlebar_tint.update(_frame, panel);
+        }
         // 收藏群組「取代開啟」：關閉流程（含儲存確認）全部結束後接續開啟群組
         if self.confirm.is_none()
             && self.pending_close.is_none()
@@ -1843,7 +2483,10 @@ impl eframe::App for App {
         }
         self.fif.poll(&ctx);
         if let Some(err) = self.runner.poll(&ctx) {
-            self.set_status(format!("{} {err}", self.t("run.input_fail", "無法傳送到程序（可能已結束）：")));
+            self.set_status(format!(
+                "{} {err}",
+                self.t("run.input_fail", "無法傳送到程序（可能已結束）：")
+            ));
         }
         // 「執行輸出」面板也會被面板上的 × 與執行腳本（自動開啟）改變顯示狀態，
         // 這裡統一同步到設定，下次啟動沿用最後的顯示/隱藏。
@@ -1858,20 +2501,23 @@ impl eframe::App for App {
             // 視窗尚未可見時截圖請求會被丟棄，因此每 30 幀重試一次
             if *frames % 30 == 8 {
                 let slot = self.shot_slot.clone();
-                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
-                    if let Ok(mut g) = slot.lock() {
-                        *g = Some(img);
-                    }
-                })));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
+                    egui::ScreenshotCallback::new(move |img| {
+                        if let Ok(mut g) = slot.lock() {
+                            *g = Some(img);
+                        }
+                    }),
+                ));
             }
             let shot = self.shot_slot.lock().ok().and_then(|mut g| g.take());
             if let Some(img) = shot {
                 let [w, h] = img.size;
                 let raw: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
                 if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, raw)
-                    && let Err(e) = buf.save(path.as_path()) {
-                        eprintln!("無法儲存截圖：{e}");
-                    }
+                    && let Err(e) = buf.save(path.as_path())
+                {
+                    eprintln!("無法儲存截圖：{e}");
+                }
                 self.allow_close = true;
             }
             ctx.request_repaint();
@@ -1901,13 +2547,19 @@ impl App {
 
         let maximized = ui.ctx().input(|i| i.viewport().maximized).unwrap_or(false);
         // 快捷控制項跟著選單列走：隱藏選單列時移交給工具列（與非 Windows 行為一致）。
-        let quick_shown = self.settings.show_menubar && !self.post_it && ui.available_width() >= menus::QUICK_CONTROLS_WIDTH;
+        let quick_shown = self.settings.show_menubar
+            && !self.post_it
+            && ui.available_width() >= menus::QUICK_CONTROLS_WIDTH;
         let menus_shown = self.settings.show_menubar && !self.post_it;
-        let icon = self.app_icon.get_or_insert_with(|| load_app_icon(ui.ctx())).clone();
+        let icon = self
+            .app_icon
+            .get_or_insert_with(|| load_app_icon(ui.ctx()))
+            .clone();
         // 欄高 = 選單按鈕自然高 × 1.5。自然高由字型與樣式推導（字高 + 上下內距，且不小於
         // 互動尺寸），不測量已佈局的結果，因此不會出現逐幀回饋放大。
         let text_h = ui.text_style_height(&egui::TextStyle::Button);
-        let menu_h = (text_h + 2.0 * ui.spacing().button_padding.y).max(ui.spacing().interact_size.y);
+        let menu_h =
+            (text_h + 2.0 * ui.spacing().button_padding.y).max(ui.spacing().interact_size.y);
         // 欄（容器）高度 = 選單自然高 × 1.5：固定給面板，避免 `ui.set_height` 只撐大內容
         // 卻不改變面板保留高度，導致選單列下緣被工具列蓋住。
         let bar_height = (menu_h * 1.5).max(24.0);
@@ -1918,65 +2570,91 @@ impl App {
         // 圖示邊長（與欄高等比縮放，保持視覺平衡）
         let icon_size = (bar_height * 0.5).clamp(16.0, 32.0);
 
-        egui::Panel::top("titlebar").exact_size(bar_height).show_separator_line(false).show(ui, |ui| {
-            // 拖動區：`interact` 只註冊互動矩形、不佔用版面（`allocate_rect` 會推進游標，
-            // 把選單列推出面板高度，導致點擊落空）。先註冊者在下，後面的按鈕優先取得點擊。
-            let drag = ui.interact(ui.max_rect(), ui.scope_id().with("titlebar-drag"), egui::Sense::click_and_drag());
-            if drag.drag_started() {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-            }
-            if drag.double_clicked() {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-            }
-            // 內容：右側叢集釘右緣，左側圖示 + 選單列自然由左至右。
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // 視窗按鈕：Win11 風格的整欄平面按鈕（`form::caption_button` 以線段畫字形，
-                // 懸停整格變色、關閉鍵變紅），相鄰不留間距，與原生標題欄一致。
-                let click = |ui: &mut egui::Ui, icon: form::CaptionIcon, name: &str| {
-                    form::caption_button(ui, icon, name, name).clicked()
-                };
-                let spacing_x = ui.spacing().item_spacing.x;
-                ui.spacing_mut().item_spacing.x = 0.0;
-                if click(ui, form::CaptionIcon::Close, &self.t("btn.close", "關閉")) {
-                    // 與原生關閉一致：走 close_requested 流程（未存檔先詢問）。
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        egui::Panel::top("titlebar")
+            .exact_size(bar_height)
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                // 拖動區：`interact` 只註冊互動矩形、不佔用版面（`allocate_rect` 會推進游標，
+                // 把選單列推出面板高度，導致點擊落空）。先註冊者在下，後面的按鈕優先取得點擊。
+                let drag = ui.interact(
+                    ui.max_rect(),
+                    ui.scope_id().with("titlebar-drag"),
+                    egui::Sense::click_and_drag(),
+                );
+                if drag.drag_started() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
-                if click(ui, if maximized { form::CaptionIcon::Restore } else { form::CaptionIcon::Maximize }, &self.t("btn.maximize", "最大化／還原")) {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                if drag.double_clicked() {
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
                 }
-                if click(ui, form::CaptionIcon::Minimize, &self.t("btn.minimize", "最小化")) {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                }
-                ui.spacing_mut().item_spacing.x = spacing_x;
-                if quick_shown {
-                    ui.scope(|ui| {
-                        self.quick_in_menubar = true;
-                        self.quick_controls(ui, true);
-                    });
-                }
-                // 圖示與選單佔用剩餘寬度，並明確由左至右排列；
-                // `MenuBar` 提供「點開一個後懸停自動切換」。
-                // 便利貼模式與「隱藏選單列」時只保留圖示。
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(icon_size, icon_size), egui::Sense::hover());
-                    ui.painter().image(
-                        icon.id(),
-                        icon_rect,
-                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                        egui::Color32::WHITE,
-                    );
-                    if menus_shown {
-                        egui::MenuBar::new().ui(ui, |ui| self.menus(ui));
+                // 內容：右側叢集釘右緣，左側圖示 + 選單列自然由左至右。
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // 視窗按鈕：Win11 風格的整欄平面按鈕（`form::caption_button` 以線段畫字形，
+                    // 懸停整格變色、關閉鍵變紅），相鄰不留間距，與原生標題欄一致。
+                    let click = |ui: &mut egui::Ui, icon: form::CaptionIcon, name: &str| {
+                        form::caption_button(ui, icon, name, name).clicked()
+                    };
+                    let spacing_x = ui.spacing().item_spacing.x;
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    if click(ui, form::CaptionIcon::Close, &self.t("btn.close", "關閉")) {
+                        // 與原生關閉一致：走 close_requested 流程（未存檔先詢問）。
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                     }
+                    if click(
+                        ui,
+                        if maximized {
+                            form::CaptionIcon::Restore
+                        } else {
+                            form::CaptionIcon::Maximize
+                        },
+                        &self.t("btn.maximize", "最大化／還原"),
+                    ) {
+                        ui.ctx()
+                            .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                    }
+                    if click(
+                        ui,
+                        form::CaptionIcon::Minimize,
+                        &self.t("btn.minimize", "最小化"),
+                    ) {
+                        ui.ctx()
+                            .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    }
+                    ui.spacing_mut().item_spacing.x = spacing_x;
+                    if quick_shown {
+                        ui.scope(|ui| {
+                            self.quick_in_menubar = true;
+                            self.quick_controls(ui, true);
+                        });
+                    }
+                    // 圖示與選單佔用剩餘寬度，並明確由左至右排列；
+                    // `MenuBar` 提供「點開一個後懸停自動切換」。
+                    // 便利貼模式與「隱藏選單列」時只保留圖示。
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let (icon_rect, _) = ui.allocate_exact_size(
+                            egui::vec2(icon_size, icon_size),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().image(
+                            icon.id(),
+                            icon_rect,
+                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                            egui::Color32::WHITE,
+                        );
+                        if menus_shown {
+                            egui::MenuBar::new().ui(ui, |ui| self.menus(ui));
+                        }
+                    });
                 });
             });
-        });
     }
 }
 
 /// 目前圖層的下一個形狀索引（記錄每個分頁的繪製區間，供拖動預覽平移形狀）。
 fn next_shape_idx(ui: &egui::Ui) -> egui::layers::ShapeIdx {
-    ui.ctx().graphics_mut(|graphics| graphics.entry(ui.layer_id()).next_idx())
+    ui.ctx()
+        .graphics_mut(|graphics| graphics.entry(ui.layer_id()).next_idx())
 }
 
 /// 拖動預覽（MTT 風格，純繪製、不改變實際順序）：
@@ -1984,7 +2662,12 @@ fn next_shape_idx(ui: &egui::Ui) -> egui::layers::ShapeIdx {
 /// 來源與鄰居的形狀是在 `tab_bar` 裡記錄的繪製區間，這裡按偏移量平移它們。
 fn paint_tab_drag(
     ui: &egui::Ui,
-    tabs: &[(usize, egui::Rect, egui::layers::ShapeIdx, egui::layers::ShapeIdx)],
+    tabs: &[(
+        usize,
+        egui::Rect,
+        egui::layers::ShapeIdx,
+        egui::layers::ShapeIdx,
+    )],
     strip: egui::Rect,
 ) {
     let Some(source) = egui::DragAndDrop::payload::<usize>(ui.ctx()).map(|p| *p) else {
@@ -2001,20 +2684,33 @@ fn paint_tab_drag(
     let row = tabs.first().zip(tabs.last()).map(|(f, l)| f.1.union(l.1));
     let gap = row
         .filter(|row| row.contains(pointer) && !released)
-        .map(|_| tabs.iter().position(|&(_, r, ..)| pointer.x < r.center().x).unwrap_or(tabs.len()));
+        .map(|_| {
+            tabs.iter()
+                .position(|&(_, r, ..)| pointer.x < r.center().x)
+                .unwrap_or(tabs.len())
+        });
     let mut lifted = Vec::new();
     for (pos, &(index, rect, from, to)) in tabs.iter().enumerate() {
         let is_source = pos == src_pos;
         let delta = if is_source {
             // 跟隨指針：保持按下時的抓取偏移，橫向限制在分頁列內
-            let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(rect.center());
-            let x = (rect.left() + pointer.x - origin.x).clamp(strip.left(), (strip.right() - rect.width()).max(strip.left()));
+            let origin = ui
+                .input(|i| i.pointer.press_origin())
+                .unwrap_or(rect.center());
+            let x = (rect.left() + pointer.x - origin.x).clamp(
+                strip.left(),
+                (strip.right() - rect.width()).max(strip.left()),
+            );
             egui::vec2(x - rect.left(), 0.0)
         } else {
             match gap {
                 Some(gap) => {
                     let target = neighbor_offset(pos, src_pos, gap, tabs);
-                    let animated = ui.ctx().animate_value_with_time(egui::Id::unique(("tab-drag", index)), target, 0.12);
+                    let animated = ui.ctx().animate_value_with_time(
+                        egui::Id::unique(("tab-drag", index)),
+                        target,
+                        0.12,
+                    );
                     egui::vec2(animated, 0.0)
                 }
                 None => egui::Vec2::ZERO,
@@ -2065,7 +2761,12 @@ fn neighbor_offset(
     index: usize,
     source: usize,
     gap: usize,
-    tabs: &[(usize, egui::Rect, egui::layers::ShapeIdx, egui::layers::ShapeIdx)],
+    tabs: &[(
+        usize,
+        egui::Rect,
+        egui::layers::ShapeIdx,
+        egui::layers::ShapeIdx,
+    )],
 ) -> f32 {
     if index < source && index >= gap {
         tabs[source].1.width() + (tabs[index + 1].1.left() - tabs[index].1.right())

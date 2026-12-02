@@ -1,0 +1,74 @@
+{
+  "$schema": "../../docs/theme.schema.json",
+  "name": "Gruvbox",
+  "light": {
+    "panel": [235, 219, 178],
+    "window": [251, 241, 199],
+    "text": [60, 56, 54],
+    "selection": [197, 210, 182],
+    "border": [224, 215, 179]
+  },
+  "dark": {
+    "panel": [29, 32, 33],
+    "window": [40, 40, 40],
+    "text": [235, 219, 178],
+    "selection": [60, 68, 65],
+    "border": [67, 65, 59]
+  },
+  "syntax": {
+    "light": {
+      "foreground": [60, 56, 54],
+      "background": [251, 241, 199],
+      "tokens": {
+        "attribute": [181, 118, 20],
+        "boolean": [143, 63, 113],
+        "comment": [124, 111, 100],
+        "constant": [143, 63, 113],
+        "emphasis": [143, 63, 113],
+        "emphasis.strong": [175, 58, 3],
+        "function": [66, 123, 88],
+        "keyword": [157, 0, 6],
+        "link_uri": [7, 102, 120],
+        "number": [143, 63, 113],
+        "operator": [66, 123, 88],
+        "property": [7, 102, 120],
+        "punctuation": [60, 56, 54],
+        "string": [121, 116, 14],
+        "string.escape": [175, 58, 3],
+        "string.regex": [175, 58, 3],
+        "string.special": [175, 58, 3],
+        "tag": [66, 123, 88],
+        "title": [121, 116, 14],
+        "type": [181, 118, 20],
+        "variable": [7, 102, 120]
+      }
+    },
+    "dark": {
+      "foreground": [235, 219, 178],
+      "background": [40, 40, 40],
+      "tokens": {
+        "attribute": [250, 189, 47],
+        "boolean": [211, 134, 155],
+        "comment": [146, 131, 116],
+        "constant": [211, 134, 155],
+        "emphasis": [211, 134, 155],
+        "emphasis.strong": [254, 128, 25],
+        "function": [142, 192, 124],
+        "keyword": [251, 73, 52],
+        "link_uri": [131, 165, 152],
+        "number": [211, 134, 155],
+        "operator": [142, 192, 124],
+        "property": [131, 165, 152],
+        "punctuation": [235, 219, 178],
+        "string": [184, 187, 38],
+        "string.escape": [254, 128, 25],
+        "string.regex": [254, 128, 25],
+        "string.special": [254, 128, 25],
+        "tag": [142, 192, 124],
+        "title": [184, 187, 38],
+        "type": [250, 189, 47],
+        "variable": [131, 165, 152]
+      }
+    }
+  }
+}

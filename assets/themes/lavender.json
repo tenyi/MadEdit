@@ -1,0 +1,74 @@
+{
+  "$schema": "../../docs/theme.schema.json",
+  "name": "Lavender",
+  "light": {
+    "panel": [228, 225, 238],
+    "window": [242, 240, 247],
+    "text": [37, 34, 47],
+    "selection": [221, 213, 245],
+    "border": [213, 208, 227]
+  },
+  "dark": {
+    "panel": [38, 40, 43],
+    "window": [45, 48, 52],
+    "text": [226, 228, 231],
+    "selection": [67, 61, 90],
+    "border": [61, 65, 70]
+  },
+  "syntax": {
+    "light": {
+      "foreground": [37, 34, 47],
+      "background": [242, 240, 247],
+      "tokens": {
+        "attribute": [40, 116, 113],
+        "boolean": [147, 100, 31],
+        "comment": [111, 108, 119],
+        "constant": [117, 78, 169],
+        "emphasis": [52, 120, 79],
+        "emphasis.strong": [106, 79, 196],
+        "function": [113, 78, 180],
+        "keyword": [106, 79, 196],
+        "link_uri": [48, 91, 145],
+        "number": [147, 100, 31],
+        "operator": [112, 107, 128],
+        "property": [40, 116, 113],
+        "punctuation": [90, 88, 99],
+        "string": [52, 120, 79],
+        "string.escape": [147, 100, 31],
+        "string.regex": [173, 72, 81],
+        "string.special": [95, 111, 57],
+        "tag": [106, 79, 196],
+        "title": [117, 78, 169],
+        "type": [48, 91, 145],
+        "variable": [37, 34, 47]
+      }
+    },
+    "dark": {
+      "foreground": [226, 228, 231],
+      "background": [45, 48, 52],
+      "tokens": {
+        "attribute": [126, 194, 190],
+        "boolean": [228, 180, 118],
+        "comment": [149, 151, 154],
+        "constant": [201, 169, 237],
+        "emphasis": [129, 190, 146],
+        "emphasis.strong": [180, 165, 232],
+        "function": [193, 167, 235],
+        "keyword": [180, 165, 232],
+        "link_uri": [158, 199, 246],
+        "number": [228, 180, 118],
+        "operator": [151, 149, 164],
+        "property": [126, 194, 190],
+        "punctuation": [179, 181, 184],
+        "string": [129, 190, 146],
+        "string.escape": [228, 180, 118],
+        "string.regex": [231, 145, 129],
+        "string.special": [174, 186, 133],
+        "tag": [180, 165, 232],
+        "title": [201, 169, 237],
+        "type": [158, 199, 246],
+        "variable": [226, 228, 231]
+      }
+    }
+  }
+}

@@ -224,7 +224,11 @@ impl ViewState {
     }
 
     pub fn row_count(&self, ed: &EditorState) -> usize {
-        let base = if self.wrapped() { self.wrap.rows.len() } else { ed.lines.len() };
+        let base = if self.wrapped() {
+            self.wrap.rows.len()
+        } else {
+            ed.lines.len()
+        };
         self.fold_map.as_ref().map_or(base, |m| m.row_count())
     }
 
@@ -235,7 +239,9 @@ impl ViewState {
 
     /// 換行列 → 顯示列（折疊區內吸附到折疊頭）
     pub(super) fn display_row(&self, wrap_row: usize) -> usize {
-        self.fold_map.as_ref().map_or(wrap_row, |m| m.to_display_row(wrap_row))
+        self.fold_map
+            .as_ref()
+            .map_or(wrap_row, |m| m.to_display_row(wrap_row))
     }
 
     /// 視覺列 → (行號, 起始字元, 結束字元)
@@ -271,7 +277,10 @@ impl ViewState {
             .line_first_row
             .get(line + 1)
             .map_or(self.wrap.rows.len(), |r| *r as usize);
-        (line, (raw_row.saturating_sub(first)) as f32 / (end - first).max(1) as f32)
+        (
+            line,
+            (raw_row.saturating_sub(first)) as f32 / (end - first).max(1) as f32,
+        )
     }
 
     /// 預覽反向同步只改變可視範圍，保留游標與選取；換行時取最接近的視覺列。

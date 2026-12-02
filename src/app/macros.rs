@@ -7,9 +7,9 @@ use std::path::PathBuf;
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 
+use super::App;
 use super::commands::C;
 use super::view::{self, EdAction, Layout};
-use super::App;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum MacroStep {
@@ -17,7 +17,14 @@ pub enum MacroStep {
     Command(String),
     /// 編輯區的輸入與游標動作
     Edit(EdAction),
-    Find { query: String, hex: bool, match_case: bool, whole_word: bool, regex: bool, backward: bool },
+    Find {
+        query: String,
+        hex: bool,
+        match_case: bool,
+        whole_word: bool,
+        regex: bool,
+        backward: bool,
+    },
     /// `in_selection` was added later, so older macro files load with it off.
     ReplaceAll {
         query: String,
@@ -42,7 +49,11 @@ impl MacroState {
     pub fn record(&mut self, step: MacroStep) {
         if self.recording {
             // 連續輸入的文字合併成一步，讓巨集檔較易閱讀
-            if let (MacroStep::Edit(EdAction::Insert(new)), Some(MacroStep::Edit(EdAction::Insert(last)))) = (&step, self.steps.last_mut()) {
+            if let (
+                MacroStep::Edit(EdAction::Insert(new)),
+                Some(MacroStep::Edit(EdAction::Insert(last))),
+            ) = (&step, self.steps.last_mut())
+            {
                 last.push_str(new);
                 return;
             }
@@ -56,7 +67,16 @@ impl MacroState {
 
     pub fn record_command(&mut self, c: C) {
         // 巨集相關命令本身不錄製
-        if !matches!(c, C::StartRecMacro | C::StopRecMacro | C::PlayRecMacro | C::SaveRecMacro | C::RunTempMacro | C::LoadMacro | C::EditMacroFile) {
+        if !matches!(
+            c,
+            C::StartRecMacro
+                | C::StopRecMacro
+                | C::PlayRecMacro
+                | C::SaveRecMacro
+                | C::RunTempMacro
+                | C::LoadMacro
+                | C::EditMacroFile
+        ) {
             self.record(MacroStep::Command(c.id().to_string()));
         }
     }
@@ -69,9 +89,16 @@ pub fn macro_dir() -> Option<PathBuf> {
 
 /// 列出已儲存的巨集檔
 pub fn list_macros() -> Vec<PathBuf> {
-    let Some(dir) = macro_dir() else { return Vec::new() };
+    let Some(dir) = macro_dir() else {
+        return Vec::new();
+    };
     let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect())
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|e| e == "json"))
+                .collect()
+        })
         .unwrap_or_default();
     v.sort();
     v
@@ -93,21 +120,43 @@ impl App {
             self.macros.queued = None;
             return;
         }
-        let Some(steps) = self.macros.queued.take() else { return };
+        let Some(steps) = self.macros.queued.take() else {
+            return;
+        };
         let was_recording = std::mem::replace(&mut self.macros.recording, false);
         for step in steps {
             match step {
                 MacroStep::Command(id) => match C::from_id(&id) {
                     Some(c) => self.run(ctx, c),
-                    None => self.set_status(self.tf("msg.unknown_cmd", "巨集中有未知命令：{q}", None, Some(&id))),
+                    None => self.set_status(self.tf(
+                        "msg.unknown_cmd",
+                        "巨集中有未知命令：{q}",
+                        None,
+                        Some(&id),
+                    )),
                 },
                 MacroStep::Edit(a) => {
-                    let lay = Layout::new(&self.settings, self.doc().mode);
+                    let mut lay = Layout::new(&self.settings, self.doc().mode);
+                    lay.font.size = self.editor_font_size();
                     let settings = self.settings.clone();
                     let tab = &mut self.tabs[self.active];
-                    view::apply_action(&mut tab.doc, &mut tab.view, &a, &settings, &self.widths, &lay);
+                    view::apply_action(
+                        &mut tab.doc,
+                        &mut tab.view,
+                        &a,
+                        &settings,
+                        &self.widths,
+                        &lay,
+                    );
                 }
-                MacroStep::Find { query, hex, match_case, whole_word, regex, backward } => {
+                MacroStep::Find {
+                    query,
+                    hex,
+                    match_case,
+                    whole_word,
+                    regex,
+                    backward,
+                } => {
                     self.find.query = query;
                     self.find.hex = hex;
                     self.settings.search_match_case = match_case;
@@ -115,7 +164,14 @@ impl App {
                     self.settings.search_regex = regex;
                     self.find_next(backward);
                 }
-                MacroStep::ReplaceAll { query, replacement, match_case, whole_word, regex, in_selection } => {
+                MacroStep::ReplaceAll {
+                    query,
+                    replacement,
+                    match_case,
+                    whole_word,
+                    regex,
+                    in_selection,
+                } => {
                     self.find.query = query;
                     self.find.replacement = replacement;
                     self.find.hex = false;
@@ -139,7 +195,10 @@ impl App {
     }
 
     pub fn load_macro_file(&mut self, path: &std::path::Path) {
-        match std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|s| from_json(&s)) {
+        match std::fs::read_to_string(path)
+            .map_err(|e| e.to_string())
+            .and_then(|s| from_json(&s))
+        {
             Ok(steps) => self.play_macro(steps),
             Err(e) => self.message("無法載入巨集", e),
         }
@@ -152,7 +211,10 @@ impl App {
         }
         let title = self.t("msg.save_macro", "儲存巨集").to_string();
         let filter = self.t("msg.macro_filter", "MadEdit 巨集").to_string();
-        let mut dlg = rfd::FileDialog::new().set_title(title).add_filter(filter, &["json"]).set_file_name("macro.json");
+        let mut dlg = rfd::FileDialog::new()
+            .set_title(title)
+            .add_filter(filter, &["json"])
+            .set_file_name("macro.json");
         if let Some(dir) = macro_dir() {
             let _ = std::fs::create_dir_all(&dir);
             dlg = dlg.set_directory(dir);
@@ -174,7 +236,10 @@ mod tests {
 
     #[test]
     fn test_macro_json_roundtrip_and_merge() {
-        let mut m = MacroState { recording: true, ..Default::default() };
+        let mut m = MacroState {
+            recording: true,
+            ..Default::default()
+        };
         m.record_action(EdAction::Insert("a".into()));
         m.record_action(EdAction::Insert("b".into()));
         m.record_command(C::ToUpperCase);
