@@ -1041,28 +1041,34 @@ pub(crate) fn group_row(
             painter.rect_filled(rect, 4.0, hover_fill);
         }
         let y = rect.center().y;
-        // 箭頭懸停高亮（同 MTT 側欄）：指針落在行首箭頭熱區時亮起並加深色，表達「可點」。
+        // Arrow hover highlight (like the editor fold handles): the chevron
+        // brightens while the pointer rests on its zone, signaling clickability.
         let arrow_zone = egui::Rect::from_min_max(
             egui::pos2(rect.left() + indent, rect.top()),
             egui::pos2(rect.left() + indent + ARROW_ZONE_WIDTH, rect.bottom()),
         );
         let arrow_hover = ui.rect_contains_pointer(arrow_zone);
-        // 矢量尖角 V 形（Explorer 風格）取代字體字符 ▾/▸（小字號發虛）。
-        // arrow_rect 是給後續圖示／文字排版用的假想字形框，與舊版面對齊。
+        // A vector chevron (Explorer style) replaces the ▾/▸ font glyphs, which
+        // look faint at small sizes. arrow_rect is an imaginary glyph box that
+        // the icon and text layout align with.
         let arrow_rect = egui::Rect::from_min_max(
             egui::pos2(rect.left() + indent + 5.0, y - 5.0),
             egui::pos2(rect.left() + indent + 14.0, y + 5.0),
         );
         if arrow_hover {
             painter.rect_filled(
-                egui::Rect::from_center_size(arrow_rect.center(), egui::vec2(ARROW_ZONE_WIDTH, ROW_HEIGHT - 8.0)),
+                egui::Rect::from_center_size(
+                    arrow_rect.center(),
+                    egui::vec2(ARROW_ZONE_WIDTH, ROW_HEIGHT - 8.0),
+                ),
                 3.0,
                 ui.visuals().selection.bg_fill.gamma_multiply(0.15),
             );
         }
         let arrow_color = if arrow_hover { strong } else { weak };
         if filled_arrow {
-            // 實心三角（資源管理器用它，與磁碟／資料夾圖示的視覺語言一致）。
+            // Filled triangle (used by the Explorer tree, consistent with the
+            // disk/folder icon language).
             let c = arrow_rect.center();
             let s = 6.0;
             let offsets: [(f32, f32); 3] = if expanded {
@@ -1070,15 +1076,29 @@ pub(crate) fn group_row(
             } else {
                 [(-0.4, -0.5), (0.5, 0.0), (-0.4, 0.5)]
             };
-            let points: Vec<egui::Pos2> = offsets.iter().map(|(ox, oy)| egui::pos2(c.x + ox * s, c.y + oy * s)).collect();
-            painter.add(egui::Shape::convex_polygon(points, arrow_color, egui::Stroke::NONE));
+            let points: Vec<egui::Pos2> = offsets
+                .iter()
+                .map(|(ox, oy)| egui::pos2(c.x + ox * s, c.y + oy * s))
+                .collect();
+            painter.add(egui::Shape::convex_polygon(
+                points,
+                arrow_color,
+                egui::Stroke::NONE,
+            ));
         } else {
             paint_chevron(&painter, arrow_rect.center(), expanded, arrow_color);
         }
-        // 圖示在箭頭與名稱之間（None 時佔 0 寬，版面與原一致）
-        // 圖示與箭頭之間留 16 px：太近會讓人覺得點箭頭容易誤觸圖示。
-        let icon_w = paint_row_icon(ui, egui::pos2(arrow_rect.right() + 16.0, y), icon);
-        let x = arrow_rect.right() + 4.0 + icon_w;
+        // Icon between the arrow and the name (zero width when `None`, layout
+        // unchanged). The icon's center sits 16 px right of the arrow glyph so
+        // a mis-click near the arrow does not hit the icon; the text starts
+        // after the icon's right edge with the same 4 px gap.
+        let icon_cx = arrow_rect.right() + 16.0;
+        let icon_w = paint_row_icon(ui, egui::pos2(icon_cx, y), icon);
+        let x = if icon_w > 0.0 {
+            icon_cx + icon_w / 2.0 + 4.0
+        } else {
+            arrow_rect.right() + 4.0
+        };
         let count_galley = (count > 0).then(|| {
             painter.layout_no_wrap(count.to_string(), egui::FontId::proportional(11.0), weak)
         });
@@ -1113,7 +1133,12 @@ pub(crate) const ARROW_ZONE_WIDTH: f32 = 15.0;
 /// Explorer-style chevron: a sharp vector V (not a font glyph, which goes soft
 /// at small sizes) — points down when expanded, right when collapsed. Mirrors
 /// MTT's `paint_explorer_chevron`: 1.4 px stroke, ~7 px wide.
-pub(crate) fn paint_chevron(painter: &egui::Painter, center: egui::Pos2, expanded: bool, color: egui::Color32) {
+pub(crate) fn paint_chevron(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    expanded: bool,
+    color: egui::Color32,
+) {
     let stroke = egui::Stroke::new(1.4, color);
     let points: Vec<egui::Pos2> = if expanded {
         vec![
@@ -1141,7 +1166,10 @@ pub(crate) fn clicked_arrow(ui: &egui::Ui, response: &egui::Response, indent: f3
     }
     let arrow_zone = egui::Rect::from_min_max(
         egui::pos2(response.rect.left() + indent, response.rect.top()),
-        egui::pos2(response.rect.left() + indent + ARROW_ZONE_WIDTH, response.rect.bottom()),
+        egui::pos2(
+            response.rect.left() + indent + ARROW_ZONE_WIDTH,
+            response.rect.bottom(),
+        ),
     );
     ui.input(|input| {
         input

@@ -363,7 +363,8 @@ impl App {
         let moved_selection = matches!(
             action,
             Action::Select(_) | Action::Enter(_) | Action::Focus(_) | Action::Toggle(_)
-        );        match action {
+        );
+        match action {
             Action::None => {}
             Action::Select(p) => {
                 // 單擊行主體 = 只選中並更新下方列表；展開／收起只認箭頭區與雙擊。
@@ -451,7 +452,10 @@ impl App {
                 } else {
                     20.0
                 };
-                let natural = indent + 6.0 + 12.0 + 4.0 + icon_slot + text_width(ui, &name) + 14.0;
+                // Group-row text starts after the icon's right edge (icon center
+                // sits 16 px right of the arrow glyph), hence the extra 2 px.
+                let natural =
+                    indent + 6.0 + 12.0 + 4.0 + icon_slot + 2.0 + text_width(ui, &name) + 14.0;
                 let resp = favorites::group_row(
                     ui,
                     &name,
@@ -487,8 +491,10 @@ impl App {
                             if e.dir {
                                 dirs.push(path.join(&e.name));
                             }
-                            // 只有分欄關閉（純樹形態）時才把檔案內聯到樹；
-                            // 分欄開啟時樹保持純資料夾清單，內容由下方列表呈現。
+                            // Inline files into the tree only when the split
+                            // column is off (pure tree mode); with the column
+                            // on, the tree stays a pure folder list and the
+                            // contents show in the pane below.
                             else if is_selected
                                 && !self.explorer.split
                                 && (!filtered || glob_match(&e.name, &self.explorer.filter_applied))
