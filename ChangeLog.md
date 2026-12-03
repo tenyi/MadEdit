@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.6.12] - 2026-12-03
+
 ### Added
 - View > Theme > Edit Theme Colors opens a theme editor with independent light and dark interface colors and a live code sample. Changes are saved with Apply or OK.
 - The theme editor includes all 26 OxideMerge presets with paired light and dark interface and syntax colors. Eight retain their original syntax palettes, and the other 18 have matching palettes created for MadEdit.
@@ -559,7 +561,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - Initial project. The Slint version implemented encoding support, a custom-drawn editor, a large-file engine, rectangular selection, find and replace, syntax highlighting, go-to-line, line endings, bookmarks, external change monitoring and the classic UI.
 
-[Unreleased]: https://github.com/tenyi/MadEdit/compare/v0.6.11...HEAD
+[Unreleased]: https://github.com/tenyi/MadEdit/compare/v0.6.12...HEAD
+[0.6.12]: https://github.com/tenyi/MadEdit/compare/v0.6.11...v0.6.12
 [0.6.11]: https://github.com/tenyi/MadEdit/compare/v0.6.10...v0.6.11
 [0.6.10]: https://github.com/tenyi/MadEdit/compare/v0.6.9...v0.6.10
 [0.6.9]: https://github.com/tenyi/MadEdit/compare/v0.6.8...v0.6.9
