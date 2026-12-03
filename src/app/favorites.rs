@@ -32,17 +32,15 @@ const RECENT_ITEM_INDENT: f32 = 18.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FileViewTab {
     List,
-    Open,
     Explorer,
 }
 
 impl FileViewTab {
-    const ALL: [FileViewTab; 3] = [FileViewTab::List, FileViewTab::Open, FileViewTab::Explorer];
+    const ALL: [FileViewTab; 2] = [FileViewTab::List, FileViewTab::Explorer];
 
     fn label(self, app: &App) -> &'static str {
         match self {
             FileViewTab::List => app.t("view.tab_list", "歷史檔案"),
-            FileViewTab::Open => app.t("view.tab_open", "開啟"),
             FileViewTab::Explorer => app.t("view.tab_explorer", "資源管理器"),
         }
     }
@@ -79,9 +77,6 @@ enum FavAction {
     OpenRecent(PathBuf),
     /// Remove a file from the recent list (the file itself is untouched).
     RemoveRecent(PathBuf),
-    /// Close an editor tab (or its Markdown preview page) listed in the 「開啟」 view.
-    CloseView(usize, bool),
-    ActivateView(usize, bool),
     NewGroup,
     RenameGroup(usize),
     DeleteGroup(usize),
@@ -170,7 +165,6 @@ impl App {
         );
         match self.file_view_tab {
             FileViewTab::List => self.file_view_list(&mut list_ui, &mut action),
-            FileViewTab::Open => self.file_view_open_tabs(&mut list_ui, &mut action),
             FileViewTab::Explorer => self.explorer_panel(&mut list_ui),
         }
         ui.advance_cursor_after_rect(full);
@@ -406,73 +400,7 @@ impl App {
         }
     }
 
-    /// 「開啟」頁籤：目前開啟的所有編輯器分頁（含 Markdown 預覽分頁），點一下切換。
-    fn file_view_open_tabs(&mut self, ui: &mut egui::Ui, action: &mut Option<FavAction>) {
-        let rows = self.tab_pages();
-        let active = self.active;
-        let preview_active = self.is_preview_tab();
-        let unsaved = self.t("st.unsaved", "尚未儲存").to_string();
-        let preview_title = self.t("md.title", "Markdown 預覽").to_string();
-        let no_files = self.t("st.no_document", "沒有開啟的檔案");
-        let close_label = self.t("fav.close_tab", "關閉此分頁").to_string();
-        // 兩個方向都可捲動：面板壓窄時長檔名撐開並出現橫向捲軸（floating 樣式同上）。
-        egui::ScrollArea::both()
-            .id_salt("file-view-open-tabs")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                if rows.is_empty() {
-                    ui.add_space(8.0);
-                    ui.add(egui::Label::new(RichText::new(no_files).weak()).wrap());
-                }
-                for (i, preview) in rows {
-                    let tab = &self.tabs[i];
-                    let mut label = if preview {
-                        format!("{} — {preview_title}", tab.doc.display_name())
-                    } else {
-                        tab.doc.display_name()
-                    };
-                    if !preview {
-                        if tab.doc.is_modified() {
-                            label.push_str(" *");
-                        }
-                        if tab.doc.read_only {
-                            label.push_str(" 🔒");
-                        }
-                    }
-                    let tooltip = tab
-                        .doc
-                        .path
-                        .as_ref()
-                        .map(|p| crate::core::display_path(p))
-                        .unwrap_or_else(|| unsaved.clone());
-                    let selected = i == active && preview == preview_active;
-                    let row_w = item_row_natural_width(ui, &label, 6.0, true, &RowIcon::None);
-                    let (resp, close) = item_row(
-                        ui,
-                        &label,
-                        6.0,
-                        selected,
-                        true,
-                        &close_label,
-                        &RowIcon::None,
-                        Some(row_w),
-                        false,
-                    );
-                    let resp = resp.on_hover_text(tooltip);
-                    if resp.clicked() {
-                        *action = Some(FavAction::ActivateView(i, preview));
-                    }
-                    // 雙擊等同於雙擊編輯器分頁標題：關閉該分頁（預覽列則關閉預覽）。
-                    if resp.double_clicked() {
-                        *action = Some(FavAction::CloseView(i, preview));
-                    }
-                    if close.map_or(false, |c| c.clicked()) {
-                        *action = Some(FavAction::CloseView(i, preview));
-                    }
-                }
-            });
-    }
+    /// 「開啟」頁籤已移除：目前開啟的分頁清單由頁籤列右端的「頁籤管理」按鈕提供。
 
     fn apply_favorites_action(&mut self, action: FavAction) {
         match action {
@@ -504,22 +432,6 @@ impl App {
                 self.settings.recent_files.retain(|p| p != &path);
                 self.save_settings();
             }
-            FavAction::CloseView(i, preview) => {
-                if i < self.tabs.len() {
-                    if preview {
-                        let was_active = self.active == i && self.is_preview_tab();
-                        self.tabs[i].md_preview = None;
-                        if was_active {
-                            self.preview_tab_active = false;
-                            self.focus_editor = true;
-                        }
-                    } else {
-                        let id = self.tabs[i].doc.id;
-                        self.request_close(vec![id], false);
-                    }
-                }
-            }
-            FavAction::ActivateView(i, preview) => self.activate_view(i, preview),
             FavAction::NewGroup => self.open_favorite_name_dialog(FavTarget::NewGroup),
             FavAction::RenameGroup(gi) => self.open_favorite_name_dialog(FavTarget::Group(gi)),
             FavAction::RenameItem(gi, ii) => {

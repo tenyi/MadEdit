@@ -19,6 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The expand/collapse arrows are drawn as crisp vector shapes instead of faint font glyphs: a chevron for the editor's gutter fold handles and the File History tree, filled triangles in the Explorer tree. The editor's fold arrows — like the File History arrows — highlight while hovered to show they are clickable.
 
 ### Changed
+- The docked File View drops the "Open" tab: the tab strip's "Manage Tabs" list is the single place for switching and closing open tabs. That list gains a non-selectable "Others" first row whose × closes every tab except the active one (unsaved files still ask first), and its rows show the file's full path on hover.
 - Lists in the docked File View (Favorites / Recent, Open) and the tab strip's "Manage Tabs" list scroll horizontally when the panel is narrow or a file name is long, instead of truncating the text. Scrollbars across the interface follow one floating style: invisible until the pointer enters a scrollable region, then a thin bar appears only in directions whose content overflows, widening only while the pointer rests on the bar itself for dragging.
 - The line-number column is narrower: tighter padding around the numbers, the bookmark strip and the fold column.
 - The editor's tab strip no longer shows a horizontal scrollbar over the tab titles when the tabs overflow. Tabs scroll with the wheel (and the active tab still scrolls into view), and a "Manage Tabs" button at the right end of the strip — a small framed box with the open-tab count — opens a list of every open tab, like UltraEdit's list: the rows match the Open list of the docked File View, the active row is highlighted, rows show their unsaved "*" and read-only marks, clicking a row switches to it, and the row's × (visible on hover, red under the pointer) or a double-click closes it.
@@ -81,6 +82,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - 展開／收合箭頭改用清晰的向量圖形繪製，不再是在小字級下顯得模糊的字型符號：編輯區的折疊標記與「歷史檔案」樹使用 V 形箭頭，Explorer 樹使用實心三角形。編輯區的折疊箭頭也和「歷史檔案」的箭頭一樣，滑鼠移到上方時會加亮，表示可以點選。
 
 #### 變更
+- 停靠欄移除「開啟」頁籤：頁籤列的「頁籤管理」清單成為切換與關閉分頁的唯一入口。該清單新增不可選的首列「其它」，列尾的 × 可一鍵關閉當前分頁以外的全部分頁（未儲存的檔案仍會先詢問）；清單列懸停時顯示檔案完整路徑。
 - 停靠欄（收藏／最近、打開）與頁籤列「頁籤管理」清單在面板壓窄或檔名過長時可橫向捲動，不再截斷文字。全介面捲軸統一為浮動樣式：預設不顯示，滑鼠進入可捲動區域後，僅在內容越界的方向出現細捲軸；指到捲軸本身時才加粗以便拖拽。
 - 行號欄更窄：縮小行號、書籤欄與折疊欄周圍的留白。
 - 編輯區頁籤溢出時不再顯示壓在頁籤標題上的橫向捲軸。頁籤改以滾輪捲動（啟動分頁仍會自動捲動到可見），頁籤列右端新增「頁籤管理」按鈕——方框內顯示開啟的分頁數——點開全部分頁的清單，與 UltraEdit 的清單一致：列的樣式與停靠欄「打開」列表相同，目前列以選中色標示，列上有未儲存「*」與唯讀「🔒」標記，點選即切換，列尾的「×」（hover 才出現、指到時變紅）或雙擊可關閉該分頁。

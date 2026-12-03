@@ -1444,6 +1444,7 @@ impl App {
         let mut activate = None;
         let mut close = None;
         let mut close_preview = None;
+        let mut close_others = false;
         let mut menu_cmd: Option<(usize, C)> = None;
         let unsaved = self.t("st.unsaved", "尚未儲存").to_string();
         let preview_title = self.t("md.title", "Markdown 預覽").to_string();
@@ -1793,6 +1794,31 @@ impl App {
                             .auto_shrink([false, false])
                             .show(&mut list_ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 2.0;
+                                // MTT 同款首項「其它」：本行不可選，只提供列尾 × 一鍵關閉
+                                // 當前分頁以外的全部頁籤（含預覽頁）。
+                                let others = self.t("tab.manage_others", "其它");
+                                let others_tip = self.cmd_text(C::CloseOthers).to_string();
+                                let others_w = favorites::item_row_natural_width(
+                                    ui,
+                                    others,
+                                    6.0,
+                                    true,
+                                    &favorites::RowIcon::None,
+                                );
+                                let (_resp, others_close) = favorites::item_row(
+                                    ui,
+                                    others,
+                                    6.0,
+                                    false,
+                                    true,
+                                    &others_tip,
+                                    &favorites::RowIcon::None,
+                                    Some(others_w),
+                                    false,
+                                );
+                                if others_close.is_some_and(|c| c.clicked()) {
+                                    close_others = true;
+                                }
                                 for (i, preview) in rows {
                                     let tab = &self.tabs[i];
                                     let mut label = if preview {
@@ -1826,6 +1852,14 @@ impl App {
                                         &favorites::RowIcon::None,
                                         Some(row_w),
                                         false,
+                                    );
+                                    // 懸停顯示檔案完整路徑（未存檔顯示「尚未儲存」）。
+                                    let resp = resp.on_hover_text(
+                                        tab.doc
+                                            .path
+                                            .as_ref()
+                                            .map(|p| crate::core::display_path(p))
+                                            .unwrap_or_else(|| unsaved.clone()),
                                     );
                                     if resp.clicked() {
                                         activate = Some((i, preview));
@@ -1887,6 +1921,7 @@ impl App {
                 activate = None;
                 close = None;
                 close_preview = None;
+                close_others = false;
                 menu_cmd = None;
             }
         }
@@ -1900,6 +1935,28 @@ impl App {
         if let Some(i) = close_preview {
             self.tabs[i].md_preview = None;
             if i == self.active {
+                self.preview_tab_active = false;
+                self.focus_editor = true;
+            }
+        }
+        // 清單首項「其它」的 ×：關閉當前分頁以外的全部頁籤（未儲存變更仍會先詢問）。
+        if close_others {
+            let keep_preview = self.is_preview_tab();
+            let mut ids = Vec::new();
+            for (i, preview) in self.tab_pages() {
+                if i == self.active && preview == keep_preview {
+                    continue;
+                }
+                if preview {
+                    self.tabs[i].md_preview = None;
+                } else {
+                    ids.push(self.tabs[i].doc.id);
+                }
+            }
+            if !ids.is_empty() {
+                self.request_close(ids, false);
+            }
+            if !keep_preview {
                 self.preview_tab_active = false;
                 self.focus_editor = true;
             }
