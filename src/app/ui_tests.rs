@@ -10035,3 +10035,114 @@ fn test_find_in_files_results_mark_clipped_lines_and_close_like_other_panels() {
     }
     assert!(red, "the hovered close × is not red");
 }
+
+/// The editor context menu takes keyboard focus while open and must hand it back when
+/// it closes: with no prior left click, Select All from the menu followed by Delete
+/// must still edit the document.
+#[test]
+fn test_editor_context_menu_select_all_keeps_keyboard_focus() {
+    let mut h = harness();
+    h.state_mut().doc_mut().editor.set_text("abc\ndef");
+    // set_text bypasses the edit path, so drop the stale line layout cache (as after opening a file).
+    h.state_mut().tabs[0].view.clear_frame_layout();
+    h.run_steps(2);
+    {
+        let st = h.state();
+        assert_eq!(
+            st.doc().editor.lines,
+            vec!["abc".to_string(), "def".to_string()]
+        );
+        assert_eq!(st.active, 0, "active tab index");
+    }
+    let rect = h.state().tabs[0].view.text_rect;
+    assert!(rect.width() > 0.0, "editor laid out");
+    let inside = egui::pos2(rect.left() + 30.0, rect.top() + 10.0);
+    // Deliberately no left click first: this is the path where the keyboard stopped working.
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos: inside,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.run_steps(2);
+    assert!(
+        h.query_all_by(|n| n.label().is_some_and(|l| l.contains("全選")))
+            .next()
+            .is_some(),
+        "right click opens the editor context menu"
+    );
+    h.get_by(|n| {
+        n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|l| l.contains("全選"))
+    })
+    .click();
+    h.run_steps(3);
+    assert!(
+        !h.state().doc().editor.selection.is_empty(),
+        "context-menu Select All must select the whole document"
+    );
+    // Focus is back in the editor, so Delete removes the selection.
+    for pressed in [true, false] {
+        h.event(Event::Key {
+            key: Key::Delete,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.run_steps(3);
+    assert!(
+        h.state().doc().text().is_empty(),
+        "Delete must work after a context-menu Select All"
+    );
+}
+
+/// Closing the editor context menu by clicking another text field (here the title bar's
+/// quick search) must leave keyboard focus in that field instead of pulling it back
+/// into the editor, where the typed text would land in the document.
+#[test]
+fn test_editor_context_menu_closed_by_another_field_keeps_that_fields_focus() {
+    let mut h = harness();
+    h.state_mut().doc_mut().editor.set_text("abc");
+    h.state_mut().tabs[0].view.clear_frame_layout();
+    h.run_steps(2);
+    let editor = h.state().tabs[0].view.text_rect;
+    let field_pos = h
+        .query_all_by(|n| n.role() == egui::accesskit::Role::TextInput)
+        .next()
+        .map(|n| n.rect().center())
+        .expect("quick search field");
+    let click = |h: &mut Harness<'static, App>, pos: egui::Pos2, button| {
+        h.event(Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.event(Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        h.run_steps(3);
+    };
+    let menu_open = |h: &Harness<'static, App>| {
+        h.query_all_by(|n| n.label().is_some_and(|l| l.contains("全選")))
+            .next()
+            .is_some()
+    };
+    click(
+        &mut h,
+        egui::pos2(editor.left() + 30.0, editor.top() + 10.0),
+        egui::PointerButton::Secondary,
+    );
+    assert!(menu_open(&h), "right click opens the editor context menu");
+    click(&mut h, field_pos, egui::PointerButton::Primary);
+    assert!(!menu_open(&h), "clicking the field closes the menu");
+    type_text(&mut h, "zz");
+    assert_eq!(
+        h.state().doc().text(),
+        "abc",
+        "text typed into the quick search field must not reach the editor"
+    );
+}

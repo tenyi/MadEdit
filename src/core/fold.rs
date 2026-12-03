@@ -40,6 +40,10 @@ pub enum CommentStyle {
     CLike,
     /// `#`, `<# … #>`, backtick escapes and `@"…"@` heredocs.
     PowerShell,
+    /// Shell scripts: `#` line comments, backslash escapes inside double
+    /// quotes, no block comments. Backticks are command substitution, not
+    /// escapes, and heredoc bodies are treated as ordinary text.
+    Shell,
 }
 
 /// What kind of folding a syntax supports.
@@ -48,6 +52,12 @@ pub enum FoldKind {
     Braces(CommentStyle),
     /// Python-style blocks: a line ending in `:` folds the more-indented lines.
     Indent,
+    /// INI/TOML-style sections: a `[section]` / `[[section]]` header line folds
+    /// the entries below it until the next header.
+    Sections,
+    /// XML/HTML-style tags: an element whose open tag and matching close tag
+    /// sit on different lines folds the lines between them.
+    Tags,
 }
 
 /// Folding rule for a syntax name, or `None` when the syntax has no folding.
@@ -55,10 +65,20 @@ pub fn fold_kind(name: &str) -> Option<FoldKind> {
     match name {
         "Python" => return Some(FoldKind::Indent),
         "PowerShell" => return Some(FoldKind::Braces(CommentStyle::PowerShell)),
+        // Shell scripts (*.sh → Bourne Again Shell (bash)) fold `{ ... }` blocks
+        // with their own comment/quote conventions (see CommentStyle::Shell).
+        "Shell" | "Bourne Again Shell (bash)" => {
+            return Some(FoldKind::Braces(CommentStyle::Shell));
+        }
+        // INI files and ztr compression configs (*.ztrtoml, shown as syntax "ztr")
+        // are both `[section]` key-value files.
+        "INI" | "ztr" => return Some(FoldKind::Sections),
         "C" | "C++" | "C#" | "Java" | "JavaScript" | "TypeScript" | "Go" | "Rust" | "PHP"
         | "Squirrel" | "nut" | "D" | "Groovy" | "Scala" | "Objective-C" | "JSON" | "CSS" => {
             return Some(FoldKind::Braces(CommentStyle::CLike));
         }
+        // XML and HTML fold by tag pairs (including XML content such as .drawio).
+        "XML" | "HTML" => return Some(FoldKind::Tags),
         _ => {}
     }
     None
@@ -176,6 +196,8 @@ impl FoldModel {
         let candidates = match fold_kind(syntax) {
             Some(FoldKind::Braces(style)) => detect_folds_with(lines, style),
             Some(FoldKind::Indent) => detect_indent_folds(lines),
+            Some(FoldKind::Sections) => detect_section_folds(lines),
+            Some(FoldKind::Tags) => detect_tag_folds(lines, syntax == "HTML"),
             None => Vec::new(),
         };
         // Keep active folds that still correspond to a detected range.
@@ -358,6 +380,254 @@ pub fn detect_indent_folds(lines: &[String]) -> Vec<FoldRange> {
     out
 }
 
+/// INI/TOML-style sections: a trimmed line that is exactly a `[section]` or
+/// `[[section]]` header folds every entry below it until the line before the
+/// next header. Trailing blank lines are excluded from the range, and so is a
+/// comment run (`#` / `;` full-line comments) directly above the next header —
+/// those comments describe the next section and must stay visible when the
+/// previous section collapses. A section with no entries produces no fold.
+pub fn detect_section_folds(lines: &[String]) -> Vec<FoldRange> {
+    let is_header = |line: &str| {
+        let t = line.trim();
+        t.starts_with('[') && t.ends_with(']')
+    };
+    let stays_visible = |line: &str| {
+        let t = line.trim();
+        t.is_empty() || t.starts_with('#') || t.starts_with(';')
+    };
+    let headers: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| is_header(l))
+        .map(|(i, _)| i)
+        .collect();
+    let mut out = Vec::new();
+    for (n, &header) in headers.iter().enumerate() {
+        let limit = headers.get(n + 1).copied().unwrap_or(lines.len());
+        let mut end = limit.saturating_sub(1);
+        while end > header && stays_visible(&lines[end]) {
+            end -= 1;
+        }
+        if end > header {
+            out.push(FoldRange::new(header, end));
+        }
+    }
+    out
+}
+
+/// HTML void elements: written without a close tag, so they must never open a fold.
+const HTML_VOID_TAGS: [&str; 12] = [
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "wbr",
+];
+
+/// XML/HTML tag folds: an element whose open tag closes (`>`) and whose matching
+/// `</name>` sit on different lines folds the lines between them. Comments,
+/// CDATA, doctypes and other markup declarations, processing instructions,
+/// open tags spanning lines, self-closing tags and quoted attributes containing
+/// `>` are handled; a lone unmatched close tag is ignored. When several elements
+/// open on the same line, only the outermost one becomes a fold header (a line
+/// can carry a single marker), covering the whole span. Only ranges of 2+ lines
+/// produce a fold.
+///
+/// With `html`, tag names match case-insensitively, void elements (`<img>`, …)
+/// never open a fold and the raw text inside `<script>` / `<style>` is skipped,
+/// so `a<b` in a script is not read as a tag. XML matches names exactly and has
+/// no void or raw-text elements.
+pub fn detect_tag_folds(lines: &[String], html: bool) -> Vec<FoldRange> {
+    fn tag_name(text: &[u8], from: usize) -> (&str, usize) {
+        let mut end = from;
+        while end < text.len()
+            && (text[end].is_ascii_alphanumeric()
+                || text[end] == b'_'
+                || text[end] == b'-'
+                || text[end] == b'.'
+                || text[end] == b':')
+        {
+            end += 1;
+        }
+        (std::str::from_utf8(&text[from..end]).unwrap_or(""), end)
+    }
+
+    /// Scan for the `>` that closes a tag, keeping `>` inside quoted attributes inline.
+    fn tag_end(text: &[u8], from: usize) -> Option<(usize, bool)> {
+        let mut quote = 0u8;
+        for (j, &c) in text.iter().enumerate().skip(from) {
+            if quote != 0 {
+                if c == quote {
+                    quote = 0;
+                }
+            } else if c == b'"' || c == b'\'' {
+                quote = c;
+            } else if c == b'>' {
+                return Some((j, j > from && text[j - 1] == b'/'));
+            }
+        }
+        None
+    }
+
+    /// Byte offset of the `</name` that ends a raw-text element, if on this line.
+    fn raw_text_end(text: &[u8], from: usize, name: &str) -> Option<usize> {
+        let name = name.as_bytes();
+        (from..text.len()).find(|&j| {
+            text[j..].starts_with(b"</")
+                && text
+                    .get(j + 2..j + 2 + name.len())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                && !text.get(j + 2 + name.len()).is_some_and(|c| {
+                    c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.' | b':')
+                })
+        })
+    }
+
+    let same_name = |a: &str, b: &str| {
+        if html {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    };
+    let is_void = |name: &str| html && HTML_VOID_TAGS.iter().any(|v| v.eq_ignore_ascii_case(name));
+    let is_raw_text = |name: &str| {
+        html && (name.eq_ignore_ascii_case("script") || name.eq_ignore_ascii_case("style"))
+    };
+
+    // Open elements: (name, line where the open tag's `>` sits)
+    let mut stack: Vec<(&str, usize)> = Vec::new();
+    // An open tag whose `>` has not been found yet; the fold header becomes the
+    // line where that `>` eventually sits.
+    let mut pending: Option<&str> = None;
+    let mut out = Vec::new();
+    let mut in_comment = false;
+    let mut in_cdata = false;
+    let mut in_decl = false;
+    // Inside an HTML raw-text element (`<script>`, `<style>`) until its close tag.
+    let mut raw_text: Option<&str> = None;
+    for (line_no, line) in lines.iter().enumerate() {
+        let text = line.as_bytes();
+        let mut i = 0usize;
+        while i < text.len() {
+            if let Some(name) = raw_text {
+                match raw_text_end(text, i, name) {
+                    Some(at) => {
+                        // Resume at the close tag, which pairs as usual.
+                        raw_text = None;
+                        i = at;
+                    }
+                    None => break,
+                }
+            } else if in_comment {
+                match text[i..].windows(3).position(|w| w == b"-->") {
+                    Some(at) => {
+                        in_comment = false;
+                        i += at + 3;
+                    }
+                    None => break,
+                }
+            } else if in_cdata {
+                match text[i..].windows(3).position(|w| w == b"]]>") {
+                    Some(at) => {
+                        in_cdata = false;
+                        i += at + 3;
+                    }
+                    None => break,
+                }
+            } else if in_decl {
+                // `<!DOCTYPE …>` and `<?xml …?>` spanning lines: skip until `>`.
+                if let Some(at) = text[i..].iter().position(|&c| c == b'>') {
+                    in_decl = false;
+                    i += at + 1;
+                } else {
+                    break;
+                }
+            } else if let Some(name) = pending.take() {
+                // Finish an open tag that started on an earlier line.
+                match tag_end(text, i) {
+                    Some((at, self_closing)) => {
+                        i = at + 1;
+                        if !self_closing && !is_void(name) {
+                            stack.push((name, line_no));
+                            if is_raw_text(name) {
+                                raw_text = Some(name);
+                            }
+                        }
+                    }
+                    None => {
+                        pending = Some(name);
+                        break;
+                    }
+                }
+            } else if text[i] == b'<' {
+                let b = text.get(i + 1).copied();
+                if b == Some(b'!') {
+                    if text[i..].starts_with(b"<!--") {
+                        in_comment = true;
+                        i += 4;
+                    } else if text[i..].starts_with(b"<![CDATA[") {
+                        in_cdata = true;
+                        i += 9;
+                    } else {
+                        // `<!DOCTYPE …>`, `<!ENTITY …>`, …: skip to the closing `>`.
+                        in_decl = true;
+                        i += 2;
+                    }
+                } else if b == Some(b'?') {
+                    in_decl = true;
+                    i += 2;
+                } else if b == Some(b'/') {
+                    let (name, end) = tag_name(text, i + 2);
+                    if end > i + 2 {
+                        if let Some(at) = text[end..].iter().position(|&c| c == b'>') {
+                            // Close the nearest matching open element; anything
+                            // opened inside it ends at the same fold range.
+                            if let Some(pos) = stack.iter().rposition(|(n, _)| same_name(n, name)) {
+                                let (_, header) = stack.remove(pos);
+                                if header < line_no {
+                                    out.push(FoldRange::new(header, line_no));
+                                }
+                                // Lenient recovery: anything left open inside the
+                                // closed element folds nowhere, but the stack stays sane.
+                                stack.truncate(pos);
+                            }
+                            i = end + at + 1;
+                            continue;
+                        }
+                        break;
+                    }
+                    i += 2;
+                } else if b.is_some_and(|c| c.is_ascii_alphabetic() || c == b'_') {
+                    let (name, end) = tag_name(text, i + 1);
+                    match tag_end(text, end) {
+                        Some((at, self_closing)) => {
+                            i = at + 1;
+                            if !self_closing && !is_void(name) {
+                                stack.push((name, line_no));
+                                if is_raw_text(name) {
+                                    raw_text = Some(name);
+                                }
+                            }
+                        }
+                        None => {
+                            // Tag continues on the next line; resolve it there.
+                            pending = Some(name);
+                            break;
+                        }
+                    }
+                } else {
+                    i += 1;
+                }
+            } else {
+                i += 1;
+            }
+        }
+    }
+    // A line carries a single fold marker: when several elements open on the
+    // same line, keep only the outermost range (the largest span) per header.
+    out.sort_by_key(|r| std::cmp::Reverse(r.end));
+    out.sort_by_key(|r| r.header);
+    out.dedup_by(|a, b| a.header == b.header);
+    out
+}
+
 /// Multi-line `[ … ]` blocks: a line that ends with an unclosed `[` folds until
 /// the line whose last `]` brings the depth back to zero. Brackets inside
 /// strings and `#` comments are ignored. Only spans of 2+ lines produce a fold.
@@ -509,6 +779,7 @@ fn scan(lines: &[String], style: CommentStyle) -> (Vec<FoldRange>, Vec<FoldRange
                 let closes = match style {
                     CommentStyle::CLike => c == '*' && chars.peek() == Some(&'/'),
                     CommentStyle::PowerShell => c == '#' && chars.peek() == Some(&'>'),
+                    CommentStyle::Shell => false,
                 };
                 if closes {
                     chars.next();
@@ -540,13 +811,23 @@ fn scan(lines: &[String], style: CommentStyle) -> (Vec<FoldRange>, Vec<FoldRange
                             quote = None;
                         }
                     }
+                    CommentStyle::Shell => {
+                        // Backslash escapes only inside double quotes; single
+                        // quotes are fully literal. Backticks stay ordinary
+                        // characters so `cmd` substitution parses fine.
+                        if q == '"' && c == '\\' {
+                            chars.next();
+                        } else if c == q {
+                            quote = None;
+                        }
+                    }
                 }
                 continue;
             }
-            // Line comment marker: `//` for C-like, `#` for PowerShell.
+            // Line comment marker: `//` for C-like, `#` for PowerShell and shell.
             let line_marker = match style {
                 CommentStyle::CLike => c == '/' && chars.peek() == Some(&'/'),
-                CommentStyle::PowerShell => c == '#',
+                CommentStyle::PowerShell | CommentStyle::Shell => c == '#',
             };
             if line_marker {
                 if first_nonspace {
@@ -554,10 +835,11 @@ fn scan(lines: &[String], style: CommentStyle) -> (Vec<FoldRange>, Vec<FoldRange
                 }
                 break;
             }
-            // Block comment opener: `/*` or `<#`.
+            // Block comment opener: `/*` or `<#` (shell has none).
             let block_marker = match style {
                 CommentStyle::CLike => c == '/' && chars.peek() == Some(&'*'),
                 CommentStyle::PowerShell => c == '<' && chars.peek() == Some(&'#'),
+                CommentStyle::Shell => false,
             };
             if block_marker {
                 first_nonspace = false;
@@ -976,6 +1258,166 @@ mod tests {
     }
 
     #[test]
+    fn test_ini_and_ztr_sections_fold() {
+        // INI and ztr (*.ztrtoml) share [section] / [[section]] folding.
+        let src = lines(
+            "; top comment\n[alpha]\na = 1\nb = 2\n\n[[group]]\nx = [1, 2]\ny = 3\n\n\n[beta]\nc = 4\n",
+        );
+        let expected = vec![
+            FoldRange::new(1, 3),
+            FoldRange::new(5, 7),
+            FoldRange::new(10, 11),
+        ];
+        assert_eq!(
+            detect_section_folds(&src),
+            expected,
+            "sections fold to the line before the next header, trailing blanks excluded"
+        );
+        for syntax in ["INI", "ztr"] {
+            let mut model = FoldModel::default();
+            model.refresh(&src, syntax, 1);
+            assert_eq!(
+                model.candidates(),
+                expected.as_slice(),
+                "{syntax} sections fold"
+            );
+            model.toggle(5);
+            assert_eq!(model.active(), &[FoldRange::new(5, 7)]);
+            assert!(
+                model.header_of(6).is_some(),
+                "entries below the folded header hide"
+            );
+        }
+        // A value line such as `x = [1, 2]` is not a section header.
+        let src = lines("[a]\nx = [1,\n2]\n[b]\ny = 1\n");
+        assert_eq!(
+            detect_section_folds(&src),
+            vec![FoldRange::new(0, 2), FoldRange::new(3, 4)]
+        );
+        // A section with no entries does not fold.
+        let src = lines("[only]\n");
+        assert!(detect_section_folds(&src).is_empty());
+        // Comments right above a header describe the next section and stay visible.
+        let src = lines(
+            "[a]\nx = 1\n\n# next section comment\n[b]\ny = 2\n\n; ini style comment\n[c]\nz = 3\n",
+        );
+        assert_eq!(
+            detect_section_folds(&src),
+            vec![
+                FoldRange::new(0, 1),
+                FoldRange::new(4, 5),
+                FoldRange::new(8, 9)
+            ],
+            "comment runs above a header stay outside the previous fold"
+        );
+    }
+
+    #[test]
+    fn test_xml_and_html_tag_folds() {
+        // .drawio-style nesting: outer and inner elements fold separately
+        let src = lines(
+            "<mxfile host=\"x\">\n  <diagram name=\"a\">\n    <root>\n      <cell/>\n    </root>\n  </diagram>\n</mxfile>\n",
+        );
+        assert_eq!(
+            detect_tag_folds(&src, true),
+            vec![
+                FoldRange::new(0, 6),
+                FoldRange::new(1, 5),
+                FoldRange::new(2, 4)
+            ],
+            "nested elements fold; self-closing <cell/> does not"
+        );
+        // DOCTYPE and processing instructions do not swallow the document
+        let src = lines("<!DOCTYPE html>\n<html>\n<body>\n</body>\n</html>\n");
+        assert_eq!(
+            detect_tag_folds(&src, true),
+            vec![FoldRange::new(1, 4), FoldRange::new(2, 3)]
+        );
+        let src = lines("<?xml version=\"1.0\"?>\n<a>\nx\n</a>\n");
+        assert_eq!(detect_tag_folds(&src, true), vec![FoldRange::new(1, 3)]);
+        // Comments and multi-line CDATA do not participate in pairing
+        let src =
+            lines("<a>\n<!-- <b>\nstill comment -->\n<![CDATA[ <c> raw\nmore raw ]]>\n</a>\n");
+        assert_eq!(detect_tag_folds(&src, true), vec![FoldRange::new(0, 5)]);
+        // Same-line closing elements do not fold; `>` inside attributes is safe
+        let src = lines("<a><b>x</b></a>\n<e attr=\"x>y\">\n<e/>\n</e>\n");
+        assert_eq!(detect_tag_folds(&src, true), vec![FoldRange::new(1, 3)]);
+        // Elements opening on the same line keep one header (the outermost span)
+        let src = lines("<a><b>\nx\n</b>\n</a>\n");
+        assert_eq!(detect_tag_folds(&src, true), vec![FoldRange::new(0, 3)]);
+        // An open tag spanning lines folds from the line where `>` sits;
+        // a multi-line self-closing tag opens no fold
+        let src = lines("<a\n  id=\"1\"\n>\nx\n</a>\n<b\n  id=\"2\"\n/>\ny\n");
+        assert_eq!(detect_tag_folds(&src, true), vec![FoldRange::new(2, 4)]);
+        // HTML void elements do not open a fold
+        let src = lines("<div>\n<img src=\"x\">\n<br/>\n</div>\n");
+        assert_eq!(detect_tag_folds(&src, true), vec![FoldRange::new(0, 3)]);
+        // A lone unmatched close tag is ignored
+        let src = lines("</oops>\n<a>\nx\n</a>\n");
+        assert_eq!(detect_tag_folds(&src, true), vec![FoldRange::new(1, 3)]);
+        // HTML <script>/<style> contents are raw text: `a<b` opens no tag
+        let raw = lines(
+            "<body>\n<script>\nif (a<b) {\n  x();\n}\n</script>\n<style>\np<q {}\n</style>\n</body>\n",
+        );
+        assert_eq!(
+            detect_tag_folds(&raw, true),
+            vec![
+                FoldRange::new(0, 9),
+                FoldRange::new(1, 5),
+                FoldRange::new(6, 8)
+            ]
+        );
+        // HTML names match case-insensitively; XML names are case-sensitive
+        let mixed = lines("<DIV>\nx\n</div>\n");
+        assert_eq!(detect_tag_folds(&mixed, true), vec![FoldRange::new(0, 2)]);
+        assert!(detect_tag_folds(&mixed, false).is_empty());
+        // XML has no void elements: a multi-line <link> (RSS) folds
+        let link = lines("<link>\nhttps://example.com\n</link>\n");
+        assert_eq!(detect_tag_folds(&link, false), vec![FoldRange::new(0, 2)]);
+        assert!(detect_tag_folds(&link, true).is_empty());
+        // XML and HTML both fold by tags
+        for syntax in ["XML", "HTML"] {
+            let mut model = FoldModel::default();
+            model.refresh(&src, syntax, 1);
+            assert_eq!(
+                model.candidates(),
+                &[FoldRange::new(1, 3)],
+                "{syntax} folds by tags"
+            );
+        }
+    }
+
+    #[test]
+    fn test_shell_brace_folds() {
+        // `{ }` blocks fold; `${var}` expansions and `{` in comments do not
+        let src = lines(
+            "deploy() {\n  cp a b\n  if [ -f x ]; then\n    rm x\n  fi\n}\nfoo=${bar}\n# stray { comment\n",
+        );
+        let expected = [FoldRange::new(0, 5)];
+        for syntax in ["Shell", "Bourne Again Shell (bash)"] {
+            let mut model = FoldModel::default();
+            model.refresh(&src, syntax, 1);
+            assert_eq!(
+                model.candidates(),
+                expected.as_slice(),
+                "{syntax} folds braces"
+            );
+        }
+        // Braces inside single- or double-quoted strings are ignored (awk '…{…}…')
+        let src = lines("awk '{ print $1 }' f\nrun() {\ntrue\n}\n");
+        assert_eq!(
+            detect_folds_with(&src, CommentStyle::Shell),
+            vec![FoldRange::new(1, 3)]
+        );
+        // Backticks are command substitution, not escapes: braces inside stay paired
+        let src = lines("x=\"`echo {`\"\nrun() {\ntrue\n}\n");
+        assert_eq!(
+            detect_folds_with(&src, CommentStyle::Shell),
+            vec![FoldRange::new(1, 3)]
+        );
+    }
+
+    #[test]
     fn test_foldable_syntax_list() {
         for name in [
             "C",
@@ -990,10 +1432,16 @@ mod tests {
             "JSON",
             "Python",
             "PowerShell",
+            "INI",
+            "ztr",
+            "XML",
+            "HTML",
+            "Shell",
+            "Bourne Again Shell (bash)",
         ] {
             assert!(is_foldable_syntax(name), "{name}");
         }
-        for name in ["Markdown", "Plain Text", "YAML", "INI"] {
+        for name in ["Markdown", "Plain Text", "YAML"] {
             assert!(!is_foldable_syntax(name), "{name}");
         }
     }

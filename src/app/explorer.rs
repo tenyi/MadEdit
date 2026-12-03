@@ -41,8 +41,10 @@ struct FileRow {
 /// 一次繪製週期內收集的使用者操作，畫完後統一套用（與 favorites 相同模式）。
 enum Action {
     None,
-    /// 選中資料夾（單擊，同時切換展開狀態）。
+    /// 選中資料夾（單擊行主體：只選中並更新下方列表，不切換展開）。
     Select(PathBuf),
+    /// 切換展開／收起（行首箭頭單擊，或行主體雙擊）。
+    Toggle(PathBuf),
     /// 進入資料夾（在下半部列表雙擊資料夾；樹選中同步跳轉並展開）。
     Enter(PathBuf),
     /// 打開檔案（單擊樹中的檔案葉節點，或下半部列表單擊檔案）。
@@ -360,19 +362,23 @@ impl App {
         // 狀態有變（選中位置、展開節點、篩選、分欄、比例、排序）→ 寫回設定即時保存。
         let moved_selection = matches!(
             action,
-            Action::Select(_) | Action::Enter(_) | Action::Focus(_)
+            Action::Select(_) | Action::Enter(_) | Action::Focus(_) | Action::Toggle(_)
         );
         match action {
             Action::None => {}
             Action::Select(p) => {
-                // 單擊 = 選中並切換展開（與收藏樹的互動一致）。
+                // 單擊行主體 = 只選中並更新下方列表；展開／收起只認箭頭區與雙擊。
+                self.explorer.load_entries(&p);
+                self.explorer.selected = Some(p);
+            }
+            Action::Toggle(p) => {
+                // 箭頭區單擊或行主體雙擊：切換展開狀態，不帶動選中。
                 if self.explorer.expanded.remove(&p) {
                     // 收起
                 } else {
                     self.explorer.expanded.insert(p.clone());
                     self.explorer.load_entries(&p);
                 }
-                self.explorer.selected = Some(p);
             }
             Action::Enter(p) => {
                 // 進入資料夾：樹選中跳轉並保持展開。
@@ -446,7 +452,10 @@ impl App {
                 } else {
                     20.0
                 };
-                let natural = indent + 6.0 + 12.0 + 4.0 + icon_slot + text_width(ui, &name) + 14.0;
+                // Group-row text starts after the icon's right edge (icon center
+                // sits 16 px right of the arrow glyph), hence the extra 2 px.
+                let natural =
+                    indent + 6.0 + 12.0 + 4.0 + icon_slot + 2.0 + text_width(ui, &name) + 14.0;
                 let resp = favorites::group_row(
                     ui,
                     &name,
@@ -457,11 +466,18 @@ impl App {
                     &icon,
                     Some(natural),
                     false,
+                    true,
                 );
-                // Explorer keeps its old row-click semantics: anywhere on the row selects and
-                // toggles the directory. Only the File View tree splits arrow zone from row body.
-                if resp.clicked() {
-                    *action = Action::Select(path.clone());
+                // MFC tree-control hit semantics: a click on the arrow zone and a
+                // double click on the row body toggle expansion; a plain click on
+                // the row body (drive, folder name) only selects.
+                let path2 = path.clone();
+                if favorites::clicked_arrow(ui, &resp, indent) {
+                    *action = Action::Toggle(path2);
+                } else if resp.double_clicked() {
+                    *action = Action::Toggle(path2);
+                } else if resp.clicked() {
+                    *action = Action::Select(path2);
                 }
                 if !expanded {
                     continue;
@@ -475,8 +491,10 @@ impl App {
                             if e.dir {
                                 dirs.push(path.join(&e.name));
                             }
-                            // 只有分欄關閉（純樹形態）時才把檔案內聯到樹；
-                            // 分欄開啟時樹保持純資料夾清單，內容由下方列表呈現。
+                            // Inline files into the tree only when the split
+                            // column is off (pure tree mode); with the column
+                            // on, the tree stays a pure folder list and the
+                            // contents show in the pane below.
                             else if is_selected
                                 && !self.explorer.split
                                 && (!filtered || glob_match(&e.name, &self.explorer.filter_applied))

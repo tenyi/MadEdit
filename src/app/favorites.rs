@@ -197,7 +197,7 @@ impl App {
 
             // 一級節點「收藏」；群組是它的子節點。
             let root = self.t("fav.title", "快速開啟");
-            let resp = group_row(ui, root, 0, root_open, false, 0.0, &RowIcon::Folder, None, false);
+            let resp = group_row(ui, root, 0, root_open, false, 0.0, &RowIcon::Folder, None, false, false);
             // 展開／收起只認行首箭頭區（MFC 樹控件分區語義）；行主體不切換。
             if clicked_arrow(ui, &resp, 0.0) {
                 *action = Some(FavAction::ToggleRoot);
@@ -224,7 +224,7 @@ impl App {
                         let group = &self.settings.favorites[gi];
                         (group.name.clone(), group.expanded, group.items.len())
                     };
-                    let resp = group_row(ui, &name, count, expanded, selected == Some(gi), GROUP_INDENT, &RowIcon::Folder, None, true);
+                    let resp = group_row(ui, &name, count, expanded, selected == Some(gi), GROUP_INDENT, &RowIcon::Folder, None, true, false);
                     let rect = resp.rect;
                     // MFC 樹控件分區語義（與 MTT sidebar_panel/list.rs 一致）：雙擊整行只批量
                     // 開啟（獨立動作，不伴隨展開切換、不閃）；箭頭區單擊展開／收起；其餘單擊慣性。
@@ -346,7 +346,7 @@ impl App {
             // 最近開啟的檔案是與「收藏」並列的另一個一級節點。
             ui.add_space(10.0);
             let recent_len = self.settings.recent_files.len();
-            let resp = group_row(ui, self.t("fav.recent", "最近存取"), recent_len, recent_open, false, 0.0, &RowIcon::Folder, None, false);
+            let resp = group_row(ui, self.t("fav.recent", "最近存取"), recent_len, recent_open, false, 0.0, &RowIcon::Folder, None, false, false);
             // 展開／收起只認行首箭頭區（與快速開啟根、群組一致）。
             if clicked_arrow(ui, &resp, 0.0) {
                 *action = Some(FavAction::ToggleRecent);
@@ -1009,6 +1009,7 @@ pub(crate) fn group_row(
     icon: &RowIcon<'_>,
     width: Option<f32>,
     draggable: bool,
+    filled_arrow: bool,
 ) -> egui::Response {
     let row_w = width
         .unwrap_or(ui.available_width())
@@ -1040,16 +1041,64 @@ pub(crate) fn group_row(
             painter.rect_filled(rect, 4.0, hover_fill);
         }
         let y = rect.center().y;
-        let arrow = painter.text(
-            egui::pos2(rect.left() + indent + 6.0, y),
-            egui::Align2::LEFT_CENTER,
-            if expanded { "▾" } else { "▸" },
-            egui::FontId::proportional(12.0),
-            weak,
+        // Arrow hover highlight (like the editor fold handles): the chevron
+        // brightens while the pointer rests on its zone, signaling clickability.
+        let arrow_zone = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + indent, rect.top()),
+            egui::pos2(rect.left() + indent + ARROW_ZONE_WIDTH, rect.bottom()),
         );
-        // 圖示在箭頭與名稱之間（None 時佔 0 寬，版面與原一致）
-        let icon_w = paint_row_icon(ui, egui::pos2(arrow.right() + 11.0, y), icon);
-        let x = arrow.right() + 4.0 + icon_w;
+        let arrow_hover = ui.rect_contains_pointer(arrow_zone);
+        // A vector chevron (Explorer style) replaces the ▾/▸ font glyphs, which
+        // look faint at small sizes. arrow_rect is an imaginary glyph box that
+        // the icon and text layout align with.
+        let arrow_rect = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + indent + 5.0, y - 5.0),
+            egui::pos2(rect.left() + indent + 14.0, y + 5.0),
+        );
+        if arrow_hover {
+            painter.rect_filled(
+                egui::Rect::from_center_size(
+                    arrow_rect.center(),
+                    egui::vec2(ARROW_ZONE_WIDTH, ROW_HEIGHT - 8.0),
+                ),
+                3.0,
+                ui.visuals().selection.bg_fill.gamma_multiply(0.15),
+            );
+        }
+        let arrow_color = if arrow_hover { strong } else { weak };
+        if filled_arrow {
+            // Filled triangle (used by the Explorer tree, consistent with the
+            // disk/folder icon language).
+            let c = arrow_rect.center();
+            let s = 6.0;
+            let offsets: [(f32, f32); 3] = if expanded {
+                [(-0.5, -0.4), (0.5, -0.4), (0.0, 0.5)]
+            } else {
+                [(-0.4, -0.5), (0.5, 0.0), (-0.4, 0.5)]
+            };
+            let points: Vec<egui::Pos2> = offsets
+                .iter()
+                .map(|(ox, oy)| egui::pos2(c.x + ox * s, c.y + oy * s))
+                .collect();
+            painter.add(egui::Shape::convex_polygon(
+                points,
+                arrow_color,
+                egui::Stroke::NONE,
+            ));
+        } else {
+            paint_chevron(&painter, arrow_rect.center(), expanded, arrow_color);
+        }
+        // Icon between the arrow and the name (zero width when `None`, layout
+        // unchanged). The icon's center sits 16 px right of the arrow glyph so
+        // a mis-click near the arrow does not hit the icon; the text starts
+        // after the icon's right edge with the same 4 px gap.
+        let icon_cx = arrow_rect.right() + 16.0;
+        let icon_w = paint_row_icon(ui, egui::pos2(icon_cx, y), icon);
+        let x = if icon_w > 0.0 {
+            icon_cx + icon_w / 2.0 + 4.0
+        } else {
+            arrow_rect.right() + 4.0
+        };
         let count_galley = (count > 0).then(|| {
             painter.layout_no_wrap(count.to_string(), egui::FontId::proportional(11.0), weak)
         });
@@ -1078,17 +1127,49 @@ pub(crate) fn group_row(
     response
 }
 
+/// Width of the row-leading arrow hot zone (MFC tree semantics).
+pub(crate) const ARROW_ZONE_WIDTH: f32 = 15.0;
+
+/// Explorer-style chevron: a sharp vector V (not a font glyph, which goes soft
+/// at small sizes) — points down when expanded, right when collapsed. Mirrors
+/// MTT's `paint_explorer_chevron`: 1.4 px stroke, ~7 px wide.
+pub(crate) fn paint_chevron(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    expanded: bool,
+    color: egui::Color32,
+) {
+    let stroke = egui::Stroke::new(1.4, color);
+    let points: Vec<egui::Pos2> = if expanded {
+        vec![
+            egui::pos2(center.x - 3.5, center.y - 1.5),
+            egui::pos2(center.x, center.y + 2.0),
+            egui::pos2(center.x + 3.5, center.y - 1.5),
+        ]
+    } else {
+        vec![
+            egui::pos2(center.x - 1.5, center.y - 3.5),
+            egui::pos2(center.x + 2.0, center.y),
+            egui::pos2(center.x - 1.5, center.y + 3.5),
+        ]
+    };
+    painter.add(egui::epaint::Shape::line(points, stroke));
+}
+
 /// Whether a click landed in the row's leading arrow zone (MFC tree semantics: only that
 /// zone toggles expand/collapse; clicks on the label are inert). Mirrors the proven
 /// helper in MTT's `sidebar_panel/list.rs`: `clicked()` pre-check plus a 15 px zone at
 /// the row's left edge (after the indent), tested against `pointer.latest_pos()`.
-fn clicked_arrow(ui: &egui::Ui, response: &egui::Response, indent: f32) -> bool {
+pub(crate) fn clicked_arrow(ui: &egui::Ui, response: &egui::Response, indent: f32) -> bool {
     if !response.clicked() {
         return false;
     }
     let arrow_zone = egui::Rect::from_min_max(
         egui::pos2(response.rect.left() + indent, response.rect.top()),
-        egui::pos2(response.rect.left() + indent + 15.0, response.rect.bottom()),
+        egui::pos2(
+            response.rect.left() + indent + ARROW_ZONE_WIDTH,
+            response.rect.bottom(),
+        ),
     );
     ui.input(|input| {
         input

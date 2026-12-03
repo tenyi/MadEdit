@@ -714,7 +714,43 @@ fn detect_syntax_in(ps: &SyntaxSet, path: &Path, first_line: &str) -> String {
     }
     ps.find_syntax_by_first_line(first_line)
         .map(|s| s.name.clone())
+        .or_else(|| sniff_xml(first_line))
         .unwrap_or_else(|| PLAIN_TEXT.to_string())
+}
+
+/// Content sniffing for XML: the first line (BOM and leading whitespace
+/// stripped) either starts with an `<?xml` declaration or with a well-formed
+/// root element open tag, e.g. `.drawio` (`<mxfile host="...">`) or extension-less
+/// XML fragments. Runs after every first-line rule so more specific matches
+/// (HTML, shebangs, …) keep priority.
+fn sniff_xml(first_line: &str) -> Option<String> {
+    let line = first_line.trim_start_matches('\u{feff}').trim_start();
+    if !line.starts_with('<') {
+        return None;
+    }
+    if line.starts_with("<?xml") {
+        return Some("XML".to_string());
+    }
+    // `<tag-name`, where the name must be followed by whitespace, `>` or `/>`;
+    // rejects text like `<List<int>` or `< 5`.
+    let rest = &line[1..];
+    let mut chars = rest.char_indices();
+    match chars.next() {
+        Some((_, c)) if c.is_alphabetic() || c == '_' => {}
+        _ => return None,
+    }
+    let mut end = rest.len();
+    for (i, c) in chars {
+        if !(c.is_alphanumeric() || c == '_' || c == '-' || c == '.' || c == ':') {
+            end = i;
+            break;
+        }
+    }
+    match rest[end..].chars().next() {
+        Some(c) if c.is_whitespace() || c == '>' || c == '/' => {}
+        _ => return None,
+    }
+    Some("XML".to_string())
 }
 
 /// 行註解與區塊註解符號（供「註解／取消註解」使用）
@@ -1972,6 +2008,47 @@ contexts:
         );
         assert_eq!(
             detect_syntax(Path::new("notes.unknownext"), "hello"),
+            PLAIN_TEXT
+        );
+    }
+
+    #[test]
+    fn test_unknown_extension_with_xml_content_sniffs_as_xml() {
+        let ps = load_syntaxes(None);
+        // .drawio: a root element without an `<?xml` declaration
+        assert_eq!(
+            detect_syntax_in(
+                &ps,
+                Path::new("系統設計圖.drawio"),
+                "<mxfile host=\"65bd71144e\">"
+            ),
+            "XML"
+        );
+        // Extension-less XML fragments, namespaces and self-closing root tags
+        assert_eq!(
+            detect_syntax_in(&ps, Path::new("config"), "<?xml version=\"1.0\"?>"),
+            "XML"
+        );
+        assert_eq!(
+            detect_syntax_in(&ps, Path::new("data.feed"), "<feed xmlns=\"...\">"),
+            "XML"
+        );
+        assert_eq!(
+            detect_syntax_in(&ps, Path::new("icon"), "<svg:svg xmlns:svg=\"...\">"),
+            "XML"
+        );
+        assert_eq!(detect_syntax_in(&ps, Path::new("root"), "<root/>"), "XML");
+        // Non-XML content stays plain
+        assert_eq!(
+            detect_syntax_in(&ps, Path::new("notes.unknownext"), "< 5 表示"),
+            PLAIN_TEXT
+        );
+        assert_eq!(
+            detect_syntax_in(&ps, Path::new("notes.unknownext"), "<List<int> 變數"),
+            PLAIN_TEXT
+        );
+        assert_eq!(
+            detect_syntax_in(&ps, Path::new("notes.unknownext"), "hello < world"),
             PLAIN_TEXT
         );
     }

@@ -12,6 +12,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - A single preset selects both interface and syntax colors and follows the active appearance. Restore Default Colors returns both appearances to MadEdit's defaults.
 - The theme editor's Light/Dark preview switch shows the whole interface in that appearance while the page is open, without changing the saved Interface theme.
 - Options > General sets the interface and editor font families and sizes independently, with a reset button for each size. Theme and font changes preview throughout the app before they are saved.
+- INI files and ztr compression configs (`*.ztrtoml`) can now fold their sections like C-family braces: each `[section]` / `[[section]]` header line gets a fold marker and folds the entries below it until the line before the next header. Trailing blank lines are excluded, and so are blank/comment lines directly above the next header — a section's leading comment stays visible when the previous section collapses. A section with no entries has no marker. Fold all / expand all and the manual toggle work as in other foldable languages.
+- Files whose extension is unknown or missing now fall back to content sniffing for XML: when the first line starts with an `<?xml` declaration or a well-formed root element open tag (a Draw.io `.drawio` file's `<mxfile …>`, an extension-less XML fragment, a namespaced or self-closing root), the file opens with XML syntax highlighting without picking a scheme by hand. Every extension-based mapping still takes precedence; text that merely starts with `<` (comparisons, generics) is not misdetected.
+- XML and HTML files fold by tags: an element whose open tag and its matching close tag sit on different lines gets a fold marker (comments `<!-- -->`, CDATA, doctypes and processing instructions are skipped; self-closing tags and HTML void elements like `<img>` never open one; tags spanning lines and several elements opening on one line are handled). In HTML, tag names match regardless of case and the contents of `<script>` and `<style>` are not read as tags; XML tag names are case-sensitive.
+- Shell scripts (`.sh`) fold their `{ … }` blocks like C-family braces, with shell conventions: `#` comments, `${var}` expansions, braces inside quoted strings and backtick command substitution are ignored.
+- The expand/collapse arrows are drawn as crisp vector shapes instead of faint font glyphs: a chevron for the editor's gutter fold handles and the File History tree, filled triangles in the Explorer tree. The editor's fold arrows — like the File History arrows — highlight while hovered to show they are clickable.
 
 ### Changed
 - The line-number column is narrower: tighter padding around the numbers, the bookmark strip and the fold column.
@@ -57,6 +62,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The About dialog's information card uses the same rows as other dialogs (labels in the normal text color, values at the right, a long settings path shortened with its full path on hover), leaves the usual 12-point gap above and below the card, and separates the credit from the assets note.
 - The Keyboard Shortcuts dialog shows its list in a bordered card like the other list dialogs, so a row cut off at the bottom reads as the list's edge, and each menu heading keeps a section gap from the menu above it, staying close to its own rows.
 - Page Setup leaves the usual 12-point gap above its browser note, and the header/footer variables note (in Page Setup and Options > Print) stands apart from the footer fields, since it applies to the header too.
+- Right-clicking in the editor gives it keyboard focus, and closing the editor context menu with a command or Esc returns focus to the editor, so keys such as Delete reach the text after actions like Select All from the menu. Closing the menu by clicking another text field leaves the focus in that field.
 
 ### 繁體中文
 
@@ -66,6 +72,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - 一個預設同時選擇介面與語法突顯配色，並自動跟隨目前的外觀。「還原預設色彩」會將兩種外觀還原為 MadEdit 的預設值。
 - 主題編輯器的淺色／深色預覽切換會在該頁面開啟時，讓整個介面以所選外觀顯示，不會變更已儲存的介面主題。
 - 「選項 > 一般」可分別設定介面與編輯區的字型和大小，每個字型大小都可單獨重設。主題與字型變更在儲存前即可於整個應用程式中預覽。
+- INI 檔與 ztr 壓縮設定檔（`*.ztrtoml`）可以折疊區段：每個 `[section]`／`[[section]]` 區段標題列都有折疊標記，可折疊其下的項目直到下一個區段標題的前一列。結尾的空白列不計入，緊接在下一個區段標題上方的空白列與註解列也不計入，因此折疊上一個區段時，下一個區段的說明註解仍然可見；沒有項目的區段不顯示標記。「全部折疊」、「全部展開」與手動折疊的操作和其他可折疊的語言相同。
+- 副檔名不明或沒有副檔名的檔案，會改依內容判斷是否為 XML：第一行以 `<?xml` 宣告或格式正確的根元素開頭標籤開始時（例如 Draw.io `.drawio` 檔的 `<mxfile …>`、沒有副檔名的 XML 片段、含命名空間或自我結束的根元素），開啟時會直接套用 XML 語法高亮，不必手動選擇語法。依副檔名的判斷仍然優先；只是以 `<` 開頭的一般文字（比較運算式、泛型）不會被誤判。
+- XML 與 HTML 檔案可依標籤折疊：元素的開頭標籤與對應的結束標籤不在同一行時，就會顯示折疊標記（`<!-- -->` 註解、CDATA、DOCTYPE 與處理指示都會略過；自我結束標籤與 `<img>` 等 HTML 空元素不會產生折疊；跨行的開頭標籤，以及同一行開啟多個元素的情況也都能正確處理）。HTML 的標籤名稱不分大小寫，`<script>` 與 `<style>` 的內容也不會被當成標籤；XML 的標籤名稱則區分大小寫。
+- Shell 指令碼（`.sh`）可以像 C 系列語言一樣折疊 `{ … }` 區塊，並遵循 Shell 的語法慣例：`#` 註解、`${var}` 變數展開、引號字串內的大括號，以及反引號命令替換都不會參與配對。
+- 展開／收合箭頭改用清晰的向量圖形繪製，不再是在小字級下顯得模糊的字型符號：編輯區的折疊標記與「歷史檔案」樹使用 V 形箭頭，Explorer 樹使用實心三角形。編輯區的折疊箭頭也和「歷史檔案」的箭頭一樣，滑鼠移到上方時會加亮，表示可以點選。
 
 #### 變更
 - 行號欄更窄：縮小行號、書籤欄與折疊欄周圍的留白。
@@ -111,6 +122,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - 「關於」對話框的資訊卡片改用與其他對話框相同的列（標籤為一般文字顏色、數值靠右，過長的設定檔路徑會截短並在滑過時顯示完整路徑），卡片上下留有一般的 12 點間距，致謝與素材說明之間也分開一點。
 - 「鍵盤快捷鍵」對話框的清單改放在與其他清單對話框相同的外框卡片中，底部被截斷的列看起來就是清單的邊緣；各選單標題與上一個選單之間留有區段間距，並緊貼自己的列。
 - 「頁面設定」的瀏覽器說明上方留有一般的 12 點間距；頁首／頁尾變數說明（「頁面設定」與「選項」的列印頁）也與頁尾欄位分開，因為它同樣適用於頁首。
+- 在編輯區按右鍵會取得鍵盤焦點；以指令或 Esc 關閉編輯區右鍵選單後，焦點會回到編輯器，因此從選單「全選」之後，Delete 等按鍵仍會作用於文字。點選其他輸入框來關閉選單時，焦點則留在該輸入框。
 
 ## [0.6.11] - 2026-11-30
 

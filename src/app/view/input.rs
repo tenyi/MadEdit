@@ -393,6 +393,7 @@ pub(super) fn interact(
     let vbar = frame.vbar;
     let vbar_resp = &frame.vbar_resp;
     if response.clicked()
+        || response.secondary_clicked()
         || response.drag_started()
         || gutter_resp.clicked()
         || gutter_resp.drag_started()
@@ -797,6 +798,9 @@ pub(super) fn context_menu(
 ) {
     // 右鍵選單：拼字建議與編輯命令
     let spell_ctx = &mut view.spell_ctx;
+    let was_menu_open = view.ctx_menu_open;
+    let is_menu_open = response.context_menu_opened();
+    view.ctx_menu_open = is_menu_open;
     let mut replace_word: Option<(usize, usize, usize, String)> = None;
     let lang = i18n::resolve(settings.ui_language);
     let spell_none = i18n::translate(lang, "spell.none", "（沒有建議）");
@@ -865,6 +869,12 @@ pub(super) fn context_menu(
             ui.close();
         }
     });
+    // The popup owns keyboard focus while it is open; when it closes (command click or
+    // Escape) give focus back to the editor so keys reach the view. A click that closed
+    // the menu by focusing another widget (a text field) keeps that widget's focus.
+    if was_menu_open && !is_menu_open && response.ctx.memory(|m| m.focused()).is_none() {
+        response.request_focus();
+    }
     if let Some((line, s, e, word)) = replace_word {
         let hint = line..line + 1;
         doc.edit(EditKind::Other, hint, |ed| {
