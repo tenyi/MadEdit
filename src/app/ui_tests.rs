@@ -10035,3 +10035,65 @@ fn test_find_in_files_results_mark_clipped_lines_and_close_like_other_panels() {
     }
     assert!(red, "the hovered close × is not red");
 }
+
+/// 右鍵選單關閉後要把鍵盤焦點還給編輯器：不先左鍵取得焦點，直接右鍵「全選」，
+/// 選單收起後 Delete 仍應作用於編輯器（選單彈出會拿走焦點，關閉時必須歸還）。
+#[test]
+fn test_editor_context_menu_select_all_keeps_keyboard_focus() {
+    let mut h = harness();
+    h.state_mut().doc_mut().editor.set_text("abc\ndef");
+    // set_text 不走編輯動作，直接清掉旧行版面快取（模擬開檔後的路徑）
+    h.state_mut().tabs[0].view.clear_frame_layout();
+    h.run_steps(2);
+    {
+        let st = h.state();
+        assert_eq!(
+            st.doc().editor.lines,
+            vec!["abc".to_string(), "def".to_string()]
+        );
+        assert_eq!(st.active, 0, "active tab index");
+    }
+    let rect = h.state().tabs[0].view.text_rect;
+    assert!(rect.width() > 0.0, "editor laid out");
+    let inside = egui::pos2(rect.left() + 30.0, rect.top() + 10.0);
+    // 故意不做左鍵點擊：重現「右鍵選單全選後鍵盤失效」的路徑
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos: inside,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.run_steps(2);
+    assert!(
+        h.query_all_by(|n| n.label().is_some_and(|l| l.contains("全選")))
+            .next()
+            .is_some(),
+        "right click opens the editor context menu"
+    );
+    h.get_by(|n| {
+        n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|l| l.contains("全選"))
+    })
+    .click();
+    h.run_steps(3);
+    assert!(
+        !h.state().doc().editor.selection.is_empty(),
+        "context-menu Select All must select the whole document"
+    );
+    // Delete 之前焦點已在編輯器上：能直接刪掉所選文字
+    for pressed in [true, false] {
+        h.event(Event::Key {
+            key: Key::Delete,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.run_steps(3);
+    assert!(
+        h.state().doc().text().is_empty(),
+        "Delete must work after a context-menu Select All"
+    );
+}

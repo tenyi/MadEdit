@@ -57,6 +57,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The About dialog's information card uses the same rows as other dialogs (labels in the normal text color, values at the right, a long settings path shortened with its full path on hover), leaves the usual 12-point gap above and below the card, and separates the credit from the assets note.
 - The Keyboard Shortcuts dialog shows its list in a bordered card like the other list dialogs, so a row cut off at the bottom reads as the list's edge, and each menu heading keeps a section gap from the menu above it, staying close to its own rows.
 - Page Setup leaves the usual 12-point gap above its browser note, and the header/footer variables note (in Page Setup and Options > Print) stands apart from the footer fields, since it applies to the header too.
+- Right-clicking in the editor gives it keyboard focus, and closing the editor context menu (command click, Esc, or clicking elsewhere) returns focus to the editor, so keys such as Delete reach the text after actions like Select All from the menu.
 
 ### 繁體中文
 
@@ -111,6 +112,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - 「關於」對話框的資訊卡片改用與其他對話框相同的列（標籤為一般文字顏色、數值靠右，過長的設定檔路徑會截短並在滑過時顯示完整路徑），卡片上下留有一般的 12 點間距，致謝與素材說明之間也分開一點。
 - 「鍵盤快捷鍵」對話框的清單改放在與其他清單對話框相同的外框卡片中，底部被截斷的列看起來就是清單的邊緣；各選單標題與上一個選單之間留有區段間距，並緊貼自己的列。
 - 「頁面設定」的瀏覽器說明上方留有一般的 12 點間距；頁首／頁尾變數說明（「頁面設定」與「選項」的列印頁）也與頁尾欄位分開，因為它同樣適用於頁首。
+- 在編輯區按右鍵會取得鍵盤焦點，編輯區右鍵選單關閉時（點選指令、按 Esc 或點選其他處）會把焦點還給編輯器，選單中的「全選」等動作之後，Delete 等按鍵仍會作用於文字。
 
 ## [0.6.11] - 2026-11-30
 

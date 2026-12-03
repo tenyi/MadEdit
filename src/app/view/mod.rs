@@ -170,6 +170,9 @@ pub struct ViewState {
     fold_map: Option<DisplayMap>,
     pub text_rect: Rect,
     blink_start: f64,
+    /// The editor context menu was open on the previous frame; used to hand keyboard
+    /// focus back to the editor when the menu closes.
+    ctx_menu_open: bool,
 }
 
 impl Default for ViewState {
@@ -198,6 +201,7 @@ impl Default for ViewState {
             fold_map: None,
             text_rect: Rect::NOTHING,
             blink_start: 0.0,
+            ctx_menu_open: false,
         }
     }
 }
