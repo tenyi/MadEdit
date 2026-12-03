@@ -70,13 +70,14 @@ pub fn fold_kind(name: &str) -> Option<FoldKind> {
         "Shell" | "Bourne Again Shell (bash)" => {
             return Some(FoldKind::Braces(CommentStyle::Shell));
         }
-        // INI files and ztr 壓縮配置檔（*.ztrtoml，顯示類型 ztr）都是 `[section]` 鍵值結構。
+        // INI files and ztr compression configs (*.ztrtoml, shown as syntax "ztr")
+        // are both `[section]` key-value files.
         "INI" | "ztr" => return Some(FoldKind::Sections),
         "C" | "C++" | "C#" | "Java" | "JavaScript" | "TypeScript" | "Go" | "Rust" | "PHP"
         | "Squirrel" | "nut" | "D" | "Groovy" | "Scala" | "Objective-C" | "JSON" | "CSS" => {
             return Some(FoldKind::Braces(CommentStyle::CLike));
         }
-        // XML 與 HTML 以標籤配對摺疊（含 .drawio 等 XML 內容檔）
+        // XML and HTML fold by tag pairs (including XML content such as .drawio).
         "XML" | "HTML" => return Some(FoldKind::Tags),
         _ => {}
     }
@@ -196,7 +197,7 @@ impl FoldModel {
             Some(FoldKind::Braces(style)) => detect_folds_with(lines, style),
             Some(FoldKind::Indent) => detect_indent_folds(lines),
             Some(FoldKind::Sections) => detect_section_folds(lines),
-            Some(FoldKind::Tags) => detect_tag_folds(lines),
+            Some(FoldKind::Tags) => detect_tag_folds(lines, syntax == "HTML"),
             None => Vec::new(),
         };
         // Keep active folds that still correspond to a detected range.
@@ -414,12 +415,6 @@ pub fn detect_section_folds(lines: &[String]) -> Vec<FoldRange> {
     out
 }
 
-/// INI/TOML-style sections (kept for parity with the other `detect_*` helpers).
-#[cfg(test)]
-pub fn detect_sections(lines: &[String]) -> Vec<FoldRange> {
-    detect_section_folds(lines)
-}
-
 /// HTML void elements: written without a close tag, so they must never open a fold.
 const HTML_VOID_TAGS: [&str; 12] = [
     "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "wbr",
@@ -433,7 +428,12 @@ const HTML_VOID_TAGS: [&str; 12] = [
 /// open on the same line, only the outermost one becomes a fold header (a line
 /// can carry a single marker), covering the whole span. Only ranges of 2+ lines
 /// produce a fold.
-pub fn detect_tag_folds(lines: &[String]) -> Vec<FoldRange> {
+///
+/// With `html`, tag names match case-insensitively, void elements (`<img>`, …)
+/// never open a fold and the raw text inside `<script>` / `<style>` is skipped,
+/// so `a<b` in a script is not read as a tag. XML matches names exactly and has
+/// no void or raw-text elements.
+pub fn detect_tag_folds(lines: &[String], html: bool) -> Vec<FoldRange> {
     fn tag_name(text: &[u8], from: usize) -> (&str, usize) {
         let mut end = from;
         while end < text.len()
@@ -465,6 +465,32 @@ pub fn detect_tag_folds(lines: &[String]) -> Vec<FoldRange> {
         None
     }
 
+    /// Byte offset of the `</name` that ends a raw-text element, if on this line.
+    fn raw_text_end(text: &[u8], from: usize, name: &str) -> Option<usize> {
+        let name = name.as_bytes();
+        (from..text.len()).find(|&j| {
+            text[j..].starts_with(b"</")
+                && text
+                    .get(j + 2..j + 2 + name.len())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                && !text.get(j + 2 + name.len()).is_some_and(|c| {
+                    c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.' | b':')
+                })
+        })
+    }
+
+    let same_name = |a: &str, b: &str| {
+        if html {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    };
+    let is_void = |name: &str| html && HTML_VOID_TAGS.iter().any(|v| v.eq_ignore_ascii_case(name));
+    let is_raw_text = |name: &str| {
+        html && (name.eq_ignore_ascii_case("script") || name.eq_ignore_ascii_case("style"))
+    };
+
     // Open elements: (name, line where the open tag's `>` sits)
     let mut stack: Vec<(&str, usize)> = Vec::new();
     // An open tag whose `>` has not been found yet; the fold header becomes the
@@ -474,11 +500,22 @@ pub fn detect_tag_folds(lines: &[String]) -> Vec<FoldRange> {
     let mut in_comment = false;
     let mut in_cdata = false;
     let mut in_decl = false;
+    // Inside an HTML raw-text element (`<script>`, `<style>`) until its close tag.
+    let mut raw_text: Option<&str> = None;
     for (line_no, line) in lines.iter().enumerate() {
         let text = line.as_bytes();
         let mut i = 0usize;
         while i < text.len() {
-            if in_comment {
+            if let Some(name) = raw_text {
+                match raw_text_end(text, i, name) {
+                    Some(at) => {
+                        // Resume at the close tag, which pairs as usual.
+                        raw_text = None;
+                        i = at;
+                    }
+                    None => break,
+                }
+            } else if in_comment {
                 match text[i..].windows(3).position(|w| w == b"-->") {
                     Some(at) => {
                         in_comment = false;
@@ -507,8 +544,11 @@ pub fn detect_tag_folds(lines: &[String]) -> Vec<FoldRange> {
                 match tag_end(text, i) {
                     Some((at, self_closing)) => {
                         i = at + 1;
-                        if !self_closing {
+                        if !self_closing && !is_void(name) {
                             stack.push((name, line_no));
+                            if is_raw_text(name) {
+                                raw_text = Some(name);
+                            }
                         }
                     }
                     None => {
@@ -539,10 +579,7 @@ pub fn detect_tag_folds(lines: &[String]) -> Vec<FoldRange> {
                         if let Some(at) = text[end..].iter().position(|&c| c == b'>') {
                             // Close the nearest matching open element; anything
                             // opened inside it ends at the same fold range.
-                            if let Some(pos) = stack
-                                .iter()
-                                .rposition(|(n, _)| n.eq_ignore_ascii_case(name))
-                            {
+                            if let Some(pos) = stack.iter().rposition(|(n, _)| same_name(n, name)) {
                                 let (_, header) = stack.remove(pos);
                                 if header < line_no {
                                     out.push(FoldRange::new(header, line_no));
@@ -562,10 +599,11 @@ pub fn detect_tag_folds(lines: &[String]) -> Vec<FoldRange> {
                     match tag_end(text, end) {
                         Some((at, self_closing)) => {
                             i = at + 1;
-                            if !self_closing
-                                && !HTML_VOID_TAGS.iter().any(|v| v.eq_ignore_ascii_case(name))
-                            {
+                            if !self_closing && !is_void(name) {
                                 stack.push((name, line_no));
+                                if is_raw_text(name) {
+                                    raw_text = Some(name);
+                                }
                             }
                         }
                         None => {
@@ -1221,7 +1259,7 @@ mod tests {
 
     #[test]
     fn test_ini_and_ztr_sections_fold() {
-        // INI 與 ztr（*.ztrtoml）共用 [section] / [[section]] 分節折疊。
+        // INI and ztr (*.ztrtoml) share [section] / [[section]] folding.
         let src = lines(
             "; top comment\n[alpha]\na = 1\nb = 2\n\n[[group]]\nx = [1, 2]\ny = 3\n\n\n[beta]\nc = 4\n",
         );
@@ -1231,7 +1269,7 @@ mod tests {
             FoldRange::new(10, 11),
         ];
         assert_eq!(
-            detect_sections(&src),
+            detect_section_folds(&src),
             expected,
             "sections fold to the line before the next header, trailing blanks excluded"
         );
@@ -1250,21 +1288,21 @@ mod tests {
                 "entries below the folded header hide"
             );
         }
-        // 值行不會被誤當節頭：`x = [1, 2]` 不開新節。
+        // A value line such as `x = [1, 2]` is not a section header.
         let src = lines("[a]\nx = [1,\n2]\n[b]\ny = 1\n");
         assert_eq!(
-            detect_sections(&src),
+            detect_section_folds(&src),
             vec![FoldRange::new(0, 2), FoldRange::new(3, 4)]
         );
-        // 空節（沒有條目）不產生折疊。
+        // A section with no entries does not fold.
         let src = lines("[only]\n");
-        assert!(detect_sections(&src).is_empty());
-        // 緊鄰下一節頭的註釋行屬於下一節的說明，收起上一節時保持可見。
+        assert!(detect_section_folds(&src).is_empty());
+        // Comments right above a header describe the next section and stay visible.
         let src = lines(
             "[a]\nx = 1\n\n# next section comment\n[b]\ny = 2\n\n; ini style comment\n[c]\nz = 3\n",
         );
         assert_eq!(
-            detect_sections(&src),
+            detect_section_folds(&src),
             vec![
                 FoldRange::new(0, 1),
                 FoldRange::new(4, 5),
@@ -1281,7 +1319,7 @@ mod tests {
             "<mxfile host=\"x\">\n  <diagram name=\"a\">\n    <root>\n      <cell/>\n    </root>\n  </diagram>\n</mxfile>\n",
         );
         assert_eq!(
-            detect_tag_folds(&src),
+            detect_tag_folds(&src, true),
             vec![
                 FoldRange::new(0, 6),
                 FoldRange::new(1, 5),
@@ -1292,31 +1330,51 @@ mod tests {
         // DOCTYPE and processing instructions do not swallow the document
         let src = lines("<!DOCTYPE html>\n<html>\n<body>\n</body>\n</html>\n");
         assert_eq!(
-            detect_tag_folds(&src),
+            detect_tag_folds(&src, true),
             vec![FoldRange::new(1, 4), FoldRange::new(2, 3)]
         );
         let src = lines("<?xml version=\"1.0\"?>\n<a>\nx\n</a>\n");
-        assert_eq!(detect_tag_folds(&src), vec![FoldRange::new(1, 3)]);
+        assert_eq!(detect_tag_folds(&src, true), vec![FoldRange::new(1, 3)]);
         // Comments and multi-line CDATA do not participate in pairing
         let src =
             lines("<a>\n<!-- <b>\nstill comment -->\n<![CDATA[ <c> raw\nmore raw ]]>\n</a>\n");
-        assert_eq!(detect_tag_folds(&src), vec![FoldRange::new(0, 5)]);
+        assert_eq!(detect_tag_folds(&src, true), vec![FoldRange::new(0, 5)]);
         // Same-line closing elements do not fold; `>` inside attributes is safe
         let src = lines("<a><b>x</b></a>\n<e attr=\"x>y\">\n<e/>\n</e>\n");
-        assert_eq!(detect_tag_folds(&src), vec![FoldRange::new(1, 3)]);
+        assert_eq!(detect_tag_folds(&src, true), vec![FoldRange::new(1, 3)]);
         // Elements opening on the same line keep one header (the outermost span)
         let src = lines("<a><b>\nx\n</b>\n</a>\n");
-        assert_eq!(detect_tag_folds(&src), vec![FoldRange::new(0, 3)]);
+        assert_eq!(detect_tag_folds(&src, true), vec![FoldRange::new(0, 3)]);
         // An open tag spanning lines folds from the line where `>` sits;
         // a multi-line self-closing tag opens no fold
         let src = lines("<a\n  id=\"1\"\n>\nx\n</a>\n<b\n  id=\"2\"\n/>\ny\n");
-        assert_eq!(detect_tag_folds(&src), vec![FoldRange::new(2, 4)]);
+        assert_eq!(detect_tag_folds(&src, true), vec![FoldRange::new(2, 4)]);
         // HTML void elements do not open a fold
         let src = lines("<div>\n<img src=\"x\">\n<br/>\n</div>\n");
-        assert_eq!(detect_tag_folds(&src), vec![FoldRange::new(0, 3)]);
+        assert_eq!(detect_tag_folds(&src, true), vec![FoldRange::new(0, 3)]);
         // A lone unmatched close tag is ignored
         let src = lines("</oops>\n<a>\nx\n</a>\n");
-        assert_eq!(detect_tag_folds(&src), vec![FoldRange::new(1, 3)]);
+        assert_eq!(detect_tag_folds(&src, true), vec![FoldRange::new(1, 3)]);
+        // HTML <script>/<style> contents are raw text: `a<b` opens no tag
+        let raw = lines(
+            "<body>\n<script>\nif (a<b) {\n  x();\n}\n</script>\n<style>\np<q {}\n</style>\n</body>\n",
+        );
+        assert_eq!(
+            detect_tag_folds(&raw, true),
+            vec![
+                FoldRange::new(0, 9),
+                FoldRange::new(1, 5),
+                FoldRange::new(6, 8)
+            ]
+        );
+        // HTML names match case-insensitively; XML names are case-sensitive
+        let mixed = lines("<DIV>\nx\n</div>\n");
+        assert_eq!(detect_tag_folds(&mixed, true), vec![FoldRange::new(0, 2)]);
+        assert!(detect_tag_folds(&mixed, false).is_empty());
+        // XML has no void elements: a multi-line <link> (RSS) folds
+        let link = lines("<link>\nhttps://example.com\n</link>\n");
+        assert_eq!(detect_tag_folds(&link, false), vec![FoldRange::new(0, 2)]);
+        assert!(detect_tag_folds(&link, true).is_empty());
         // XML and HTML both fold by tags
         for syntax in ["XML", "HTML"] {
             let mut model = FoldModel::default();

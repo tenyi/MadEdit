@@ -714,7 +714,7 @@ fn detect_syntax_in(ps: &SyntaxSet, path: &Path, first_line: &str) -> String {
     }
     ps.find_syntax_by_first_line(first_line)
         .map(|s| s.name.clone())
-        .or_else(|| sniff_xml(&first_line))
+        .or_else(|| sniff_xml(first_line))
         .unwrap_or_else(|| PLAIN_TEXT.to_string())
 }
 

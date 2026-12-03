@@ -869,9 +869,10 @@ pub(super) fn context_menu(
             ui.close();
         }
     });
-    // The popup owns keyboard focus while it is open; when it closes (command click,
-    // Escape, or click elsewhere) give focus back to the editor so keys reach the view.
-    if was_menu_open && !is_menu_open {
+    // The popup owns keyboard focus while it is open; when it closes (command click or
+    // Escape) give focus back to the editor so keys reach the view. A click that closed
+    // the menu by focusing another widget (a text field) keeps that widget's focus.
+    if was_menu_open && !is_menu_open && response.ctx.memory(|m| m.focused()).is_none() {
         response.request_focus();
     }
     if let Some((line, s, e, word)) = replace_word {
