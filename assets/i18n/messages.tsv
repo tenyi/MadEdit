@@ -288,6 +288,7 @@ btn.cancel	Cancel	取消	キャンセル	취소	Abbrechen	Cancelar	Annuler	Annul
 btn.apply	Apply	应用	適用	적용	Übernehmen	Aplicar	Appliquer	Applica	Aplicar
 btn.close	Close	关闭	閉じる	닫기	Schließen	Cerrar	Fermer	Chiudi	Fechar
 tab.copy_path	Copy Full Path	复制完整路径	完全なパスをコピー	전체 경로 복사	Vollständigen Pfad kopieren	Copiar ruta completa	Copier le chemin complet	Copia percorso completo	Copiar caminho completo
+tab.manage	Manage Tabs	页签管理	タブ管理	탭 관리	Tab-Verwaltung	Gestionar pestañas	Gérer les onglets	Gestisci schede	Gerenciar abas
 btn.save	Save	保存	保存	저장	Speichern	Guardar	Enregistrer	Salva	Salvar
 btn.dont_save	Don't Save	不保存	保存しない	저장 안 함	Nicht speichern	No guardar	Ne pas enregistrer	Non salvare	Não salvar
 btn.reload	Reload	重新加载	再読み込み	다시 로드	Neu laden	Recargar	Recharger	Ricarica	Recarregar

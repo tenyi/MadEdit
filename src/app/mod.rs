@@ -1462,6 +1462,17 @@ impl App {
             }
         };
         let strip = ui.max_rect();
+        // ── 右端的頁籤清單按鈕（UE 風格的 ▼）：頁籤區讓出右端空間，頁籤溢出時不再顯示
+        // 醜陋的橫向捲軸；捲動靠滾輪與啟動分頁自動捲動，全覽入口就是這顆按鈕的清單 ──
+        const TAB_MENU_W: f32 = 20.0;
+        let menu_rect = egui::Rect::from_min_max(
+            egui::pos2(strip.right() - TAB_MENU_W - 3.0, strip.top() + 3.0),
+            egui::pos2(strip.right() - 3.0, strip.bottom() - 3.0),
+        );
+        let tabs_rect = egui::Rect::from_min_max(
+            strip.min,
+            egui::pos2(menu_rect.left() - 4.0, strip.bottom()),
+        );
         let mut active_rect = None;
         // 激活分頁變化時（例如從「開啟」清單點選），若該分頁超出可見範圍則自動捲動到可見。
         let want_tab_scroll = self.tab_scroll_done != Some((self.active, preview_active));
@@ -1475,9 +1486,18 @@ impl App {
             egui::layers::ShapeIdx,
             egui::layers::ShapeIdx,
         )> = Vec::new();
+        // 頁籤區是獨立的 child UI（max_rect 縮到 ▼ 按鈕左側）；new_child 不推進父游標，
+        // ▼ 按鈕稍後以絕對矩形畫在預留的右端空間。
+        let mut tabs_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("tabs-zone")
+                .max_rect(tabs_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
         egui::ScrollArea::horizontal()
             .id_salt("tabs")
-            .show(ui, |ui| {
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(&mut tabs_ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     ui.add_space(8.0);
@@ -1646,6 +1666,114 @@ impl App {
                     }
                 });
             });
+        // ── 右端「頁籤管理」按鈕（照搬 MTT 的 360 瀏覽器樣式）：方框內顯示分頁數、
+        // hover 提示「頁籤管理」，右下角點為溢出提示；點一下彈出與停靠欄「打開」列表
+        // 同構的分頁清單（同一個 item_row：× 預設隱藏、hover 出現、hover × 變紅）──
+        let list_tip = self.t("tab.manage", "頁籤管理");
+        let list_visible = self.tabs.len() >= 2;
+        let list_id = ui.make_persistent_id("editor_tab_list");
+        let list_resp = ui
+            .interact(menu_rect, list_id, egui::Sense::click())
+            .on_hover_text(list_tip);
+        list_resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, list_tip)
+        });
+        // 清單開著時切換／用 × 關閉頁籤都不收起（使用者要輪番切換、連續關閉）：
+        // 只有點清單外面（或 Esc）、或頁籤全部關完時才關閉。
+        let popup_id = egui::Popup::default_response_id(&list_resp);
+        let list_open = list_visible && egui::Popup::is_id_open(ui.ctx(), popup_id);
+        if !list_visible && egui::Popup::is_id_open(ui.ctx(), popup_id) {
+            egui::Popup::close_id(ui.ctx(), popup_id);
+        }
+        if list_visible {
+            if list_resp.hovered() || list_open {
+                ui.painter()
+                    .rect_filled(menu_rect, 3.0, ui.visuals().widgets.hovered.weak_bg_fill);
+            }
+            let text_color = ui.visuals().text_color();
+            let count_rect =
+                egui::Rect::from_center_size(menu_rect.center(), egui::vec2(16.0, 16.0));
+            ui.painter().rect_stroke(
+                count_rect,
+                egui::CornerRadius::same(3),
+                egui::Stroke::new(1.0, text_color),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter().text(
+                count_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                self.tabs.len().to_string(),
+                egui::FontId::proportional(11.0),
+                text_color,
+            );
+            // 溢出角標：頁籤被擠壓時提示完整清單在這顆按鈕裡
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(
+                    egui::pos2(count_rect.right() - 3.0, count_rect.bottom() - 3.0),
+                    egui::vec2(3.0, 3.0),
+                ),
+                egui::CornerRadius::same(1),
+                ui.visuals().selection.bg_fill,
+            );
+        }
+        // .show() 每幀都要呼叫：開合指令在 show 內處理，關閉狀態下它自己不渲染任何東西
+        if list_visible {
+            let rows = self.tab_pages();
+            let active = self.active;
+            let close_label = self.t("fav.close_tab", "關閉此分頁").to_string();
+            // from_toggle_button_response：點按鈕開合、點外部或 Esc 關閉（不吞其他點擊）
+            egui::Popup::from_toggle_button_response(&list_resp)
+                .align(egui::RectAlign::BOTTOM_END)
+                .width(320.0)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("editor-tab-list")
+                        .max_height(400.0)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            for (i, preview) in rows {
+                                let tab = &self.tabs[i];
+                                let mut label = if preview {
+                                    format!("{} — {preview_title}", tab.doc.display_name())
+                                } else {
+                                    tab.doc.display_name().to_string()
+                                };
+                                if !preview {
+                                    if tab.doc.is_modified() {
+                                        label.push_str(" *");
+                                    }
+                                    if tab.doc.read_only {
+                                        label.push_str(" 🔒");
+                                    }
+                                }
+                                let selected = i == active && preview == preview_active;
+                                let (resp, row_close) = favorites::item_row(
+                                    ui,
+                                    &label,
+                                    6.0,
+                                    selected,
+                                    true,
+                                    &close_label,
+                                    &favorites::RowIcon::None,
+                                    None,
+                                    false,
+                                );
+                                if resp.clicked() {
+                                    activate = Some((i, preview));
+                                }
+                                // 雙擊等同於雙擊頁籤標題：關閉（預覽列關閉預覽）。
+                                if resp.double_clicked() || row_close.is_some_and(|c| c.clicked()) {
+                                    if preview {
+                                        close_preview = Some(i);
+                                    } else {
+                                        close = Some(tab.doc.id);
+                                    }
+                                }
+                            }
+                        });
+                });
+        }
         if want_tab_scroll {
             self.tab_scroll_done = Some((self.active, preview_active));
         }

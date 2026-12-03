@@ -10099,8 +10099,7 @@ fn test_editor_context_menu_select_all_keeps_keyboard_focus() {
     );
 }
 
-/// Closing the editor context menu by clicking another text field (here the title bar's
-/// quick search) must leave keyboard focus in that field instead of pulling it back
+/// Closing the editor context menu by clicking another text field (here the title bar's/// quick search) must leave keyboard focus in that field instead of pulling it back
 /// into the editor, where the typed text would land in the document.
 #[test]
 fn test_editor_context_menu_closed_by_another_field_keeps_that_fields_focus() {
@@ -10145,4 +10144,85 @@ fn test_editor_context_menu_closed_by_another_field_keeps_that_fields_focus() {
         "abc",
         "text typed into the quick search field must not reach the editor"
     );
+}
+
+/// 頁籤溢出時不再顯示橫向捲軸，右端「頁籤管理」按鈕彈出全部分頁清單（停靠欄「打開」
+/// 列表同構）：切換與用 × 關閉都不收起清單（輪番切換／連續關閉），點清單外面才收起。
+#[test]
+fn test_editor_tab_strip_overflow_menu_lists_and_activates_tabs() {
+    use egui::accesskit::Role;
+    let dir = std::env::temp_dir().join(format!("madedit-ui-tabmenu-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut paths = Vec::new();
+    for i in 0..12 {
+        let p = dir.join(format!("overflow-tab-{i:02}-with-a-long-name.txt"));
+        std::fs::write(&p, format!("content {i}")).unwrap();
+        paths.push(p);
+    }
+    let mut h = Harness::builder()
+        .allow_missing_glyphs()
+        .with_pixels_per_point(1.0)
+        .with_size([1000.0, 700.0])
+        .build_eframe(|cc| App::with_settings(cc, paths.clone(), None, quiet_settings(), None));
+    h.state_mut().settings.ui_language = crate::core::settings::UiLanguage::ZhTw;
+    h.run_steps(3);
+    assert_eq!(h.state().tabs.len(), 12, "前置：12 個分頁");
+    // 右端「頁籤管理」按鈕（方框顯示分頁數）開啟分頁清單
+    h.get_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("頁籤管理"))
+        .click();
+    h.run_steps(3);
+    // 清單列出全部分頁；點選一個非當前分頁即切換
+    let target = "overflow-tab-03-with-a-long-name.txt";
+    h.get_by(|n| n.role() == Role::Button && n.label().as_deref() == Some(target))
+        .click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().doc().display_name(),
+        target,
+        "the popup list activates the picked tab"
+    );
+    // 清單仍開著：行節點還查得到（輪番切換不收起）
+    h.get_by(|n| n.role() == Role::Button && n.label().as_deref() == Some(target));
+    // hover 另一列出現行尾 ×，點它關閉該分頁：清單仍要開著（連續關閉）
+    let victim = "overflow-tab-05-with-a-long-name.txt";
+    let row = h.get_by(|n| n.role() == Role::Button && n.label().as_deref() == Some(victim));
+    let row_rect = row.rect();
+    row.hover();
+    h.run_steps(2);
+    // 目前選中行也常顯一個 ×，只認 victim 行矩形內的那顆
+    h.get_by(|n| {
+        n.role() == Role::Button
+            && n.label().as_deref() == Some("關閉此分頁")
+            && n.raw_bounds().is_some_and(|r| {
+                if !(r.x0.is_finite() && r.x1.is_finite() && r.y0.is_finite() && r.y1.is_finite()) {
+                    return false;
+                }
+                let cx = ((r.x0 + r.x1) / 2.0) as f32;
+                let cy = ((r.y0 + r.y1) / 2.0) as f32;
+                row_rect.contains(egui::pos2(cx, cy))
+            })
+    })
+    .click();
+    h.run_steps(3);
+    assert_eq!(h.state().tabs.len(), 11, "the row's × closes that tab");
+    h.get_by(|n| n.role() == Role::Button && n.label().as_deref() == Some(target));
+    // Esc（與點清單外面同為 popup 的關閉途徑）才收起清單：行節點消失
+    for pressed in [true, false] {
+        h.event(Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.run_steps(3);
+    assert!(
+        !h.query_all_by(|n| n.role() == Role::Button && n.label().as_deref() == Some(target))
+            .next()
+            .is_some(),
+        "clicking outside the list closes it"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

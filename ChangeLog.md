@@ -20,6 +20,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 - The line-number column is narrower: tighter padding around the numbers, the bookmark strip and the fold column.
+- The editor's tab strip no longer shows a horizontal scrollbar over the tab titles when the tabs overflow. Tabs scroll with the wheel (and the active tab still scrolls into view), and a "Manage Tabs" button at the right end of the strip — a small framed box with the open-tab count — opens a list of every open tab, like UltraEdit's list: the rows match the Open list of the docked File View, the active row is highlighted, rows show their unsaved "*" and read-only marks, clicking a row switches to it, and the row's × (visible on hover, red under the pointer) or a double-click closes it.
 - The Find and Replace window and the Find in Files dialog share one design: the dialogs' title bar and close button, body-sized labels and buttons, switches for the search options and "In selection only", and the default action (Next, Find All) highlighted. Find in Files has the same find and replace history menus as the Find window and adds its searches to them.
 
 ### Fixed
@@ -80,6 +81,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 #### 變更
 - 行號欄更窄：縮小行號、書籤欄與折疊欄周圍的留白。
+- 編輯區頁籤溢出時不再顯示壓在頁籤標題上的橫向捲軸。頁籤改以滾輪捲動（啟動分頁仍會自動捲動到可見），頁籤列右端新增「頁籤管理」按鈕——方框內顯示開啟的分頁數——點開全部分頁的清單，與 UltraEdit 的清單一致：列的樣式與停靠欄「打開」列表相同，目前列以選中色標示，列上有未儲存「*」與唯讀「🔒」標記，點選即切換，列尾的「×」（hover 才出現、指到時變紅）或雙擊可關閉該分頁。
 - 「尋找和取代」視窗與「在檔案中尋找／取代」對話框採用一致的設計：與對話框相同的標題列和關閉按鈕、一般字級的標籤與按鈕、以切換開關呈現搜尋選項和「只在選取範圍內」，並醒目標示預設動作（「下一個」、「全部尋找」）。「在檔案中尋找」也提供與尋找視窗相同的尋找與取代歷史選單，並把搜尋加入其中。
 
 #### 修正
