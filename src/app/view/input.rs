@@ -692,8 +692,10 @@ pub(super) fn interact(
     let vis = view.visible_rows;
     let max_top = total_rows.saturating_sub(1);
     let v_track = vbar.shrink2(Vec2::new(2.0, 2.0));
-    let v_thumb_h = (v_track.height() * vis as f32 / (total_rows + vis).max(1) as f32)
-        .clamp(20.0, v_track.height());
+    // 視窗拖拽的過渡幀編輯區可能矮於 20px：先 clamp 再 min，避免 clamp 區間倒置（min > max）而 panic
+    let v_thumb_h = ((v_track.height() * vis as f32 / (total_rows + vis).max(1) as f32)
+        .clamp(20.0, v_track.height().max(20.0)))
+    .min(v_track.height());
     let v_frac = if max_top == 0 {
         0.0
     } else {

@@ -491,7 +491,10 @@ pub(super) fn horizontal_bar(view: &ViewState, frame: &Frame) -> Option<Horizont
     let text_rect = frame.text_rect;
     let total_w = view.content_width.max(view.scroll_x + text_rect.width());
     let track = frame.hbar.shrink2(Vec2::new(2.0, 2.0));
-    let thumb_w = (track.width() * text_rect.width() / total_w).clamp(20.0, track.width());
+    // 視窗拖拽的過渡幀編輯區可能窄於 20px：先 clamp 再 min，避免 clamp 區間倒置（min > max）而 panic
+    let thumb_w = ((track.width() * text_rect.width() / total_w)
+        .clamp(20.0, track.width().max(20.0)))
+    .min(track.width());
     let max_scroll = (total_w - text_rect.width()).max(0.0);
     let frac = if max_scroll <= 0.0 {
         0.0
