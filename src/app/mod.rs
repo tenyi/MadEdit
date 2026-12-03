@@ -1786,11 +1786,12 @@ impl App {
                                 .id_salt("editor-tab-list-rows")
                                 .max_rect(panel.shrink2(egui::vec2(4.0, 4.0))),
                         );
-                        egui::ScrollArea::vertical()
+                        // 兩個方向都可捲動：檔名過長時列以自然寬度撐開並出現橫向捲軸
+                        //（egui 預設 floating 捲軸：滑鼠進入清單才現形，靠上捲軸才加粗）。
+                        egui::ScrollArea::both()
                             .id_salt("editor-tab-list")
                             .auto_shrink([false, false])
                             .show(&mut list_ui, |ui| {
-                                ui.set_min_width(panel.width() - 8.0);
                                 ui.spacing_mut().item_spacing.y = 2.0;
                                 for (i, preview) in rows {
                                     let tab = &self.tabs[i];
@@ -1808,6 +1809,13 @@ impl App {
                                         }
                                     }
                                     let selected = i == active && preview == preview_active;
+                                    let row_w = favorites::item_row_natural_width(
+                                        ui,
+                                        &label,
+                                        6.0,
+                                        true,
+                                        &favorites::RowIcon::None,
+                                    );
                                     let (resp, row_close) = favorites::item_row(
                                         ui,
                                         &label,
@@ -1816,7 +1824,7 @@ impl App {
                                         true,
                                         &close_label,
                                         &favorites::RowIcon::None,
-                                        None,
+                                        Some(row_w),
                                         false,
                                     );
                                     if resp.clicked() {

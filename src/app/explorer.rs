@@ -454,8 +454,14 @@ impl App {
                 };
                 // Group-row text starts after the icon's right edge (icon center
                 // sits 16 px right of the arrow glyph), hence the extra 2 px.
-                let natural =
-                    indent + 6.0 + 12.0 + 4.0 + icon_slot + 2.0 + text_width(ui, &name) + 14.0;
+                let natural = indent
+                    + 6.0
+                    + 12.0
+                    + 4.0
+                    + icon_slot
+                    + 2.0
+                    + favorites::text_width(ui, &name)
+                    + 14.0;
                 let resp = favorites::group_row(
                     ui,
                     &name,
@@ -507,8 +513,11 @@ impl App {
                                     Some(t) => favorites::RowIcon::Tex(t),
                                     None => favorites::RowIcon::File,
                                 };
-                                let leaf_natural =
-                                    leaf_indent + 6.0 + 20.0 + text_width(ui, &e.name) + 14.0;
+                                let leaf_natural = leaf_indent
+                                    + 6.0
+                                    + 20.0
+                                    + favorites::text_width(ui, &e.name)
+                                    + 14.0;
                                 let (fresp, _) = favorites::item_row(
                                     ui,
                                     &e.name,
@@ -527,7 +536,7 @@ impl App {
                         }
                     }
                     None => {
-                        let w = (indent + 18.0 + text_width(ui, &unreadable) + 14.0)
+                        let w = (indent + 18.0 + favorites::text_width(ui, &unreadable) + 14.0)
                             .max(ui.available_width());
                         let (rect, _) =
                             ui.allocate_exact_size(egui::vec2(w, ROW_HEIGHT), egui::Sense::hover());
@@ -585,7 +594,7 @@ impl App {
         let mut max_name = 120.0_f32;
         if let Some(list) = rows {
             for r in list.iter().take(400) {
-                max_name = max_name.max(text_width(ui, &r.name) + 28.0);
+                max_name = max_name.max(favorites::text_width(ui, &r.name) + 28.0);
             }
         }
         let name_w = if self.explorer.col_widths[0] > 0.0 {
@@ -946,18 +955,6 @@ impl App {
         // 回寫橫向偏移，下一幀表頭跟著列表一起平移。
         self.explorer.list_offset = out.state.clamped_offset().x;
     }
-}
-
-/// 量測一段文字在目前樣式下的自然寬度（像素）。
-fn text_width(ui: &egui::Ui, text: &str) -> f32 {
-    ui.painter()
-        .layout_no_wrap(
-            text.to_string(),
-            egui::TextStyle::Body.resolve(ui.style()),
-            ui.visuals().text_color(),
-        )
-        .size()
-        .x
 }
 
 /// 位元組數的人類可讀表示（B／KB／MB／GB，一位小數）。

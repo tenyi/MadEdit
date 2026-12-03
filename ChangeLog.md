@@ -19,6 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The expand/collapse arrows are drawn as crisp vector shapes instead of faint font glyphs: a chevron for the editor's gutter fold handles and the File History tree, filled triangles in the Explorer tree. The editor's fold arrows — like the File History arrows — highlight while hovered to show they are clickable.
 
 ### Changed
+- Lists in the docked File View (Favorites / Recent, Open) and the tab strip's "Manage Tabs" list scroll horizontally when the panel is narrow or a file name is long, instead of truncating the text. Scrollbars across the interface follow one floating style: invisible until the pointer enters a scrollable region, then a thin bar appears only in directions whose content overflows, widening only while the pointer rests on the bar itself for dragging.
 - The line-number column is narrower: tighter padding around the numbers, the bookmark strip and the fold column.
 - The editor's tab strip no longer shows a horizontal scrollbar over the tab titles when the tabs overflow. Tabs scroll with the wheel (and the active tab still scrolls into view), and a "Manage Tabs" button at the right end of the strip — a small framed box with the open-tab count — opens a list of every open tab, like UltraEdit's list: the rows match the Open list of the docked File View, the active row is highlighted, rows show their unsaved "*" and read-only marks, clicking a row switches to it, and the row's × (visible on hover, red under the pointer) or a double-click closes it.
 - The Find and Replace window and the Find in Files dialog share one design: the dialogs' title bar and close button, body-sized labels and buttons, switches for the search options and "In selection only", and the default action (Next, Find All) highlighted. Find in Files has the same find and replace history menus as the Find window and adds its searches to them.
@@ -80,6 +81,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - 展開／收合箭頭改用清晰的向量圖形繪製，不再是在小字級下顯得模糊的字型符號：編輯區的折疊標記與「歷史檔案」樹使用 V 形箭頭，Explorer 樹使用實心三角形。編輯區的折疊箭頭也和「歷史檔案」的箭頭一樣，滑鼠移到上方時會加亮，表示可以點選。
 
 #### 變更
+- 停靠欄（收藏／最近、打開）與頁籤列「頁籤管理」清單在面板壓窄或檔名過長時可橫向捲動，不再截斷文字。全介面捲軸統一為浮動樣式：預設不顯示，滑鼠進入可捲動區域後，僅在內容越界的方向出現細捲軸；指到捲軸本身時才加粗以便拖拽。
 - 行號欄更窄：縮小行號、書籤欄與折疊欄周圍的留白。
 - 編輯區頁籤溢出時不再顯示壓在頁籤標題上的橫向捲軸。頁籤改以滾輪捲動（啟動分頁仍會自動捲動到可見），頁籤列右端新增「頁籤管理」按鈕——方框內顯示開啟的分頁數——點開全部分頁的清單，與 UltraEdit 的清單一致：列的樣式與停靠欄「打開」列表相同，目前列以選中色標示，列上有未儲存「*」與唯讀「🔒」標記，點選即切換，列尾的「×」（hover 才出現、指到時變紅）或雙擊可關閉該分頁。
 - 「尋找和取代」視窗與「在檔案中尋找／取代」對話框採用一致的設計：與對話框相同的標題列和關閉按鈕、一般字級的標籤與按鈕、以切換開關呈現搜尋選項和「只在選取範圍內」，並醒目標示預設動作（「下一個」、「全部尋找」）。「在檔案中尋找」也提供與尋找視窗相同的尋找與取代歷史選單，並把搜尋加入其中。
