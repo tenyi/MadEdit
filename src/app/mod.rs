@@ -1673,17 +1673,23 @@ impl App {
         let list_visible = self.tabs.len() >= 2;
         let list_id = ui.make_persistent_id("editor_tab_list");
         let list_resp = ui
-            .interact(menu_rect, list_id, egui::Sense::click())
+            .interact(menu_rect, list_id.with("hit"), egui::Sense::click())
             .on_hover_text(list_tip);
         list_resp.widget_info(|| {
             egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, list_tip)
         });
         // 清單開著時切換／用 × 關閉頁籤都不收起（使用者要輪番切換、連續關閉）：
         // 只有點清單外面（或 Esc）、或頁籤全部關完時才關閉。
-        let popup_id = egui::Popup::default_response_id(&list_resp);
-        let list_open = list_visible && egui::Popup::is_id_open(ui.ctx(), popup_id);
-        if !list_visible && egui::Popup::is_id_open(ui.ctx(), popup_id) {
-            egui::Popup::close_id(ui.ctx(), popup_id);
+        let mut list_open = ui
+            .ctx()
+            .data(|d| d.get_temp::<bool>(list_id).unwrap_or(false));
+        if !list_visible && list_open {
+            list_open = false;
+            ui.ctx().data_mut(|d| d.insert_temp(list_id, false));
+        }
+        if list_visible && list_resp.clicked() {
+            list_open = !list_open;
+            ui.ctx().data_mut(|d| d.insert_temp(list_id, list_open));
         }
         if list_visible {
             if list_resp.hovered() || list_open {
@@ -1716,63 +1722,125 @@ impl App {
                 ui.visuals().selection.bg_fill,
             );
         }
-        // .show() 每幀都要呼叫：開合指令在 show 內處理，關閉狀態下它自己不渲染任何東西
-        if list_visible {
+        // ── 清單：MTT 同款的手繪 Foreground 層（egui Popup 的錨定在原生拖拽縮放的
+        // 過渡幀會產生 NaN 而崩潰，自管矩形才可靠）──
+        if list_open {
             let rows = self.tab_pages();
             let active = self.active;
             let close_label = self.t("fav.close_tab", "關閉此分頁").to_string();
-            // from_toggle_button_response：點按鈕開合、點外部或 Esc 關閉（不吞其他點擊）
-            egui::Popup::from_toggle_button_response(&list_resp)
-                .align(egui::RectAlign::BOTTOM_END)
-                .width(320.0)
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .show(|ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("editor-tab-list")
-                        .max_height(400.0)
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            for (i, preview) in rows {
-                                let tab = &self.tabs[i];
-                                let mut label = if preview {
-                                    format!("{} — {preview_title}", tab.doc.display_name())
-                                } else {
-                                    tab.doc.display_name().to_string()
-                                };
-                                if !preview {
-                                    if tab.doc.is_modified() {
-                                        label.push_str(" *");
-                                    }
-                                    if tab.doc.read_only {
-                                        label.push_str(" 🔒");
-                                    }
-                                }
-                                let selected = i == active && preview == preview_active;
-                                let (resp, row_close) = favorites::item_row(
-                                    ui,
-                                    &label,
-                                    6.0,
-                                    selected,
-                                    true,
-                                    &close_label,
-                                    &favorites::RowIcon::None,
-                                    None,
-                                    false,
-                                );
-                                if resp.clicked() {
-                                    activate = Some((i, preview));
-                                }
-                                // 雙擊等同於雙擊頁籤標題：關閉（預覽列關閉預覽）。
-                                if resp.double_clicked() || row_close.is_some_and(|c| c.clicked()) {
-                                    if preview {
-                                        close_preview = Some(i);
+            // 位置：頂部從數字按鈕下緣開始，右緣緊貼編輯器右緣，底部貼狀態欄頂緣。
+            // 寬度以本幀頁籤條的真實寬度為準（raw.screen_rect 在拖拽過渡幀會滯後）。
+            let list_w = (320.0_f32).min(strip.width() - 16.0).max(160.0);
+            let top = menu_rect.bottom() + 2.0;
+            let screen = ui.input(|i| i.raw.screen_rect);
+            let status_top = ui
+                .ctx()
+                .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("status_bar_rect")))
+                .map(|bar| bar.top() - 2.0);
+            let bottom = match (status_top, screen) {
+                (Some(top_bar), _) => top_bar.max(top + 120.0),
+                (None, Some(s)) => (s.bottom() - 8.0).max(top + 120.0),
+                (None, None) => top + 160.0,
+            };
+            let left = (strip.right() - list_w).max(screen.map(|s| s.left()).unwrap_or(0.0));
+            let panel_rect =
+                egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(strip.right(), bottom));
+            // 點清單外的檢測不設吞點擊的背板：一次點擊既觸發底下的控制項也收起清單
+            let (press_started, press_pos) =
+                ui.input(|i| (i.pointer.primary_pressed(), i.pointer.interact_pos()));
+            let mut closed = false;
+            if press_started
+                && press_pos.is_some_and(|p| !panel_rect.contains(p) && !menu_rect.contains(p))
+            {
+                closed = true;
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                closed = true;
+            }
+            if closed {
+                ui.ctx().data_mut(|d| d.insert_temp(list_id, false));
+            } else {
+                let ctx = ui.ctx().clone();
+                egui::Area::new(list_id)
+                    .fixed_pos(panel_rect.min)
+                    .order(egui::Order::Foreground)
+                    .show(&ctx, |ui| {
+                        let (panel, _) = ui.allocate_exact_size(
+                            egui::vec2(panel_rect.width(), panel_rect.height()),
+                            egui::Sense::hover(),
+                        );
+                        let visuals = ui.visuals().clone();
+                        ui.painter().rect_filled(
+                            panel,
+                            egui::CornerRadius::same(6),
+                            visuals.panel_fill,
+                        );
+                        ui.painter().rect_stroke(
+                            panel,
+                            egui::CornerRadius::same(6),
+                            visuals.widgets.noninteractive.bg_stroke,
+                            egui::StrokeKind::Outside,
+                        );
+                        let mut list_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .id_salt("editor-tab-list-rows")
+                                .max_rect(panel.shrink2(egui::vec2(4.0, 4.0))),
+                        );
+                        egui::ScrollArea::vertical()
+                            .id_salt("editor-tab-list")
+                            .auto_shrink([false, false])
+                            .show(&mut list_ui, |ui| {
+                                ui.set_min_width(panel.width() - 8.0);
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                for (i, preview) in rows {
+                                    let tab = &self.tabs[i];
+                                    let mut label = if preview {
+                                        format!("{} — {preview_title}", tab.doc.display_name())
                                     } else {
-                                        close = Some(tab.doc.id);
+                                        tab.doc.display_name().to_string()
+                                    };
+                                    if !preview {
+                                        if tab.doc.is_modified() {
+                                            label.push_str(" *");
+                                        }
+                                        if tab.doc.read_only {
+                                            label.push_str(" 🔒");
+                                        }
+                                    }
+                                    let selected = i == active && preview == preview_active;
+                                    let (resp, row_close) = favorites::item_row(
+                                        ui,
+                                        &label,
+                                        6.0,
+                                        selected,
+                                        true,
+                                        &close_label,
+                                        &favorites::RowIcon::None,
+                                        None,
+                                        false,
+                                    );
+                                    if resp.clicked() {
+                                        activate = Some((i, preview));
+                                    }
+                                    // 雙擊等同於雙擊頁籤標題：關閉（預覽列關閉預覽）。
+                                    if resp.double_clicked()
+                                        || row_close.is_some_and(|c| c.clicked())
+                                    {
+                                        if preview {
+                                            close_preview = Some(i);
+                                        } else {
+                                            close = Some(tab.doc.id);
+                                        }
                                     }
                                 }
-                            }
-                        });
+                            });
+                    });
+                // egui 會把被點到的 Area 頂到最上層，背板可能因此蓋住清單；每幀拉回最上層
+                ui.ctx().memory_mut(|mem| {
+                    mem.areas_mut()
+                        .move_to_top(egui::LayerId::new(egui::Order::Foreground, list_id))
                 });
+            }
         }
         if want_tab_scroll {
             self.tab_scroll_done = Some((self.active, preview_active));
@@ -1839,6 +1907,9 @@ impl App {
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
+        // 記錄狀態欄矩形：頁籤管理清單的底部貼著它的頂緣（上一幀的值即可，佈局穩定）
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::unique("status_bar_rect"), ui.max_rect()));
         if self.tabs.is_empty() {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(self.t("st.no_document", "沒有開啟的檔案")).weak());

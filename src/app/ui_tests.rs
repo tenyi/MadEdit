@@ -10226,3 +10226,73 @@ fn test_editor_tab_strip_overflow_menu_lists_and_activates_tabs() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 視窗壓得比清單還窄時，清單寬度要跟著視窗收窄；hover 進清單不得崩潰。
+#[test]
+fn test_editor_tab_list_survives_a_window_narrower_than_the_list() {
+    use egui::accesskit::Role;
+    let dir = std::env::temp_dir().join(format!("madedit-ui-tabnarrow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut paths = Vec::new();
+    for i in 0..12 {
+        let p = dir.join(format!("overflow-tab-{i:02}-with-a-long-name.txt"));
+        std::fs::write(&p, format!("content {i}")).unwrap();
+        paths.push(p);
+    }
+    let mut h = Harness::builder()
+        .allow_missing_glyphs()
+        .with_pixels_per_point(1.0)
+        // 故意比清單（320px）還窄
+        .with_size([260.0, 700.0])
+        .build_eframe(|cc| App::with_settings(cc, paths.clone(), None, quiet_settings(), None));
+    h.state_mut().settings.ui_language = crate::core::settings::UiLanguage::ZhTw;
+    h.run_steps(3);
+    h.get_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("頁籤管理"))
+        .click();
+    h.run_steps(3);
+    // hover 進清單（重現崩潰路徑）
+    let row = h.get_by(|n| {
+        n.role() == Role::Button
+            && n.label().as_deref() == Some("overflow-tab-03-with-a-long-name.txt")
+    });
+    row.hover();
+    h.run_steps(3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 臨時重現：正常寬度開清單 → 拖窄視窗 → hover 進清單（真實崩潰路徑）。
+#[test]
+fn tmp_repro_shrink_while_list_open() {
+    use egui::accesskit::Role;
+    let dir = std::env::temp_dir().join(format!("madedit-ui-tabshrink-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut paths = Vec::new();
+    for i in 0..12 {
+        let p = dir.join(format!("overflow-tab-{i:02}-with-a-long-name.txt"));
+        std::fs::write(&p, format!("content {i}")).unwrap();
+        paths.push(p);
+    }
+    let mut h = Harness::builder()
+        .allow_missing_glyphs()
+        .with_pixels_per_point(1.0)
+        .with_size([1000.0, 700.0])
+        .build_eframe(|cc| App::with_settings(cc, paths.clone(), None, quiet_settings(), None));
+    h.state_mut().settings.ui_language = crate::core::settings::UiLanguage::ZhTw;
+    h.run_steps(3);
+    h.get_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("頁籤管理"))
+        .click();
+    h.run_steps(3);
+    // 拖窄視窗（低於清單寬度），清單保持開著
+    h.set_size(egui::vec2(260.0, 700.0));
+    h.run_steps(3);
+    // hover 進清單
+    h.get_by(|n| {
+        n.role() == Role::Button
+            && n.label().as_deref() == Some("overflow-tab-03-with-a-long-name.txt")
+    })
+    .hover();
+    h.run_steps(3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
