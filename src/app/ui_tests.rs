@@ -8178,18 +8178,31 @@ fn test_find_options_stack_in_one_column_and_find_in_files_has_headings() {
     h.run_steps(3);
     h.state_mut().find.options_open = true;
     h.run_steps(3);
-    let labels = ["全字比對", "區分大小寫", "使用正規表示式（Regex）", "循環"];
-    let rects: Vec<_> = labels
+    // 每個選項都有繪製；普通開關（無行內附加控件）共用同一左緣，含附加控件的
+    // 兩行（正則方言、過濾顯示/隱藏）開關位置不同，但仍與其他行同樣逐行堆疊。
+    for l in ["全字比對", "區分大小寫", "使用正則", "循環", "過濾行"] {
+        assert!(!drawn_text_sizes(&h, l).is_empty(), "{l} drawn");
+    }
+    let plain_labels = ["全字比對", "區分大小寫", "循環"];
+    let plain_rects: Vec<_> = plain_labels
         .iter()
         .map(|l| {
             h.get_by(|n| n.role() == Role::Switch && n.label().as_deref() == Some(*l))
                 .rect()
         })
         .collect();
-    // One option per row, every box on the same left edge.
-    for pair in rects.windows(2) {
+    for pair in plain_rects.windows(2) {
         assert!((pair[0].left() - pair[1].left()).abs() < 0.5, "{pair:?}");
         assert!(pair[1].top() >= pair[0].bottom(), "{pair:?}");
+    }
+    for l in ["使用正則", "過濾行"] {
+        let rect = h
+            .get_by(|n| n.role() == Role::Switch && n.label().as_deref() == Some(l))
+            .rect();
+        assert!(
+            plain_rects[1].top() <= rect.top(),
+            "{l} stacks below the rows above it"
+        );
     }
     // Find in Files: the query card has a heading like the cards below it.
     h.state_mut().pending.push(C::FindInFiles);

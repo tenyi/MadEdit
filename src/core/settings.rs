@@ -533,6 +533,10 @@ pub struct Settings {
     pub search_regex_flavor: RegexFlavor,
     /// 查找／取代範圍：當前文件、選定文字、所有打開文件
     pub search_scope: SearchScope,
+    /// 查找「過濾行」：把不匹配（Show）或匹配（Hide）的行摺疊隱藏
+    pub find_filter_lines: bool,
+    /// 過濾方向：true＝只顯示匹配行（Hide 不匹配行），false＝只隱藏匹配行
+    pub find_filter_show: bool,
     pub search_wrap_around: bool,
     /// 查找／取代浮窗上次的位置（右上角錨點）；拖動結束或關閉時更新
     pub find_window_pos: Option<(f32, f32)>,
@@ -651,6 +655,8 @@ impl Default for Settings {
             search_regex: false,
             search_wrap_around: true,
             search_scope: SearchScope::default(),
+            find_filter_lines: false,
+            find_filter_show: true,
             search_regex_flavor: RegexFlavor::default(),
             find_window_pos: None,
 

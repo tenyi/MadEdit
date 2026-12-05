@@ -582,6 +582,60 @@ impl Section<'_> {
         inner.inner
     }
 
+    /// Like [`Self::toggle_with`], but the switch sits right after the label (left of the
+    /// row) and the extra controls hug the row's right edge, enabled only while the switch
+    /// is on. The extra controls are fully independent: clicking them never flips the
+    /// switch (only the switch and its label toggle it) — there is no whole-row hotspot.
+    pub fn toggle_with_right(
+        &mut self,
+        label: &str,
+        on: &mut bool,
+        extra: impl FnOnce(&mut Ui) -> Response,
+    ) -> Response {
+        let size = egui::vec2(self.ui.available_width(), ROW_HEIGHT);
+        let inner =
+            self.ui
+                .allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_min_height(ROW_HEIGHT);
+                    let background = ui.painter().add(egui::Shape::Noop);
+                    // 左：文案與開關緊貼（無整行熱區：翻轉只認開關與文案）
+                    let label_resp = ui.add(
+                        egui::Label::new(row_label(ui, label))
+                            .truncate()
+                            .selectable(false)
+                            .sense(Sense::click()),
+                    );
+                    if label_resp.clicked() {
+                        *on = !*on;
+                    }
+                    let mut response = switch(ui, on, bare(label));
+                    if label_resp.clicked() {
+                        response.mark_changed();
+                    }
+                    // 右：附加控件貼右緣（完全獨立的點擊目標）
+                    let extra_resp = ui
+                        .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.add_enabled_ui(*on, extra)
+                        })
+                        .inner;
+                    let _ = extra_resp;
+                    // 指標在行內時顯示範圍
+                    if ui.is_enabled() && ui.rect_contains_pointer(ui.max_rect()) {
+                        let rect = ui.max_rect().expand2(egui::vec2(6.0, 0.0));
+                        ui.painter().set(
+                            background,
+                            egui::Shape::rect_filled(
+                                rect,
+                                6.0,
+                                ui.visuals().widgets.hovered.weak_bg_fill,
+                            ),
+                        );
+                    }
+                    response
+                });
+        inner.inner
+    }
+
     /// Dimmed explanatory text under the previous row.
     pub fn note(&mut self, text: &str) {
         self.ui

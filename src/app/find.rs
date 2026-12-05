@@ -9,6 +9,7 @@ use super::{App, Confirm, form};
 use crate::core::document::EditKind;
 use crate::core::editor::TextPosition;
 use crate::core::encoding;
+use crate::core::fold::FoldRange;
 use crate::core::model::EditMode;
 use crate::core::search::{self, RegexFlavor, SearchError, SearchOptions, SearchRegex};
 use crate::core::settings::SearchScope;
@@ -44,6 +45,9 @@ pub struct FindBar {
     /// 兩個輸入框上一幀的 id（套用插入與定位游標用）
     pub(crate) query_edit_id: Option<egui::Id>,
     pub(crate) replace_edit_id: Option<egui::Id>,
+    /// 「過濾行」已套用的狀態：(分頁索引, counts_key, Show 方向, 光標行)。
+    /// key 變化（含移動游標）即重算；關閉過濾／關閉視窗時還原該分頁的摺疊狀態。
+    pub(crate) filter_applied: Option<(usize, u64, bool, usize)>,
     /// 搜尋／取代歷史下拉是否展開
     pub history_open: bool,
     pub replace_history_open: bool,
@@ -1154,6 +1158,92 @@ impl App {
             self.find.live.current_key = Some(key);
             self.find.live.current = current;
         }
+        // 「過濾行」：依最新的每行匹配數套用／還原過濾摺疊
+        self.update_filter_lines(counts_key);
+    }
+
+    /// 「過濾行」Show／Hide 的隱藏區間：連續隱藏行合成一個摺疊區間
+    /// （首行與游標所在行豁免，避免視圖頂端與游標被藏掉）。
+    fn filter_runs(counts: &[usize], show: bool, caret_line: usize) -> Vec<FoldRange> {
+        let hide = |c: usize| if show { c == 0 } else { c > 0 };
+        let mut runs = Vec::new();
+        let mut start: Option<usize> = None;
+        for (li, c) in counts.iter().enumerate() {
+            let h = hide(*c) && li != 0 && li != caret_line;
+            match (start, h) {
+                (None, true) => start = Some(li),
+                (Some(s), false) => {
+                    runs.push(FoldRange::new(s - 1, li - 1));
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+        if let Some(s) = start {
+            runs.push(FoldRange::new(s - 1, counts.len() - 1));
+        }
+        runs
+    }
+
+    /// 套用／還原「過濾行」摺疊：查詢、文件或光標行變化時重算，換分頁時還原舊分頁
+    fn update_filter_lines(&mut self, counts_key: u64) {
+        let tab = self.active;
+        let show = self.settings.find_filter_show;
+        let caret_line = self.doc().editor.selection.head.line;
+        let want = self.settings.find_filter_lines
+            && self.find.visible
+            && !self.find.hex
+            && !self.find.query.is_empty()
+            && self.find.live.error.is_none()
+            && !self.find.live.counts.is_empty();
+        let applied = self.find.filter_applied;
+        if !want {
+            if let Some((old_tab, _, _, _)) = applied {
+                let (view, editor) = {
+                    let t = &mut self.tabs[old_tab];
+                    (&mut t.view, &t.doc.editor)
+                };
+                view.apply_filter(None, editor);
+                self.find.filter_applied = None;
+            }
+            return;
+        }
+        let changed = match applied {
+            Some((t, k, s, c)) => t != tab || k != counts_key || s != show || c != caret_line,
+            None => true,
+        };
+        if !changed {
+            return;
+        }
+        // 換分頁：先還原舊分頁的摺疊狀態
+        let mut restore_old: Option<usize> = None;
+        if let Some((old_tab, _, _, _)) = applied {
+            if old_tab != tab {
+                restore_old = Some(old_tab);
+            }
+        }
+        let runs = Self::filter_runs(&self.find.live.counts, show, caret_line);
+        match restore_old {
+            Some(old_tab) => {
+                let (lo, hi) = (old_tab.min(tab), old_tab.max(tab));
+                let (a, b) = self.tabs.split_at_mut(hi);
+                let (t_old, t_new) = if old_tab < tab {
+                    (&mut a[lo], &mut b[0])
+                } else {
+                    (&mut b[0], &mut a[lo])
+                };
+                t_old.view.apply_filter(None, &t_old.doc.editor);
+                t_new.view.apply_filter(Some(runs), &t_new.doc.editor);
+            }
+            None => {
+                let (view, editor) = {
+                    let t = &mut self.tabs[tab];
+                    (&mut t.view, &t.doc.editor)
+                };
+                view.apply_filter(Some(runs), editor);
+            }
+        }
+        self.find.filter_applied = Some((tab, counts_key, show, caret_line));
     }
 
     /// 取代目前選取的符合文字，並找下一個
@@ -1627,6 +1717,14 @@ impl App {
             Self::apply_generator_insert(ui.ctx(), id, target, &text);
         }
         if !self.find.visible {
+            // 視窗關閉：還原「過濾行」接管前的摺疊狀態
+            if let Some((old_tab, _, _, _)) = self.find.filter_applied.take() {
+                let (view, editor) = {
+                    let t = &mut self.tabs[old_tab];
+                    (&mut t.view, &t.doc.editor)
+                };
+                view.apply_filter(None, editor);
+            }
             // 關閉後重開時重新應用一次記憶位置
             self.find.pos_applied = false;
             return;
@@ -1678,7 +1776,7 @@ impl App {
         let lbl_next_tip = with_keys(plain_label(&self.cmd_text(C::FindNext)), C::FindNext);
         let lbl_case = self.t("fif.case", "區分大小寫");
         let lbl_word = self.t("fif.whole_word", "全字比對");
-        let lbl_regex = self.t("fif.regex", "使用正規表示式（Regex）");
+        let lbl_regex = self.t("find.regex_toggle", "使用正則");
         let lbl_hex = self.t("find.hex_hint", "十六進位，例如 4D 61 64");
         let lbl_wrap = self.t("find.wrap", "循環");
         let lbl_find_tip = self.t("find.history", "尋找歷史");
@@ -2085,37 +2183,51 @@ impl App {
                     form::section(ui, "", |s| {
                         s.toggle(lbl_word, &mut self.settings.search_whole_word);
                         s.toggle(lbl_case, &mut self.settings.search_match_case);
-                        s.toggle(lbl_regex, &mut self.settings.search_regex);
-                        // UE 式方言選擇：平時收起，但一律顯示（未勾正則時停用置灰），
+                        // UE 式方言選擇併入正則同一行：平時收起，未勾正則時隨行停用置灰，
                         // 讓使用者一眼看出正則有多種方言可選、目前選的是哪一種。
-                        s.row(
-                            self.t("find.regex_flavor", "正規表達式方言："),
-                            |ui| {
-                                ui.add_enabled_ui(self.settings.search_regex, |ui| {
-                                    egui::ComboBox::from_id_salt("find-regex-flavor")
-                                        .selected_text(flavor_label(
-                                            self.settings.search_regex_flavor,
-                                        ))
-                                        .width(120.0)
-                                        .show_ui(ui, |ui| {
-                                            // 與 UltraEdit 相同的選項順序
-                                            for f in [
-                                                RegexFlavor::UltraEdit,
-                                                RegexFlavor::Perl,
-                                                RegexFlavor::Unix,
-                                            ] {
-                                                ui.selectable_value(
-                                                    &mut self.settings.search_regex_flavor,
-                                                    f,
-                                                    flavor_label(f),
-                                                );
-                                            }
-                                        });
-                                });
-                            },
-                        );
+                        s.toggle_with_right(lbl_regex, &mut self.settings.search_regex, |ui| {
+                            egui::ComboBox::from_id_salt("find-regex-flavor")
+                                .selected_text(flavor_label(self.settings.search_regex_flavor))
+                                .width(110.0)
+                                .show_ui(ui, |ui| {
+                                    // 與 UltraEdit 相同的選項順序
+                                    for f in [
+                                        RegexFlavor::UltraEdit,
+                                        RegexFlavor::Perl,
+                                        RegexFlavor::Unix,
+                                    ] {
+                                        ui.selectable_value(
+                                            &mut self.settings.search_regex_flavor,
+                                            f,
+                                            flavor_label(f),
+                                        );
+                                    }
+                                })
+                                .response
+                        });
                         s.toggle(lbl_hex, &mut self.find.hex);
                         s.toggle(lbl_wrap, &mut self.settings.search_wrap_around);
+                        // 「過濾行」：顯示／隱藏兩個單選併入同一行（未勾過濾時停用）
+                        let lbl_filter = self.t("find.filter_lines", "過濾行");
+                        let lbl_show = self.t("find.filter_show", "顯示");
+                        let lbl_hide = self.t("find.filter_hide", "隱藏");
+                        s.toggle_with_right(
+                            lbl_filter,
+                            &mut self.settings.find_filter_lines,
+                            |ui| {
+                                let show = ui.radio_value(
+                                    &mut self.settings.find_filter_show,
+                                    true,
+                                    lbl_show,
+                                );
+                                let hide = ui.radio_value(
+                                    &mut self.settings.find_filter_show,
+                                    false,
+                                    lbl_hide,
+                                );
+                                show | hide
+                            },
+                        );
                     });
                 }
                 // While a dialog is open, Esc belongs to the dialog. A history dropdown showing

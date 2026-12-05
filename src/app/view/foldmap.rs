@@ -8,7 +8,7 @@
 
 use crate::core::document::Document;
 use crate::core::editor::EditorState;
-use crate::core::fold::{FoldMarker, FoldModel};
+use crate::core::fold::{FoldMarker, FoldModel, FoldRange};
 use crate::core::settings::Settings;
 
 use super::ViewState;
@@ -166,6 +166,15 @@ impl ViewState {
     /// Header line of the collapsed block that hides `line`, if any.
     pub fn fold_header_for_line(&self, line: usize) -> Option<usize> {
         self.folds.header_of(line).map(|range| range.header)
+    }
+
+    /// 查找「過濾行」：套用（Some）或還原（None）過濾摺疊，並立即重建行映射
+    pub fn apply_filter(&mut self, runs: Option<Vec<FoldRange>>, ed: &EditorState) {
+        match runs {
+            Some(r) => self.folds.set_filter(r),
+            None => self.folds.clear_filter(),
+        }
+        self.rebuild_fold_map(ed);
     }
 
     /// Make sure candidates exist for a document that has never been inspected

@@ -250,6 +250,7 @@ find.count	Count	计数	件数	개수	Zählen	Contar	Compter	Conta	Contar
 find.case	Match Case	大小写	大文字小文字	대소문자	Groß/Klein	Mayúsculas	Casse	Maiuscole	Maiúsculas
 find.word	Whole Word	全字	単語単位	단어 단위	Ganzes Wort	Palabra completa	Mot entier	Parola intera	Palavra inteira
 find.regex	Regex	正则	正規表現	정규식	Regex	Regex	Regex	Regex	Regex
+find.regex_toggle	Regex	使用正则	使用正則	正規表現	정규식	Regex	Regex	Regex	Regex
 find.regex_flavor	Regex dialect	正则方言	正規表現の種類	정규식 종류	Regex-Dialekt	Regex-Dialekt	Dialecte de regex	Dialetto regex	Dialeto de regex
 find.scope_current	Current file	当前文件	現在のファイル	현재 파일	Aktuelle Datei	Archivo actual	Fichier actuel	File corrente	Arquivo atual
 find.scope_selection	Selected text	选定文字	選択範囲	선택 영역	Auswahl	Texto seleccionado	Texte sélectionné	Testo selezionato	Texto selecionado
