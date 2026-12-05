@@ -250,6 +250,49 @@ find.count	Count	计数	件数	개수	Zählen	Contar	Compter	Conta	Contar
 find.case	Match Case	大小写	大文字小文字	대소문자	Groß/Klein	Mayúsculas	Casse	Maiuscole	Maiúsculas
 find.word	Whole Word	全字	単語単位	단어 단위	Ganzes Wort	Palabra completa	Mot entier	Parola intera	Palavra inteira
 find.regex	Regex	正则	正規表現	정규식	Regex	Regex	Regex	Regex	Regex
+find.regex_flavor	Regex dialect	正则方言	正規表現の種類	정규식 종류	Regex-Dialekt	Regex-Dialekt	Dialecte de regex	Dialetto regex	Dialeto de regex
+find.generator	Regex generator	正则生成器	正規表現ジェネレーター	정규식 생성기	Regex-Generator	Generador de regex	Générateur de regex	Generatore regex	Gerador de regex
+find.gen.line_start	Start of line	行首	行頭	행 시작	Zeilenanfang	Inicio de línea	Début de ligne	Inizio riga	Início da linha
+find.gen.line_end	End of line	行尾	行末	행 끝	Zeilenende	Fin de línea	Fin de ligne	Fine riga	Fim da linha
+find.gen.any	Any character	任一字符	任意の文字	임의 문자	Beliebiges Zeichen	Cualquier carácter	Tout caractère	Nessun carattere	Qualquer caractere
+find.gen.atom_any	Previous + any characters	前一项＋任意多字符	直前＋任意の文字	바로 앞＋임의 문자	Vorheriges + beliebige Zeichen	Anterior + cualquier texto	Précédent + tout texte	Precedente + testo qualsiasi	Anterior + texto qualquer
+find.gen.zero_or_more	Zero or more	零或多次	0回以上	0회 이상	Kein- bis mehrfach	Cero o más	Zéro ou plus	Zero o più	Zero ou mais
+find.gen.one_or_more	One or more	一或多次	1回以上	1회 이상	Ein- bis mehrfach	Uno o más	Un ou plus	Uno o più	Um ou mais
+find.gen.zero_or_one	Zero or one	零或一次	0 or 1回	0 또는 1회	Null- bis einmal	Cero o uno	Zéro ou un	Zero o uno	Zero ou um
+find.gen.lazy_zero	Zero or more (lazy)	零或多次（惰性）	0回以上（最短一致）	0회 이상(최소 일치)	Kein- bis mehrfach (lazy)	Cero o más (perezoso)	Zéro ou plus (paresseux)	Zero o più (lazy)	Zero ou mais (preguiçoso)
+find.gen.lazy_one	One or more (lazy)	一或多次（惰性）	1回以上（最短一致）	1회 이상(최소 일치)	Ein- bis mehrfach (lazy)	Uno o más (perezoso)	Un ou plus (paresseux)	Uno o più (lazy)	Um ou mais (preguiçoso)
+find.gen.lazy_zero_one	Zero or one (lazy)	零或一次（惰性）	0 or 1回（最短一致）	0 또는 1회(최소 일치)	Null- bis einmal (lazy)	Cero o uno (perezoso)	Zéro ou un (paresseux)	Zero o uno (lazy)	Zero ou um (preguiçoso)
+find.gen.exactly_n	Repeat n times	重复 n 次	n 回繰り返し	n회 반복	n-mal wiederholen	Repetir n veces	Répéter n fois	Ripeti n volte	Repetir n vezes
+find.gen.n_or_more	Repeat n or more	重复 n 次以上	n 回以上繰り返し	n회 이상 반복	n-mal oder mehr	Repetir n o más	Répéter n fois ou plus	Ripeti n o più	Repetir n ou mais
+find.gen.n_to_m	Repeat n to m times	重复 n 到 m 次	n～m 回繰り返し	n~m회 반복	n- bis m-mal	Repetir de n a m	Répéter de n à m	Ripeti da n a m	Repetir de n a m
+find.gen.char_set	Character set	字符集	文字セット	문자 집합	Zeichenmenge	Conjunto de caracteres	Jeu de caractères	Insieme di caratteri	Conjunto de caracteres
+find.gen.neg_set	Negated character set	补集字符集	否定文字セット	부정 문자 집합	Negierte Zeichenmenge	Conjunto negado	Jeu de caractères nié	Insieme negato	Conjunto negado
+find.gen.group	Group (replace with $1–$9)	群组（取代用 $1–$9）	グループ（置換は $1–$9）	그룹(바꾸기 $1–$9)	Gruppe (Ersetzen $1–$9)	Grupo (reemplazo $1–$9)	Groupe (remplacement $1–$9)	Gruppo (sostituzione $1–$9)	Grupo (substituição $1–$9)
+find.gen.noncap	Non-capturing group	非捕捉群组	非取得グループ	캡처 없는 그룹	Nicht-fangende Gruppe	Grupo sin captura	Groupe non capturant	Gruppo non catturante	Grupo sem captura
+find.gen.either	A or B	A 或 B	A または B	A 또는 B	A oder B	A o B	A ou B	A oppure B	A ou B
+find.gen.word_boundary	Word boundary	字词边界	単語境界	단어 경지	Wortgrenze	Límite de palabra	Frontière de mot	Confine di parola	Fronteira de palavra
+find.gen.non_boundary	Not a word boundary	非字词边界	非単語境界	단어 경지 아님	Keine Wortgrenze	No límite de palabra	Pas frontière de mot	Non confine di parola	Não fronteira de palavra
+find.gen.lookahead	Positive lookahead	正向环视	先読み肯定	전방 탐색	Vorausschau positiv	Lookahead positivo	Lookahead positif	Lookahead positivo	Lookahead positivo
+find.gen.neg_lookahead	Negative lookahead	负向环视	先読み否定	전방 부정 탐색	Vorausschau negativ	Lookahead negativo	Lookahead négatif	Lookahead negativo	Lookahead negativo
+find.gen.lookbehind	Positive lookbehind	正向后顾	後読み肯定	후방 탐색	Rückblick positiv	Lookbehind positivo	Lookbehind positif	Lookbehind positivo	Lookbehind positivo
+find.gen.neg_lookbehind	Negative lookbehind	负向后顾	後読み否定	후방 부정 탐색	Rückblick negativ	Lookbehind negativo	Lookbehind négatif	Lookbehind negativo	Lookbehind negativo
+find.gen.tagged	Tagged group	标记群组	タグ付きグループ	태그 그룹	Markierte Gruppe	Grupo marcado	Groupe marqué	Gruppo contrassegnato	Grupo marcado
+find.gen.digit	Digit	数字	数字	숫자	Ziffer	Dígito	Chiffre	Cifra	Dígito
+find.gen.nondigit	Non-digit	非数字	数字以外	숫자 아님	Keine Ziffer	No dígito	Pas chiffre	Non cifra	Não dígito
+find.gen.word_char	Word character	文字字符	単語文字	단어 문자	Wortzeichen	Carácter de palabra	Caractère de mot	Carattere di parola	Caractere de palavra
+find.gen.nonword	Non-word character	非文字字符	単語文字以外	단어 문자 아님	Kein Wortzeichen	No carácter de palabra	Pas caractère de mot	Non carattere di parola	Não caractere de palavra
+find.gen.space	Whitespace	空白	空白	공백	Leerraum	Espacio	Espace	Spazio	Espaço
+find.gen.nonspace	Non-whitespace	非空白	空白以外	공백 아님	Kein Leerraum	No espacio	Pas espace	Non spazio	Não espaço
+find.gen.tab	Tab	制表符	タブ	탭	Tabulator	Tabulación	Tabulation	Tabulazione	Tabulação
+find.gen.lf	Line feed (LF)	换行（LF）	改行（LF）	줄바꿈(LF)	Zeilenvorschub (LF)	Nueva línea (LF)	Saut de ligne (LF)	Avanzamento riga (LF)	Nova linha (LF)
+find.gen.cr	Carriage return (CR)	回车（CR）	復帰（CR）	캐리지 리턴(CR)	Wagenrücklauf (CR)	Retorno de carro (CR)	Retour chariot (CR)	Ritorno a capo (CR)	Retorno de carro (CR)
+find.gen.crlf	New line (CR/LF)	换行（CR/LF）	改行（CR/LF）	줄바꿈(CR/LF)	Zeilenvorschub (CR/LF)	Nueva línea (CR/LF)	Saut de ligne (CR/LF)	Avanzamento riga (CR/LF)	Nova linha (CR/LF)
+find.gen.pagebreak	Form feed	换页符	ページブレーク	페이지 나눔	Seitenvorschub	Salto de página	Saut de page	Salto pagina	Salto de página
+find.gen.vtab	Vertical tab	垂直定位	垂直タブ	수직 탭	Vertikaler Tab	Tabulación vertical	Tabulation verticale	Tabulazione verticale	Tabulação vertical
+find.gen.backref	Back-reference	反向引用	後方参照	역참조	Rückreferenz	Retroreferencia	Référence arrière	Riferimento inverso	Retroreferência
+find.gen.escape_next	Escape next character	逸出下一字符	次の文字をエスケープ	다음 문자 이스케이프	Nächstes Zeichen escapen	Escapar el siguiente	Escapar le suivant	Escapa il successivo	Escapar o seguinte
+find.gen.caret	Literal caret (^)	字面 ^	リテラルの ^	리터럴 ^	Literal ^	Fuente del signo ^	Accent circonflexe littéral	Accento circonflesso letteral	Acento circunflexo literal
+find.gen.ref	Tagged reference	标记引用	タグ参照	태그 참조	Markierte Referenz	Referencia marcada	Référence marquée	Riferimento contrassegnato	Referência marcada
 find.hex	Hex	十六进制	16進	16진수	Hex	Hex	Hex	Hex	Hex
 find.wrap	Wrap Around	循环	折り返す	순환	Umlaufend	Circular	Boucler	Ciclico	Circular
 find.replace_toggle	Replace…	替换…	置換…	바꾸기…	Ersetzen…	Reemplazar…	Remplacer…	Sostituisci…	Substituir…

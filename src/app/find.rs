@@ -3,7 +3,6 @@
 use std::hash::{Hash, Hasher};
 
 use eframe::egui::{self, Key, RichText, Role, WidgetInfo};
-use regex::Regex;
 
 use super::commands::{C, plain_label};
 use super::{App, Confirm, form};
@@ -11,10 +10,19 @@ use crate::core::document::EditKind;
 use crate::core::editor::TextPosition;
 use crate::core::encoding;
 use crate::core::model::EditMode;
-use crate::core::search::{self, SearchError, SearchOptions};
+use crate::core::search::{self, RegexFlavor, SearchError, SearchOptions, SearchRegex};
 
 /// 「只在選取範圍內」缺少一般選取範圍時的提示（繁體中文原文；譯文鍵 `find.in_selection_need_range`）
 const NEED_RANGE: &str = "「只在選取範圍內」需要先選取文字（不支援欄位選取）";
+
+/// The regex flavor combo's items: proper nouns, so they are not translated.
+fn flavor_label(f: RegexFlavor) -> &'static str {
+    match f {
+        RegexFlavor::UltraEdit => "UltraEdit",
+        RegexFlavor::Perl => "Perl",
+        RegexFlavor::Unix => "Unix",
+    }
+}
 
 #[derive(Default)]
 pub struct FindBar {
@@ -26,6 +34,15 @@ pub struct FindBar {
     pub hex: bool,
     pub focus: bool,
     pub info: Option<String>,
+    /// 「正則產生器」彈層是否展開（查找框／取代框各一）
+    pub find_generator_open: bool,
+    pub replace_generator_open: bool,
+    /// 下一幀套用的產生器插入：(true＝插入取代框, 插入的文字)。
+    /// 產生器列被點擊時記下，於下一幀繪製輸入框「之前」插到游標處（繪製後不插文本）。
+    pub(crate) pending_generator: Option<(bool, String)>,
+    /// 兩個輸入框上一幀的 id（套用插入與定位游標用）
+    pub(crate) query_edit_id: Option<egui::Id>,
+    pub(crate) replace_edit_id: Option<egui::Id>,
     /// 搜尋／取代歷史下拉是否展開
     pub history_open: bool,
     pub replace_history_open: bool,
@@ -500,7 +517,7 @@ pub(crate) struct LiveSearch {
     pub(crate) current: Option<usize>,
     /// The selection the cached `current` was computed for.
     pub(crate) current_key: Option<u64>,
-    pub(crate) regex: Option<Regex>,
+    pub(crate) regex: Option<SearchRegex>,
     pub(crate) error: Option<SearchError>,
     /// The document joined into one text, for a pattern that crosses line breaks, with the key
     /// of the document version it was built for. It outlives query and option changes.
@@ -509,9 +526,9 @@ pub(crate) struct LiveSearch {
     pub(crate) spans: Vec<(usize, usize)>,
 }
 
-/// Identity of the search pattern: the query, the hex flag, the three search options and the
+/// Identity of the search pattern: the query, the hex flag, the search options and the
 /// document encoding (hex queries are decoded through it).
-fn pattern_key(query: &str, hex: bool, opts: (bool, bool, bool), encoding: &str) -> u64 {
+fn pattern_key(query: &str, hex: bool, opts: SearchOptions, encoding: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (query, hex, opts, encoding).hash(&mut h);
     h.finish()
@@ -626,15 +643,17 @@ fn reason_line(msg: &str) -> String {
 
 impl App {
     pub fn search_options(&self) -> SearchOptions {
-        SearchOptions::new(
+        let mut opts = SearchOptions::new(
             self.settings.search_match_case,
             self.settings.search_whole_word,
             self.settings.search_regex,
-        )
+        );
+        opts.flavor = self.settings.search_regex_flavor;
+        opts
     }
 
     /// 建立文字搜尋用的 Regex（十六進位查詢先依文件編碼解碼成文字）
-    fn text_regex(&self) -> Result<Regex, SearchError> {
+    fn text_regex(&self) -> Result<SearchRegex, SearchError> {
         let q = &self.find.query;
         if self.find.hex {
             let bytes = search::parse_hex_query(q)?;
@@ -648,7 +667,11 @@ impl App {
     /// Whether the query is matched on the joined document instead of line by line.
     fn cross_line(&self) -> bool {
         !self.find.hex
-            && search::pattern_may_span_lines(&self.find.query, self.settings.search_regex)
+            && search::pattern_may_span_lines(
+                &self.find.query,
+                self.settings.search_regex,
+                self.settings.search_regex_flavor,
+            )
     }
 
     /// A search failure for display. `core::search` reports only the kind of failure; the
@@ -702,6 +725,7 @@ impl App {
                 match_case: self.settings.search_match_case,
                 whole_word: self.settings.search_whole_word,
                 regex: self.settings.search_regex,
+                flavor: self.settings.search_regex_flavor,
                 backward,
             };
             self.macros.record(step);
@@ -845,11 +869,7 @@ impl App {
             let doc = self.doc();
             (doc.id, doc.version, doc.mode == EditMode::Hex)
         };
-        let opts = (
-            self.settings.search_match_case,
-            self.settings.search_whole_word,
-            self.settings.search_regex,
-        );
+        let opts = self.search_options();
         let pattern_id = pattern_key(
             &self.find.query,
             self.find.hex,
@@ -937,23 +957,20 @@ impl App {
                 return;
             }
         };
-        let use_regex = self.settings.search_regex && !self.find.hex;
         let rep = self.find.replacement.clone();
         crate::core::settings::Settings::push_history(
             &mut self.settings.recent_replaces,
             rep.clone(),
         );
+        let opts = self.search_options();
         let doc = self.doc_mut();
         let selected = doc.editor.selected_text();
-        let whole = re
-            .find(&selected)
-            .is_some_and(|m| m.start() == 0 && m.end() == selected.len());
-        if whole && !selected.is_empty() {
-            let new_text = if use_regex {
-                re.replace(&selected, rep.as_str()).into_owned()
-            } else {
-                rep
-            };
+        let new_text = if !selected.is_empty() {
+            re.replace_if_whole_match(&selected, &rep, &opts)
+        } else {
+            None
+        };
+        if let Some(new_text) = new_text {
             let hint = doc.selection_hint();
             doc.edit(EditKind::Other, hint, |ed| ed.insert_text(&new_text));
         }
@@ -972,7 +989,6 @@ impl App {
                 return;
             }
         };
-        let use_regex = self.settings.search_regex && !self.find.hex;
         let rep = self.find.replacement.clone();
         crate::core::settings::Settings::push_history(
             &mut self.settings.recent_replaces,
@@ -987,9 +1003,11 @@ impl App {
                 whole_word: self.settings.search_whole_word,
                 regex: self.settings.search_regex,
                 in_selection: in_sel,
+                flavor: self.settings.search_regex_flavor,
             });
         }
         let multiline = self.cross_line() || rep.contains('\n');
+        let opts = self.search_options();
         let doc = self.doc_mut();
         let sel = doc.editor.selection;
         if in_sel && (sel.is_empty() || sel.is_block()) {
@@ -1006,12 +1024,12 @@ impl App {
             // 跨行取代：整份文字一次取代，書籤依淨行數位移
             let hint = doc.whole_hint();
             doc.edit(EditKind::Other, hint, |ed| {
-                search::replace_all_multiline(ed, &re, &rep, use_regex)
+                search::replace_all_multiline(ed, &re, &rep, &opts)
             })
         } else if in_sel {
             // 只取代選取範圍：對選取文字整段處理，以 insert_text 維護書籤
             let text = doc.editor.selected_text();
-            let (new_text, n) = search::replace_in_text(&text, &re, &rep, use_regex);
+            let (new_text, n) = search::replace_in_text(&text, &re, &rep, &opts);
             if n > 0 {
                 let hint = doc.selection_hint();
                 doc.edit(EditKind::Other, hint, |ed| ed.replace_selection(&new_text));
@@ -1021,12 +1039,313 @@ impl App {
             let hint = doc.whole_hint();
             let all = 0..doc.editor.lines.len();
             doc.edit(EditKind::Other, hint, |ed| {
-                search::replace_all_lines(ed, &re, &rep, use_regex, all)
+                search::replace_all_lines(ed, &re, &rep, &opts, all)
             })
         };
         let msg = self.tf("find.replaced", "已取代 {n} 處", Some(count), None);
         self.find.info = Some(msg.clone());
         self.set_status(msg);
+    }
+
+    /// 「正則產生器」的一列：插入碼與其說明（說明的 i18n 鍵與繁中原文）
+    fn generator_items(
+        flavor: RegexFlavor,
+        replace: bool,
+    ) -> Vec<(&'static str, &'static str, &'static str)> {
+        let mut v: Vec<(&'static str, &'static str, &'static str)> = Vec::new();
+        if replace {
+            // 取代框：標記引用＋換行／定位碼（依方言）
+            for n in 1..=9 {
+                let code: &'static str = match flavor {
+                    RegexFlavor::UltraEdit => match n {
+                        1 => "^1",
+                        2 => "^2",
+                        3 => "^3",
+                        4 => "^4",
+                        5 => "^5",
+                        6 => "^6",
+                        7 => "^7",
+                        8 => "^8",
+                        _ => "^9",
+                    },
+                    RegexFlavor::Unix => match n {
+                        1 => "\\1",
+                        2 => "\\2",
+                        3 => "\\3",
+                        4 => "\\4",
+                        5 => "\\5",
+                        6 => "\\6",
+                        7 => "\\7",
+                        8 => "\\8",
+                        _ => "\\9",
+                    },
+                    RegexFlavor::Perl => match n {
+                        1 => "$1",
+                        2 => "$2",
+                        3 => "$3",
+                        4 => "$4",
+                        5 => "$5",
+                        6 => "$6",
+                        7 => "$7",
+                        8 => "$8",
+                        _ => "$9",
+                    },
+                };
+                v.push((code, "find.gen.ref", "標記引用"));
+            }
+            let codes: &[(&str, &str, &str)] = match flavor {
+                RegexFlavor::UltraEdit => &[
+                    ("^t", "find.gen.tab", "定位點"),
+                    ("^p", "find.gen.crlf", "換行（CR/LF）"),
+                    ("^r", "find.gen.cr", "回車（CR）"),
+                    ("^n", "find.gen.lf", "換行（LF）"),
+                    ("^^", "find.gen.caret", "字面 ^"),
+                ],
+                _ => &[
+                    ("\\t", "find.gen.tab", "定位點"),
+                    ("\\r\\n", "find.gen.crlf", "換行（CR/LF）"),
+                    ("\\r", "find.gen.cr", "回車（CR）"),
+                    ("\\n", "find.gen.lf", "換行（LF）"),
+                ],
+            };
+            v.extend_from_slice(codes);
+            return v;
+        }
+        match flavor {
+            RegexFlavor::UltraEdit => v.extend_from_slice(&[
+                ("%", "find.gen.line_start", "行首"),
+                ("$", "find.gen.line_end", "行尾"),
+                ("?", "find.gen.any", "任一字元"),
+                ("*", "find.gen.atom_any", "前一項＋任意多字元"),
+                ("+", "find.gen.one_or_more", "前一項一或多次"),
+                ("++", "find.gen.zero_or_more", "前一項零或多次"),
+                ("[ ]", "find.gen.char_set", "字元集"),
+                ("[~ ]", "find.gen.neg_set", "補集字元集"),
+                ("^{A^}^{B^}", "find.gen.either", "A 或 B"),
+                ("^( )^", "find.gen.tagged", "標記群組（取代用 ^1–^9）"),
+                ("^t", "find.gen.tab", "定位點"),
+                ("^n", "find.gen.lf", "換行（LF）"),
+                ("^r", "find.gen.cr", "回車（CR）"),
+                ("^p", "find.gen.crlf", "換行（CR/LF）"),
+                ("^b", "find.gen.pagebreak", "換頁符"),
+                ("^1", "find.gen.backref", "反向引用"),
+                ("^^", "find.gen.escape_next", "逸出下一字元"),
+            ]),
+            RegexFlavor::Unix => v.extend_from_slice(&[
+                ("^", "find.gen.line_start", "行首"),
+                ("$", "find.gen.line_end", "行尾"),
+                (".", "find.gen.any", "任一字元"),
+                ("*", "find.gen.zero_or_more", "零或多次"),
+                ("+", "find.gen.one_or_more", "一或多次"),
+                ("[ ]", "find.gen.char_set", "字元集"),
+                ("[^ ]", "find.gen.neg_set", "補集字元集"),
+                ("( )", "find.gen.tagged", "標記群組（取代用 \\1–\\9）"),
+                ("|", "find.gen.either", "或"),
+                ("\\d", "find.gen.digit", "數字"),
+                ("\\D", "find.gen.nondigit", "非數字"),
+                ("\\w", "find.gen.word_char", "文字字元"),
+                ("\\W", "find.gen.nonword", "非文字字元"),
+                ("\\s", "find.gen.space", "空白（不含換行）"),
+                ("\\S", "find.gen.nonspace", "非空白"),
+                ("\\t", "find.gen.tab", "定位點"),
+                ("\\n", "find.gen.lf", "換行（LF）"),
+                ("\\r", "find.gen.cr", "回車（CR）"),
+                ("\\f", "find.gen.pagebreak", "換頁符"),
+                ("\\v", "find.gen.vtab", "垂直定位"),
+                ("\\p", "find.gen.crlf", "換行（CR/LF）"),
+            ]),
+            RegexFlavor::Perl => v.extend_from_slice(&[
+                ("^", "find.gen.line_start", "行首"),
+                ("$", "find.gen.line_end", "行尾"),
+                (".", "find.gen.any", "任一字元"),
+                ("*", "find.gen.zero_or_more", "零或多次"),
+                ("*?", "find.gen.lazy_zero", "零或多次（惰性）"),
+                ("+", "find.gen.one_or_more", "一或多次"),
+                ("+?", "find.gen.lazy_one", "一或多次（惰性）"),
+                ("?", "find.gen.zero_or_one", "零或一次"),
+                ("??", "find.gen.lazy_zero_one", "零或一次（惰性）"),
+                ("{n}", "find.gen.exactly_n", "重複 n 次"),
+                ("{n,}", "find.gen.n_or_more", "重複 n 次以上"),
+                ("{n,m}", "find.gen.n_to_m", "重複 n 到 m 次"),
+                ("[ ]", "find.gen.char_set", "字元集"),
+                ("[^ ]", "find.gen.neg_set", "補集字元集"),
+                ("( )", "find.gen.group", "群組（取代用 $1–$9）"),
+                ("(?: )", "find.gen.noncap", "非捕捉群組"),
+                ("|", "find.gen.either", "或"),
+                ("\\b", "find.gen.word_boundary", "字詞邊界"),
+                ("\\B", "find.gen.non_boundary", "非字詞邊界"),
+                ("(?= )", "find.gen.lookahead", "正向環視"),
+                ("(?! )", "find.gen.neg_lookahead", "負向環視"),
+                ("(?<= )", "find.gen.lookbehind", "正向後顧"),
+                ("(?<! )", "find.gen.neg_lookbehind", "負向後顧"),
+                ("\\d", "find.gen.digit", "數字"),
+                ("\\D", "find.gen.nondigit", "非數字"),
+                ("\\w", "find.gen.word_char", "文字字元"),
+                ("\\W", "find.gen.nonword", "非文字字元"),
+                ("\\s", "find.gen.space", "空白"),
+                ("\\S", "find.gen.nonspace", "非空白"),
+                ("\\t", "find.gen.tab", "定位點"),
+                ("\\n", "find.gen.lf", "換行（LF）"),
+                ("\\r", "find.gen.cr", "回車（CR）"),
+            ]),
+        }
+        v
+    }
+
+    /// 套用擱置的產生器插入：把文字插到目標輸入框的游標處（於繪製輸入框之前執行）。
+    fn apply_generator_insert(
+        ctx: &egui::Context,
+        edit_id: Option<egui::Id>,
+        target: &mut String,
+        text: &str,
+    ) {
+        let Some(id) = edit_id else {
+            target.push_str(text);
+            return;
+        };
+        let Some(mut st) = egui::TextEdit::load_state(ctx, id) else {
+            target.push_str(text);
+            return;
+        };
+        let caret = st
+            .cursor
+            .char_range()
+            .map(|r| r.primary.index.0)
+            .unwrap_or_else(|| target.chars().count());
+        let caret = caret.min(target.chars().count());
+        let byte = target
+            .char_indices()
+            .nth(caret)
+            .map(|(i, _)| i)
+            .unwrap_or(target.len());
+        target.insert_str(byte, text);
+        let new_caret = caret + text.chars().count();
+        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(
+            egui::text::CCursor::new(new_caret),
+        )));
+        st.store(ctx, id);
+    }
+
+    /// 正則產生器彈層：兩列對齊（固定寬的等寬插入碼＋說明），整行可點、整行 hover；
+    /// 回傳被點選的插入碼。
+    fn generator_popup(
+        ui: &egui::Ui,
+        trigger: &egui::Response,
+        open: &mut bool,
+        items: &[(String, String)],
+    ) -> Option<String> {
+        if !*open || items.is_empty() {
+            return None;
+        }
+        const ROW_H: f32 = 24.0;
+        const ROW_PAD: f32 = 10.0;
+        const CODE_GAP: f32 = 8.0;
+        const MAX_LIST_W: f32 = 480.0;
+        let mono = egui::TextStyle::Monospace.resolve(ui.style());
+        let body = egui::TextStyle::Body.resolve(ui.style());
+        let mut picked: Option<String> = None;
+        egui::Popup::from_toggle_button_response(trigger)
+            .open_bool(open)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                // 量出最寬的插入碼與說明，彈層寬度剛好容納（封頂 MAX_LIST_W）
+                let mut code_w = 0.0f32;
+                let mut desc_w = 0.0f32;
+                for (insert, desc) in items {
+                    code_w = code_w
+                        .max(
+                            ui.painter()
+                                .layout_no_wrap(
+                                    insert.clone(),
+                                    mono.clone(),
+                                    ui.visuals().text_color(),
+                                )
+                                .size()
+                                .x,
+                        )
+                        .min(118.0);
+                    desc_w = desc_w.max(
+                        ui.painter()
+                            .layout_no_wrap(desc.clone(), body.clone(), ui.visuals().text_color())
+                            .size()
+                            .x,
+                    );
+                }
+                let list_w = (ROW_PAD * 2.0 + code_w + CODE_GAP + desc_w).clamp(240.0, MAX_LIST_W);
+                ui.set_min_width(list_w);
+                ui.set_max_width(list_w);
+                egui::ScrollArea::vertical()
+                    .max_height(624.0)
+                    .show(ui, |ui| {
+                        // 行寬填滿彈層內框：捲動軸才會貼著彈層右緣
+                        let list_w = ui.available_width();
+                        for (insert, desc) in items {
+                            let (rect, resp) = ui.allocate_exact_size(
+                                egui::vec2(list_w, ROW_H),
+                                egui::Sense::click(),
+                            );
+                            resp.widget_info(|| {
+                                WidgetInfo::labeled(Role::Button, true, &format!("{insert} {desc}"))
+                            });
+                            let hovered = ui.rect_contains_pointer(rect);
+                            if hovered {
+                                ui.painter().rect_filled(
+                                    rect,
+                                    4.0,
+                                    ui.visuals().widgets.hovered.weak_bg_fill,
+                                );
+                            }
+                            // 插入碼欄寬＝實測最寬插入碼，說明列緊隨其後；說明過長截斷（自動加 …）並以 tooltip 補全文
+                            let code_col = code_w.min(rect.width() - ROW_PAD * 2.0);
+                            let mut code_job = egui::text::LayoutJob {
+                                wrap: egui::text::TextWrapping::truncate_at_width(code_col),
+                                ..Default::default()
+                            };
+                            code_job.append(
+                                insert,
+                                0.0,
+                                egui::TextFormat::simple(mono.clone(), ui.visuals().text_color()),
+                            );
+                            let code_galley = ui.painter().layout_job(code_job);
+                            ui.painter().galley(
+                                egui::pos2(
+                                    rect.left() + ROW_PAD,
+                                    rect.center().y - code_galley.size().y / 2.0,
+                                ),
+                                code_galley,
+                                ui.visuals().text_color(),
+                            );
+                            let desc_x = rect.left() + ROW_PAD + code_col + CODE_GAP;
+                            let mut desc_job = egui::text::LayoutJob {
+                                wrap: egui::text::TextWrapping::truncate_at_width(
+                                    (rect.right() - desc_x - ROW_PAD).max(0.0),
+                                ),
+                                ..Default::default()
+                            };
+                            desc_job.append(
+                                desc,
+                                0.0,
+                                egui::TextFormat::simple(body.clone(), ui.visuals().text_color()),
+                            );
+                            let desc_galley = ui.painter().layout_job(desc_job);
+                            ui.painter().galley(
+                                egui::pos2(desc_x, rect.center().y - desc_galley.size().y / 2.0),
+                                desc_galley,
+                                ui.visuals().text_color(),
+                            );
+                            if resp.clicked() {
+                                picked = Some(insert.clone());
+                            }
+                            if hovered {
+                                resp.on_hover_text(desc);
+                            }
+                        }
+                    });
+            });
+        if picked.is_some() {
+            *open = false;
+        }
+        picked
     }
 
     pub fn find_bar(&mut self, ui: &mut egui::Ui) {
@@ -1044,6 +1363,20 @@ impl App {
             None
         };
         self.tab_mut().view.find_regex = highlight;
+        // 上一幀點選的產生器插入：在繪製輸入框之前套用（繪製後不插文本）
+        if let Some((replace, text)) = self.find.pending_generator.take() {
+            let id = if replace {
+                self.find.replace_edit_id
+            } else {
+                self.find.query_edit_id
+            };
+            let target = if replace {
+                &mut self.find.replacement
+            } else {
+                &mut self.find.query
+            };
+            Self::apply_generator_insert(ui.ctx(), id, target, &text);
+        }
         if !self.find.visible {
             // 關閉後重開時重新應用一次記憶位置
             self.find.pos_applied = false;
@@ -1057,7 +1390,9 @@ impl App {
         // 幀末檢查時旗標已是 false，必須以繪製前的狀態判斷這一下 Esc 是否歸彈層。
         let dropdown_open = self.find.history_open
             || self.find.replace_history_open
-            || self.find.quick_history_open;
+            || self.find.quick_history_open
+            || self.find.find_generator_open
+            || self.find.replace_generator_open;
         let hex_doc = self.doc().mode == EditMode::Hex;
         let can_replace = !hex_doc && !self.doc().read_only;
         // 「只在選取範圍內」需要一般選取範圍；沒有（或為欄位選取）時停用「全部取代」
@@ -1204,9 +1539,21 @@ impl App {
                 // 表頭列：「查找：」標籤＋右側歷史時鐘鈕（仿 UE，框外右上）
                 let mut hist_clicked = false;
                 let hist_btn = std::cell::RefCell::new(None::<egui::Response>);
+                let mut gen_clicked = false;
+                let gen_btn = std::cell::RefCell::new(None::<egui::Response>);
+                let lbl_generator = self.t("find.generator", "正規產生器");
                 ui.horizontal(|ui| {
                     ui.label(form::row_label(ui, &lbl_find));
+                    // UE 同構：最右是「.*」正則產生器，其次是歷史時鐘
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let g = form::icon_button(
+                            ui,
+                            egui::Button::new(".*").frame(false),
+                            &lbl_generator,
+                            &lbl_generator,
+                        );
+                        gen_clicked = g.clicked();
+                        gen_btn.borrow_mut().replace(g);
                         let b = form::icon_button(
                             ui,
                             egui::Button::new("🕘").frame(false),
@@ -1217,6 +1564,26 @@ impl App {
                         hist_btn.borrow_mut().replace(b);
                     });
                 });
+                if gen_clicked {
+                    self.find.find_generator_open = !self.find.find_generator_open;
+                }
+                if self.find.find_generator_open {
+                    if let Some(trigger) = gen_btn.borrow().as_ref() {
+                        let items: Vec<(String, String)> =
+                            Self::generator_items(self.settings.search_regex_flavor, false)
+                                .into_iter()
+                                .map(|(c, k, z)| (c.to_string(), self.t(k, z).to_string()))
+                                .collect();
+                        if let Some(text) = Self::generator_popup(
+                            ui,
+                            trigger,
+                            &mut self.find.find_generator_open,
+                            &items,
+                        ) {
+                            self.find.pending_generator = Some((false, text));
+                        }
+                    }
+                }
                 if hist_clicked {
                     self.find.history_open = !self.find.history_open;
                 }
@@ -1249,6 +1616,7 @@ impl App {
                     hint
                 };
                 let field = multiline_field(ui, "find-query", &mut self.find.query, &hint, failed);
+                self.find.query_edit_id = Some(field.response.id);
                 if let Some(shift) = field.enter {
                     do_next = Some(shift);
                 }
@@ -1289,9 +1657,19 @@ impl App {
                     let lbl_rep_hist_tip = self.t("find.replace_history_tip", "取代歷史");
                     let mut rep_hist_clicked = false;
                     let rep_hist_btn = std::cell::RefCell::new(None::<egui::Response>);
+                    let mut rep_gen_clicked = false;
+                    let rep_gen_btn = std::cell::RefCell::new(None::<egui::Response>);
                     ui.horizontal(|ui| {
                         ui.label(form::row_label(ui, &lbl_replace));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let g = form::icon_button(
+                                ui,
+                                egui::Button::new(".*").frame(false),
+                                &lbl_generator,
+                                &lbl_generator,
+                            );
+                            rep_gen_clicked = g.clicked();
+                            rep_gen_btn.borrow_mut().replace(g);
                             let b = form::icon_button(
                                 ui,
                                 egui::Button::new("🕘").frame(false),
@@ -1302,6 +1680,26 @@ impl App {
                             rep_hist_btn.borrow_mut().replace(b);
                         });
                     });
+                    if rep_gen_clicked {
+                        self.find.replace_generator_open = !self.find.replace_generator_open;
+                    }
+                    if self.find.replace_generator_open {
+                        if let Some(trigger) = rep_gen_btn.borrow().as_ref() {
+                            let items: Vec<(String, String)> =
+                                Self::generator_items(self.settings.search_regex_flavor, true)
+                                    .into_iter()
+                                    .map(|(c, k, z)| (c.to_string(), self.t(k, z).to_string()))
+                                    .collect();
+                            if let Some(text) = Self::generator_popup(
+                                ui,
+                                trigger,
+                                &mut self.find.replace_generator_open,
+                                &items,
+                            ) {
+                                self.find.pending_generator = Some((true, text));
+                            }
+                        }
+                    }
                     if rep_hist_clicked {
                         self.find.replace_history_open = !self.find.replace_history_open;
                     }
@@ -1331,6 +1729,7 @@ impl App {
                         &lbl_replace,
                         false,
                     );
+                    self.find.replace_edit_id = Some(field.response.id);
                     // 純 Enter＝替換（與「替換」鈕相同）；唯讀或十六進位文件不回應
                     if field.enter.is_some() && can_replace {
                         do_replace = true;
@@ -1431,6 +1830,34 @@ impl App {
                         s.toggle(lbl_word, &mut self.settings.search_whole_word);
                         s.toggle(lbl_case, &mut self.settings.search_match_case);
                         s.toggle(lbl_regex, &mut self.settings.search_regex);
+                        // UE 式方言選擇：平時收起，但一律顯示（未勾正則時停用置灰），
+                        // 讓使用者一眼看出正則有多種方言可選、目前選的是哪一種。
+                        s.row(
+                            self.t("find.regex_flavor", "正規表達式方言："),
+                            |ui| {
+                                ui.add_enabled_ui(self.settings.search_regex, |ui| {
+                                    egui::ComboBox::from_id_salt("find-regex-flavor")
+                                        .selected_text(flavor_label(
+                                            self.settings.search_regex_flavor,
+                                        ))
+                                        .width(120.0)
+                                        .show_ui(ui, |ui| {
+                                            // 與 UltraEdit 相同的選項順序
+                                            for f in [
+                                                RegexFlavor::UltraEdit,
+                                                RegexFlavor::Perl,
+                                                RegexFlavor::Unix,
+                                            ] {
+                                                ui.selectable_value(
+                                                    &mut self.settings.search_regex_flavor,
+                                                    f,
+                                                    flavor_label(f),
+                                                );
+                                            }
+                                        });
+                                });
+                            },
+                        );
                         s.toggle(lbl_hex, &mut self.find.hex);
                         s.toggle(lbl_wrap, &mut self.settings.search_wrap_around);
                     });
@@ -1442,6 +1869,8 @@ impl App {
                         self.find.history_open = false;
                         self.find.replace_history_open = false;
                         self.find.quick_history_open = false;
+                        self.find.find_generator_open = false;
+                        self.find.replace_generator_open = false;
                     } else {
                         close = true;
                     }
@@ -1712,7 +2141,7 @@ mod tests {
 
     #[test]
     fn test_live_counts_and_keys_only_invalidate_what_changed() {
-        let opts = (false, false, false);
+        let opts = SearchOptions::new(false, false, false);
         let p = pattern_key("ab", false, opts, "UTF-8");
         assert_ne!(
             selection_key(TextPosition::new(0, 0), TextPosition::new(0, 1)),
@@ -1731,8 +2160,21 @@ mod tests {
         );
         assert_ne!(
             p,
-            pattern_key("ab", false, (true, false, false), "UTF-8"),
+            pattern_key("ab", false, SearchOptions::new(true, false, false), "UTF-8"),
             "an option change must invalidate the pattern"
+        );
+        assert_ne!(
+            p,
+            pattern_key(
+                "ab",
+                false,
+                SearchOptions {
+                    flavor: RegexFlavor::Perl,
+                    ..opts
+                },
+                "UTF-8"
+            ),
+            "a flavor change must invalidate the pattern"
         );
         assert_ne!(
             p,

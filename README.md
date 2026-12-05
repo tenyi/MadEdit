@@ -74,7 +74,54 @@ The original C++ / wxWidgets **MadEdit** is a classic tool for many developers a
   - Malformed files are skipped individually with a diagnostic on stderr; valid resources and built-ins remain available.
 - **Macros and tools**: macro record and playback, shortcut reassignment and a searchable shortcut list (Help > Keyboard Shortcuts, F1), spell check, word count, Simplified/Traditional Chinese and Japanese Kanji conversion, JSON / XML formatting, and a dprint-based formatter (Tools > Convert/Format > "dprint Format") for C/C++/Objective-C (clang-format), JavaScript/TypeScript, JSON/JSONC, CSS/SCSS, HTML/XML/SVG/Vue/Svelte, YAML, Markdown, TOML, GraphQL, SQL, Dockerfile, Shell, Python, Go, PHP, Lua and C#.
 
-### 7. macOS native integration
+### 7. Regular expression dialects
+
+Find/Replace (and Find in Files) can search with plain text or with regular expressions in three dialects — **Unix**, **Perl** and **UltraEdit** — selected from the find window's options (the dialect drop-down under the "Regex" switch) and shown next to each history clock as a "`.*`" **regex generator** menu that inserts the picked element at the caret.
+
+**Unix syntax**
+
+| Symbol | Meaning | Example |
+| --- | --- | --- |
+| `^` / `$` | Start / end of line | `^ab` → "abab"; `ab$` → "abab" |
+| `.` | Any character (not newline) | `a.c` → "abc a c" |
+| `*` / `+` | Zero-or-more / one-or-more of the previous item | `ab*c` → "ac abc abbc"; `ab+c` → "abbc abc" |
+| `[ ]` / `[^ ]` | Character set / negated set | `[abc]+` → "abcd"; `[^a]+` → "a12" |
+| `( )` | Tagged group (referenced as `\1`–`\9` in the replacement) | `(a)b` → "ab" |
+| `\|` | Alternation | `a\|b` → "ab" |
+| `\d` `\D` | Digit / non-digit | `\d+` → "a12b" |
+| `\w` `\W` | Word character / non-word | `\w+` → "a b" |
+| `\s` `\S` | Whitespace / non-whitespace (not newline) | `\s` → "a b" |
+| `\t` `\n` `\r` `\f` `\v` | Tab, LF, CR, form feed, vertical tab | |
+| `\p` | CR/LF line break | `a\pb` → "a␍␊b" |
+
+**UltraEdit syntax**
+
+| Symbol | Meaning | Example |
+| --- | --- | --- |
+| `%` / `$` | Start / end of line | `%ab` → "abab"; `ab$` → "abab" |
+| `?` | Any character (not newline) | `a?c` → "abc a c" |
+| `x*` | `x` once plus any characters | `t*t` → "test", "tea t…" |
+| `x+` | `x` one-or-more | `te+st` → "teest" |
+| `x++` | `x` zero-or-more | `te++st` → "tst test" |
+| `[ ]` / `[~ ]` | Character set / negated set | `[abc]+`; `[~a]` → "ab" |
+| `^{A^}^{B^}` | A or B | `^{John^}^{Tom^}` → "John", "Tom" |
+| `^(…^)` | Tagged group (referenced as `^1`–`^9` in the replacement) | `^(a^)b^1` → "aba" |
+| `^t` `^n` `^r` `^p` `^b` | Tab, LF, CR, CRLF, form feed | `^p` → "a␍␊b" |
+| `^` | Escape the next character | `^$` a literal `$`; `^^` a literal `^` |
+
+**Perl syntax** (the most complete: look-around `(?= )`, `(?! )`, `(?<= )`, `(?<! )`, lazy quantifiers `*?` `+?` `??`, `{n}` `{n,}` `{n,m}`, non-capturing groups `(?: )`, word boundaries `\b` `\B`, classes `\d \D \w \W \s \S`, escapes `\t \n \r`, alternation `|`, groups `( )`).
+
+**Replacement codes** (while Regex is on; without Regex the replacement is used literally):
+
+| Dialect | Group references | Other codes |
+| --- | --- | --- |
+| UltraEdit | `^1` – `^9` | `^t` tab, `^p` CRLF, `^r` CR, `^n` LF, `^b` form feed, `^^` literal `^` |
+| Unix | `\1` – `\9` | `\t` tab, `\r\n` CRLF, `\r` CR, `\n` LF, `\f` form feed |
+| Perl | `$1` – `$9` (also `${1}x` when followed by a letter) | `\t` tab, `\r\n` CRLF, `\r` CR, `\n` LF, `\f` form feed |
+
+Example (from the UltraEdit manual): search `^(h*o^) ^(f*s^)`, replace with `^2 ^1` — "hello folks" becomes "folks hello".
+
+### 8. macOS native integration
 - Supports Finder "Open With" and dropping files on the Dock icon (including names with CJK characters, spaces and percent-encoding). Opening a file while the app is running adds a tab in the same app.
 - Quit from the system menu or the Dock also asks about unsaved changes first.
 - Shortcuts follow macOS conventions (⌘W, ⌘Q, ⌘⇧S, ⌘⌥F, Control+Tab, etc.); ⌘H, ⌘M and ⌘Tab are left to the system.

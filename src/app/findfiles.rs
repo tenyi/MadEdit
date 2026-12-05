@@ -226,7 +226,7 @@ impl App {
                 return;
             }
         };
-        let use_regex = self.settings.search_regex;
+        let search_opts = self.search_options();
         let opts = self.settings.find_in_files.clone();
         self.fif.cancel.store(true, Ordering::Relaxed);
         self.fif.results.clear();
@@ -262,7 +262,7 @@ impl App {
                         .editor
                         .lines
                         .iter()
-                        .any(|line| re.find_iter(line).any(|m| m.start() != m.end()))
+                        .any(|line| !re.match_spans(line).is_empty())
                     {
                         self.fif.notes.push(Note::Skipped {
                             path: p,
@@ -273,7 +273,7 @@ impl App {
                     let hint = t.doc.whole_hint();
                     let all = 0..t.doc.editor.lines.len();
                     let n = t.doc.edit(EditKind::Other, hint, |ed| {
-                        crate::core::search::replace_all_lines(ed, &re, rep, use_regex, all)
+                        crate::core::search::replace_all_lines(ed, &re, rep, &search_opts, all)
                     });
                     if n > 0 {
                         replaced_total += n;
@@ -282,15 +282,10 @@ impl App {
                 }
             } else {
                 for (li, line) in t.doc.editor.lines.iter().enumerate() {
-                    for m in re.find_iter(line).filter(|m| m.start() != m.end()) {
-                        self.fif.results.push(Hit::new(
-                            p.clone(),
-                            li,
-                            line,
-                            m.start(),
-                            m.end(),
-                            max_chars,
-                        ));
+                    for (ms, me) in re.match_spans(line) {
+                        self.fif
+                            .results
+                            .push(Hit::new(p.clone(), li, line, ms, me, max_chars));
                     }
                 }
             }
@@ -369,13 +364,13 @@ impl App {
                 match &replace {
                     None => {
                         for (li, line) in d.text.lines().enumerate() {
-                            for m in re.find_iter(line).filter(|m| m.start() != m.end()) {
+                            for (ms, me) in re.match_spans(line) {
                                 let _ = tx.send(Msg::Hit(Hit::new(
                                     f.clone(),
                                     li,
                                     line,
-                                    m.start(),
-                                    m.end(),
+                                    ms,
+                                    me,
                                     max_chars,
                                 )));
                             }
@@ -390,7 +385,7 @@ impl App {
                             continue;
                         }
                         let (new_text, count) =
-                            crate::core::search::replace_in_text(&d.text, &re, rep, use_regex);
+                            crate::core::search::replace_in_text(&d.text, &re, rep, &search_opts);
                         if count == 0 {
                             continue;
                         }

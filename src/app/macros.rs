@@ -23,6 +23,9 @@ pub enum MacroStep {
         match_case: bool,
         whole_word: bool,
         regex: bool,
+        /// The regex flavor was added later, so older macro files load with Unix.
+        #[serde(default)]
+        flavor: crate::core::search::RegexFlavor,
         backward: bool,
     },
     /// `in_selection` was added later, so older macro files load with it off.
@@ -34,6 +37,9 @@ pub enum MacroStep {
         regex: bool,
         #[serde(default)]
         in_selection: bool,
+        /// The regex flavor was added later, so older macro files load with Unix.
+        #[serde(default)]
+        flavor: crate::core::search::RegexFlavor,
     },
 }
 
@@ -155,6 +161,7 @@ impl App {
                     match_case,
                     whole_word,
                     regex,
+                    flavor,
                     backward,
                 } => {
                     self.find.query = query;
@@ -162,6 +169,7 @@ impl App {
                     self.settings.search_match_case = match_case;
                     self.settings.search_whole_word = whole_word;
                     self.settings.search_regex = regex;
+                    self.settings.search_regex_flavor = flavor;
                     self.find_next(backward);
                 }
                 MacroStep::ReplaceAll {
@@ -171,6 +179,7 @@ impl App {
                     whole_word,
                     regex,
                     in_selection,
+                    flavor,
                 } => {
                     self.find.query = query;
                     self.find.replacement = replacement;
@@ -178,6 +187,7 @@ impl App {
                     self.settings.search_match_case = match_case;
                     self.settings.search_whole_word = whole_word;
                     self.settings.search_regex = regex;
+                    self.settings.search_regex_flavor = flavor;
                     self.settings.search_in_selection = in_selection;
                     self.replace_all();
                 }

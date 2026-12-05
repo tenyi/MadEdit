@@ -9,16 +9,29 @@
 use std::fmt;
 use std::ops::Range;
 
-use regex::{Captures, Regex, RegexBuilder};
+use regex::{Captures, RegexBuilder};
+use serde::{Deserialize, Serialize};
 
 use super::editor::{EditorState, TextPosition, char_to_byte};
 
+/// 正規表達式方言。`Unix` 是現有的 `regex` crate（RE2 語法），`Perl` 額外支援環視與
+/// 反向引用（`fancy-regex`），`UltraEdit` 先把 UE 老語法（`%` `$` `?` `*` `^t` …）翻譯
+/// 成 Perl 語法再編譯，不自建引擎。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum RegexFlavor {
+    #[default]
+    Unix,
+    Perl,
+    UltraEdit,
+}
+
 /// 搜尋匹配選項
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct SearchOptions {
     pub match_case: bool,
     pub whole_word: bool,
     pub use_regex: bool,
+    pub flavor: RegexFlavor,
 }
 
 impl SearchOptions {
@@ -27,6 +40,7 @@ impl SearchOptions {
             match_case,
             whole_word,
             use_regex,
+            flavor: RegexFlavor::default(),
         }
     }
 }
@@ -94,8 +108,178 @@ pub fn parse_hex_query(query: &str) -> Result<Vec<u8>, SearchError> {
     Ok(bytes)
 }
 
+/// 編譯好的搜尋比對式：字面與 Unix 方言走 `regex` crate，Perl 與 UltraEdit 方言走
+/// `fancy-regex`（後者先翻譯成 Perl 語法）。兩種引擎共用同一套查詢介面。
+#[derive(Debug, Clone)]
+pub enum SearchRegex {
+    Re(regex::Regex),
+    Fancy(fancy_regex::Regex),
+}
+
+/// 一次匹配的捕獲群組：`full()` 給整體匹配範圍，`expand()` 展開取代串。
+#[derive(Debug)]
+pub enum RegexCaptures<'a> {
+    Re(&'a Captures<'a>),
+    Fancy(&'a fancy_regex::Captures<'a>),
+}
+
+impl RegexCaptures<'_> {
+    /// The whole-match `(start, end)` byte range, skipped when it is empty.
+    pub fn full(&self) -> Option<(usize, usize)> {
+        let (s, e) = match self {
+            Self::Re(c) => {
+                let m = c.get(0)?;
+                (m.start(), m.end())
+            }
+            Self::Fancy(c) => {
+                let m = c.get(0)?;
+                (m.start(), m.end())
+            }
+        };
+        (s != e).then_some((s, e))
+    }
+
+    /// 展開 Perl 記法的捕獲引用（`$1`、`$0`）；方言專用記號（`^1`、`\1`）已由
+    /// [`replacement_for`] 先翻譯成這套記法。字面 `$` 由翻譯時寫成 `$$`。
+    pub fn expand(&self, rep: &str) -> String {
+        let mut out = String::new();
+        match self {
+            Self::Re(c) => c.expand(rep, &mut out),
+            Self::Fancy(c) => c.expand(rep, &mut out),
+        }
+        out
+    }
+}
+
+impl SearchRegex {
+    pub fn is_match(&self, text: &str) -> bool {
+        match self {
+            Self::Re(re) => re.is_match(text),
+            Self::Fancy(re) => re.is_match(text).unwrap_or(false),
+        }
+    }
+
+    /// All non-empty matches as `(start, end)` byte ranges, in document order.
+    pub fn match_spans(&self, text: &str) -> Vec<(usize, usize)> {
+        match self {
+            Self::Re(re) => re
+                .find_iter(text)
+                .filter(|m| m.start() != m.end())
+                .map(|m| (m.start(), m.end()))
+                .collect(),
+            Self::Fancy(re) => re
+                .find_iter(text)
+                .filter_map(Result::ok)
+                .filter(|m| m.start() != m.end())
+                .map(|m| (m.start(), m.end()))
+                .collect(),
+        }
+    }
+
+    /// Replaces every match in `text`, empty matches included, and returns the new text
+    /// with the number of replacements. The replacement codes follow the dialect:
+    /// UltraEdit `^1`/`^t`…, Unix `\1`…, Perl `$1`…; without regex the text is literal.
+    pub fn replace_all(&self, text: &str, rep: &str, options: &SearchOptions) -> (String, usize) {
+        let mut count = 0;
+        if !options.use_regex {
+            match self {
+                Self::Re(re) => {
+                    let out = re.replace_all(text, |_: &Captures<'_>| {
+                        count += 1;
+                        rep.to_string()
+                    });
+                    (out.into_owned(), count)
+                }
+                Self::Fancy(re) => {
+                    let mut out = String::with_capacity(text.len());
+                    let mut last = 0usize;
+                    for m in re.find_iter(text).filter_map(Result::ok) {
+                        out.push_str(&text[last..m.start()]);
+                        out.push_str(rep);
+                        last = m.end();
+                        count += 1;
+                    }
+                    out.push_str(&text[last..]);
+                    (out, count)
+                }
+            }
+        } else {
+            let rep = replacement_for(rep, options);
+            match self {
+                Self::Re(re) => {
+                    let out = re.replace_all(text, |caps: &Captures<'_>| {
+                        count += 1;
+                        RegexCaptures::Re(caps).expand(&rep)
+                    });
+                    (out.into_owned(), count)
+                }
+                Self::Fancy(re) => {
+                    let mut out = String::with_capacity(text.len());
+                    let mut last = 0usize;
+                    for cap in re.captures_iter(text) {
+                        let Ok(cap) = cap else { continue };
+                        let caps = RegexCaptures::Fancy(&cap);
+                        let Some((s, e)) = caps.full() else {
+                            continue;
+                        };
+                        out.push_str(&text[last..s]);
+                        out.push_str(&caps.expand(&rep));
+                        last = e;
+                        count += 1;
+                    }
+                    out.push_str(&text[last..]);
+                    (out, count)
+                }
+            }
+        }
+    }
+
+    /// The first match replaced once, if the whole `text` is exactly that match.
+    /// 回傳取代後的文字；`None` 表示整段文字不是一個完整匹配。
+    pub fn replace_if_whole_match(
+        &self,
+        text: &str,
+        rep: &str,
+        options: &SearchOptions,
+    ) -> Option<String> {
+        if !options.use_regex {
+            let (s, e) = self.match_spans(text).into_iter().next()?;
+            return (s == 0 && e == text.len()).then(|| rep.to_string());
+        }
+        let rep = replacement_for(rep, options);
+        let (s, e, new) = self.expanded_matches(text, &rep).into_iter().next()?;
+        (s == 0 && e == text.len()).then_some(new)
+    }
+
+    /// Every non-empty match with its replacement text (always literal):
+    /// `(start byte, end byte, replacement)`, in document order.
+    pub fn expanded_matches(&self, text: &str, rep: &str) -> Vec<(usize, usize, String)> {
+        let mut out = Vec::new();
+        match self {
+            Self::Re(re) => {
+                for caps in re.captures_iter(text) {
+                    let caps = RegexCaptures::Re(&caps);
+                    if let Some((s, e)) = caps.full() {
+                        out.push((s, e, caps.expand(rep)));
+                    }
+                }
+            }
+            Self::Fancy(re) => {
+                for caps in re.captures_iter(text) {
+                    let Ok(caps) = caps else { continue };
+                    let caps = RegexCaptures::Fancy(&caps);
+                    if let Some((s, e)) = caps.full() {
+                        out.push((s, e, caps.expand(rep)));
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
 /// 建構比對用之正規表達式物件。非正則查詢以字面比對（特殊字元全部逸出）。
-pub fn build_regex(query: &str, options: &SearchOptions) -> Result<Regex, SearchError> {
+pub fn build_regex(query: &str, options: &SearchOptions) -> Result<SearchRegex, SearchError> {
     if query.is_empty() {
         return Err(SearchError::EmptyQuery);
     }
@@ -104,20 +288,303 @@ pub fn build_regex(query: &str, options: &SearchOptions) -> Result<Regex, Search
     } else {
         regex::escape(query)
     };
+    let pattern = if options.use_regex && options.flavor == RegexFlavor::UltraEdit {
+        translate_ultraedit_pattern(&pattern)
+    } else {
+        pattern
+    };
+    // UE 的 Unix 老語法 `\p` 代表 CR/LF；regex crate 的 `\p` 是 Unicode 屬性語法
+    let pattern = if options.use_regex && options.flavor == RegexFlavor::Unix {
+        translate_unix_pattern(&pattern)
+    } else {
+        pattern
+    };
+    // 全字比對：兩端都是文字字元時用 `\b`；任一端是非文字字元（如搜尋字面 `$picked`）
+    // 時 `\b` 永不成立，改用環視邊界（需要 fancy-regex）。
+    let mut needs_fancy =
+        matches!(options.flavor, RegexFlavor::Perl | RegexFlavor::UltraEdit) && options.use_regex;
     let pattern_str = if options.whole_word {
-        format!(r"\b(?:{pattern})\b")
+        let wordish = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let edges_word = wordish(pattern.chars().next()) && wordish(pattern.chars().next_back());
+        if edges_word {
+            format!(r"\b(?:{pattern})\b")
+        } else {
+            needs_fancy = true;
+            format!(r"(?<!\w)(?:{pattern})(?!\w)")
+        }
     } else {
         pattern
     };
 
-    RegexBuilder::new(&pattern_str)
-        .case_insensitive(!options.match_case)
-        .multi_line(true)
-        .build()
-        .map_err(|e| match e {
-            regex::Error::CompiledTooBig(_) => SearchError::PatternTooLarge,
-            other => SearchError::InvalidRegex(other.to_string()),
-        })
+    match options.flavor {
+        // Perl 與 UltraEdit 需要 regex crate 沒有的特性（環視、反向引用）；
+        // 全字比對遇上非文字字元邊界時的環視邊界同樣需要
+        _ if needs_fancy => {
+            // fancy-regex 的 builder 沒有 multi_line/case_insensitive：用行內旗標
+            let flags = if options.match_case { "(?m)" } else { "(?im)" };
+            let re = fancy_regex::RegexBuilder::new(&format!("{flags}{pattern_str}"))
+                .build()
+                .map_err(|e| {
+                    let msg = e.to_string();
+                    if msg.contains("size limit") {
+                        SearchError::PatternTooLarge
+                    } else {
+                        SearchError::InvalidRegex(msg)
+                    }
+                })?;
+            Ok(SearchRegex::Fancy(re))
+        }
+        _ => {
+            let re = RegexBuilder::new(&pattern_str)
+                .case_insensitive(!options.match_case)
+                .multi_line(true)
+                .build()
+                .map_err(|e| match e {
+                    regex::Error::CompiledTooBig(_) => SearchError::PatternTooLarge,
+                    other => SearchError::InvalidRegex(other.to_string()),
+                })?;
+            Ok(SearchRegex::Re(re))
+        }
+    }
+}
+
+/// 翻譯 UltraEdit 老語法成 Perl 正規表達式（搜尋串）。規則依 UltraEdit 官方文件
+/// （wiki.ultraedit.com "Regular expressions"）：
+/// `%` 行首、`$` 行尾、`?` 任一字元、`x*`＝x 至少一次＋任意多字元、
+/// `x+`＝x 一或多次、`x++`＝x 零或多次、`[...]` 字元類（`[~...]` 為補集）、
+/// `^t` 定位點、`^n` LF、`^r` CR、`^p` CR/LF、`^b` 換頁、
+/// `^{A^}^{B^}`＝A 或 B、`^(...^)` 標記群組（取代串用 `^1`–`^9` 引用）、
+/// `^` 逸出下一個正則字元（`^^` 為字面 `^`）。
+pub fn translate_ultraedit_pattern(p: &str) -> String {
+    let mut out = String::with_capacity(p.len() * 2);
+    let mut chars = p.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            // UE 老語法中 `\` 是普通字元
+            '\\' => out.push_str("\\\\"),
+            '^' => match chars.next() {
+                Some('t') => out.push_str(r"\t"),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('b') => out.push_str(r"\f"),
+                Some('p') => out.push_str(r"\r?\n"),
+                Some(d @ ('1'..='9')) => {
+                    out.push('\\');
+                    out.push(d);
+                }
+                // `^{A^}` 開啟一個或分支；緊跟的 `^{B^}` 之間補上 `|`
+                Some('{') => out.push_str("(?:"),
+                Some('}') => {
+                    out.push(')');
+                    if chars.peek() == Some(&'^') && chars.clone().nth(1) == Some('{') {
+                        out.push('|');
+                    }
+                }
+                Some('(') => out.push('('),
+                Some(')') => out.push(')'),
+                // `^` 逸出下一個正則字元：`^$` 為字面 `$`、`^^` 為字面 `^`；
+                // 未支援的 UE 代碼（^s ^c …）以字面字元處理
+                Some(other) => {
+                    if "\\.[](){}*+?^$|/".contains(other) {
+                        out.push_str(&escape_char(other));
+                    } else {
+                        out.push(other);
+                    }
+                }
+                None => out.push_str(r"\^"),
+            },
+            '%' => out.push('^'),
+            '$' => out.push('$'),
+            '?' => out.push('.'),
+            // 官方語義：前一字符（或字元集）至少一次＋任意多字元
+            '*' => out.push_str(".*"),
+            '+' => {
+                // `++`＝前一字符零或多次；`+`＝一或多次
+                if chars.peek() == Some(&'+') {
+                    chars.next();
+                    out.push('*');
+                } else {
+                    out.push('+');
+                }
+            }
+            '[' => {
+                out.push('[');
+                // 補集記號：UE 用 [~...]，Perl 用 [^...]
+                if chars.peek() == Some(&'~') {
+                    out.push('^');
+                    chars.next();
+                }
+                // 字元類內逐字複製到閉括號，`^t` 類代碼照樣翻譯
+                while let Some(c) = chars.next() {
+                    if c == ']' {
+                        out.push(']');
+                        break;
+                    }
+                    if c == '^' {
+                        match chars.next() {
+                            Some('t') => out.push_str(r"\t"),
+                            Some('n') => out.push('\n'),
+                            Some('r') => out.push('\r'),
+                            Some('b') => out.push_str(r"\f"),
+                            Some(other) => {
+                                out.push('^');
+                                out.push(other);
+                            }
+                            None => out.push('^'),
+                        }
+                    } else {
+                        out.push(c);
+                    }
+                }
+            }
+            // Perl 的元字元在 UE 語法中是普通文字
+            '.' | '(' | ')' | '{' | '}' | '|' => out.push_str(&escape_char(c)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// 翻譯 UltraEdit 老語法的取代串成 Perl 捕獲展開串：`^1`–`^9` → `${1}`…`${9}`、
+/// `^t`/`^n`/`^r`/`^p`/`^b` → 實際控制字元（展開語法不解析 `\t` 等轉義，
+/// 必須輸出真實字元）、`^^` → `^`；其餘 `$` 在展開語法中本就是字面文字。
+fn translate_ultraedit_replacement(rep: &str) -> String {
+    let mut out = String::with_capacity(rep.len());
+    let mut chars = rep.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '^' => match chars.next() {
+                Some('t') => out.push('\t'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('b') => out.push('\u{000C}'),
+                Some('p') => out.push_str("\r\n"),
+                Some(d @ ('1'..='9')) => {
+                    // 花括號包住引用：避免 `$2x` 被展開語法當成名為 "2x" 的組
+                    out.push_str(&format!("${{{d}}}"));
+                }
+                Some('^') => out.push('^'),
+                Some(other) => {
+                    out.push('^');
+                    out.push(other);
+                }
+                None => out.push('^'),
+            },
+            '$' => out.push('$'),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// 翻譯 Unix 老語法的取代串：`\1`–`\9` → `${1}`…`${9}`（UE 的 Unix 標記引用記號）、
+/// `\t`/`\n`/`\r`/`\f` → 實際控制字元；其餘 `$` 是普通文字（展開語法不做 `$` 轉義）。
+fn translate_unix_replacement(rep: &str) -> String {
+    let mut out = String::with_capacity(rep.len());
+    let mut chars = rep.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some(d @ ('1'..='9')) => {
+                    out.push_str(&format!("${{{d}}}"));
+                }
+                Some('t') => out.push('\t'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('f') => out.push('\u{000C}'),
+                Some('\\') => out.push_str(r"\\"),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            },
+            // Unix 方言的 `$` 是普通文字，不需展開語法的 `$$` 轉義
+            '$' => out.push('$'),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Perl 取代串：把 `$數字` 規範成 `${數字}`（regex 展開語法會把 `$2x` 當成名為
+/// "2x" 的組而展開為空）；`\t`/`\n`/`\r`/`\f` → 實際控制字元，其餘原樣保留。
+fn translate_perl_replacement(rep: &str) -> String {
+    let mut out = String::with_capacity(rep.len());
+    let mut chars = rep.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some('t') => out.push('\t'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('f') => out.push('\u{000C}'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            },
+            '$' if chars.peek().is_some_and(|d| d.is_ascii_digit()) => {
+                let mut digits = String::new();
+                while let Some(d) = chars.peek() {
+                    if d.is_ascii_digit() {
+                        digits.push(*d);
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                out.push_str(&format!("${{{digits}}}"));
+            }
+            '$' => out.push('$'),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// 把取代串轉成對應方言的展開串（搜尋啟用正則時）：UltraEdit 用 `^1`、Unix 用
+/// `\1`、Perl 用 `$1`（原生）。未啟用正則時一律字面。
+fn replacement_for(rep: &str, options: &SearchOptions) -> String {
+    if !options.use_regex {
+        return rep.to_string();
+    }
+    match options.flavor {
+        RegexFlavor::UltraEdit => translate_ultraedit_replacement(rep),
+        RegexFlavor::Unix => translate_unix_replacement(rep),
+        RegexFlavor::Perl => translate_perl_replacement(rep),
+    }
+}
+
+fn escape_char(c: char) -> String {
+    let mut s = String::with_capacity(2);
+    s.push('\\');
+    s.push(c);
+    s
+}
+
+/// UE Unix 老語法的 `\p`（後面不是 `{` 時）代表 CR/LF；改寫成 `\r\n` 以免與
+/// regex crate 的 Unicode 屬性語法衝突。
+fn translate_unix_pattern(p: &str) -> String {
+    if !p.contains(r"\p") {
+        return p.to_string();
+    }
+    let mut out = String::with_capacity(p.len());
+    let mut chars = p.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.peek() == Some(&'p') {
+            chars.next();
+            match chars.peek() {
+                // `\p{Greek}` 等 Unicode 屬性照原樣保留
+                Some('{') => out.push_str(r"\p"),
+                _ => out.push_str(r"\r\n"),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// A pattern that can only match by crossing a line break: it contains a literal newline, or
@@ -127,9 +594,19 @@ pub fn build_regex(query: &str, options: &SearchOptions) -> Result<Regex, Search
 /// Other expressions that also accept a line break (`\s`, `[^x]`, `\W`) deliberately stay
 /// within a line: routing them through the joined copy would copy the whole document for
 /// everyday patterns such as `a\s*=\s*b`.
-pub fn pattern_may_span_lines(query: &str, use_regex: bool) -> bool {
+pub fn pattern_may_span_lines(query: &str, use_regex: bool, flavor: RegexFlavor) -> bool {
     let bytes = query.as_bytes();
     if bytes.contains(&b'\n') {
+        return true;
+    }
+    // UltraEdit 的 `^n` / `^p` / `^r` 與 Unix 的 `\p` 同樣可能跨行
+    if use_regex && flavor == RegexFlavor::UltraEdit {
+        let b = query.as_bytes();
+        if b.windows(2).any(|w| w == b"^n" || w == b"^p" || w == b"^r") {
+            return true;
+        }
+    }
+    if use_regex && flavor == RegexFlavor::Unix && query.contains(r"\p") {
         return true;
     }
     // `n` right after a backslash that is not itself escaped
@@ -149,15 +626,11 @@ pub fn pattern_may_span_lines(query: &str, use_regex: bool) -> bool {
 }
 
 /// One line's non-empty matches as `(start column, end column)`, counted in characters.
-fn line_spans<'a>(line: &'a str, re: &'a Regex) -> impl Iterator<Item = (usize, usize)> + 'a {
-    re.find_iter(line)
-        .filter(|m| m.start() != m.end())
-        .map(move |m| {
-            (
-                line[..m.start()].chars().count(),
-                line[..m.end()].chars().count(),
-            )
-        })
+fn line_spans(line: &str, re: &SearchRegex) -> Vec<(usize, usize)> {
+    re.match_spans(line)
+        .into_iter()
+        .map(|(s, e)| (line[..s].chars().count(), line[..e].chars().count()))
+        .collect()
 }
 
 /// 在行陣列中尋找下一個（或上一個）符合的位置（逐行比對，不跨行）。
@@ -168,7 +641,7 @@ fn line_spans<'a>(line: &'a str, re: &'a Regex) -> impl Iterator<Item = (usize, 
 /// patterns that cross line breaks.
 pub fn find_in_lines(
     ed: &EditorState,
-    re: &Regex,
+    re: &SearchRegex,
     from: TextPosition,
     backward: bool,
     wrap: bool,
@@ -184,13 +657,16 @@ pub fn find_in_lines(
     if !backward {
         for li in from.line..n {
             let min_col = if li == from.line { from.col } else { 0 };
-            if let Some(span) = line_spans(&ed.lines[li], re).find(|&(s, _)| s >= min_col) {
+            if let Some(span) = line_spans(&ed.lines[li], re)
+                .into_iter()
+                .find(|&(s, _)| s >= min_col)
+            {
                 return found(li, span);
             }
         }
         if wrap {
             for li in 0..=last {
-                if let Some(span) = line_spans(&ed.lines[li], re).next() {
+                if let Some(span) = line_spans(&ed.lines[li], re).into_iter().next() {
                     return found(li, span);
                 }
             }
@@ -204,6 +680,7 @@ pub fn find_in_lines(
             };
             // The regex engine cannot walk its matches backwards: keep the last one before the caret.
             if let Some(span) = line_spans(&ed.lines[li], re)
+                .into_iter()
                 .filter(|&(_, e)| e <= max_col)
                 .last()
             {
@@ -212,7 +689,7 @@ pub fn find_in_lines(
         }
         if wrap {
             for li in (last..n).rev() {
-                if let Some(span) = line_spans(&ed.lines[li], re).last() {
+                if let Some(span) = line_spans(&ed.lines[li], re).into_iter().last() {
                     return found(li, span);
                 }
             }
@@ -222,10 +699,10 @@ pub fn find_in_lines(
 }
 
 /// Matches per line for the live count; summing gives the document total.
-pub fn count_matches_per_line(lines: &[String], re: &Regex) -> Vec<usize> {
+pub fn count_matches_per_line(lines: &[String], re: &SearchRegex) -> Vec<usize> {
     lines
         .iter()
-        .map(|line| re.find_iter(line).filter(|m| m.start() != m.end()).count())
+        .map(|line| re.match_spans(line).len())
         .collect()
 }
 
@@ -235,7 +712,7 @@ pub fn count_matches_per_line(lines: &[String], re: &Regex) -> Vec<usize> {
 pub fn selected_match_index(
     ed: &EditorState,
     counts: &[usize],
-    re: Option<&Regex>,
+    re: Option<&SearchRegex>,
     s: TextPosition,
     e: TextPosition,
 ) -> Option<usize> {
@@ -246,12 +723,8 @@ pub fn selected_match_index(
     let line = &ed.lines[s.line];
     let before: usize = counts[..s.line].iter().sum();
     let (sb, eb) = (char_to_byte(line, s.col), char_to_byte(line, e.col));
-    for (rank, m) in re
-        .find_iter(line)
-        .filter(|m| m.start() != m.end())
-        .enumerate()
-    {
-        if m.start() == sb && m.end() == eb {
+    for (rank, (ms, me)) in re.match_spans(line).into_iter().enumerate() {
+        if ms == sb && me == eb {
             return Some(before + rank + 1);
         }
     }
@@ -307,11 +780,8 @@ impl JoinedText {
 
 /// Non-empty matches of a cross-line pattern in the joined text, as byte ranges in
 /// document order.
-pub fn text_match_spans(re: &Regex, text: &str) -> Vec<(usize, usize)> {
-    re.find_iter(text)
-        .filter(|m| m.start() != m.end())
-        .map(|m| (m.start(), m.end()))
-        .collect()
+pub fn text_match_spans(re: &SearchRegex, text: &str) -> Vec<(usize, usize)> {
+    re.match_spans(text)
 }
 
 /// Per-line counts of `spans`, each counted on the line where it starts. The result has
@@ -356,26 +826,15 @@ pub fn span_index(spans: &[(usize, usize)], start: usize, end: usize) -> Option<
     spans.binary_search(&(start, end)).ok()
 }
 
-/// The text one match is replaced with: capture references (`$1`) for regular-expression
-/// searches, the literal text otherwise.
-pub fn expand_match(caps: &Captures<'_>, rep: &str, use_regex: bool) -> String {
-    if !use_regex {
-        return rep.to_string();
-    }
-    let mut out = String::new();
-    caps.expand(rep, &mut out);
-    out
-}
-
 /// Replaces every match in `text`, empty matches included, and returns the new text with
-/// the number of replacements.
-pub fn replace_in_text(text: &str, re: &Regex, rep: &str, use_regex: bool) -> (String, usize) {
-    let mut count = 0;
-    let out = re.replace_all(text, |caps: &Captures<'_>| {
-        count += 1;
-        expand_match(caps, rep, use_regex)
-    });
-    (out.into_owned(), count)
+/// the number of replacements. Replacement codes follow the dialect ([`replacement_for`]).
+pub fn replace_in_text(
+    text: &str,
+    re: &SearchRegex,
+    rep: &str,
+    options: &SearchOptions,
+) -> (String, usize) {
+    re.replace_all(text, rep, options)
 }
 
 /// Line breaks in `s` become separate lines: `\r\n` and a lone `\r` count as `\n`.
@@ -396,9 +855,9 @@ fn push_split_lines(out: &mut Vec<String>, s: &str) {
 /// 只有 `lines` 範圍內的行會被取代；其餘行原樣保留（不複製）。
 pub fn replace_all_lines(
     ed: &mut EditorState,
-    re: &Regex,
+    re: &SearchRegex,
     rep: &str,
-    use_regex: bool,
+    options: &SearchOptions,
     lines: Range<usize>,
 ) -> usize {
     let mut count = 0;
@@ -412,7 +871,7 @@ pub fn replace_all_lines(
             new_lines.push(line);
             continue;
         }
-        let (replaced, n) = replace_in_text(&line, re, rep, use_regex);
+        let (replaced, n) = replace_in_text(&line, re, rep, options);
         count += n;
         push_split_lines(&mut new_lines, &replaced);
     }
@@ -434,9 +893,9 @@ pub fn replace_all_lines(
 /// 空匹配一律略過（與查找下一個一致）。
 pub fn replace_all_multiline(
     ed: &mut EditorState,
-    re: &Regex,
+    re: &SearchRegex,
     rep: &str,
-    use_regex: bool,
+    options: &SearchOptions,
 ) -> usize {
     let joined = JoinedText::new(&ed.lines);
     let text = joined.text.as_str();
@@ -446,24 +905,26 @@ pub fn replace_all_multiline(
     let mut count = 0usize;
     // Each replacement: (first line, old line count, new line count), in document order
     let mut spans: Vec<(usize, usize, usize)> = Vec::new();
-    for cap in re.captures_iter(text) {
-        let Some(m) = cap.get(0) else { continue };
-        if m.start() == m.end() {
-            continue;
-        }
-        let mut seg = expand_match(&cap, rep, use_regex);
+    let segments = if options.use_regex {
+        re.expanded_matches(text, &replacement_for(rep, options))
+    } else {
+        re.match_spans(text)
+            .into_iter()
+            .map(|(s, e)| (s, e, rep.to_string()))
+            .collect::<Vec<_>>()
+    };
+    for (m_start, m_end, seg) in segments {
+        let mut seg = seg;
         if seg.contains('\r') {
             seg = seg.replace("\r\n", "\n").replace('\r', "\n");
         }
-        let old_lines = 1 + text[m.start()..m.end()].matches('\n').count();
+        let old_lines = 1 + text[m_start..m_end].matches('\n').count();
         let new_lines = 1 + seg.matches('\n').count();
-        let at_line = starts
-            .partition_point(|&s| s <= m.start())
-            .saturating_sub(1);
+        let at_line = starts.partition_point(|&s| s <= m_start).saturating_sub(1);
         spans.push((at_line, old_lines, new_lines));
-        out.push_str(&text[last..m.start()]);
+        out.push_str(&text[last..m_start]);
         out.push_str(&seg);
-        last = m.end();
+        last = m_end;
         count += 1;
     }
     out.push_str(&text[last..]);
@@ -499,10 +960,21 @@ pub fn replace_all_multiline(
 mod tests {
     use super::*;
 
-    fn compile(query: &str, use_regex: bool) -> Regex {
+    fn compile(query: &str, use_regex: bool) -> SearchRegex {
         build_regex(query, &SearchOptions::new(true, false, use_regex)).unwrap()
     }
 
+    fn compile_flavor(query: &str, flavor: RegexFlavor) -> SearchRegex {
+        let mut opts = SearchOptions::new(true, false, true);
+        opts.flavor = flavor;
+        build_regex(query, &opts).unwrap()
+    }
+
+    fn rep_options(flavor: RegexFlavor) -> SearchOptions {
+        let mut opts = SearchOptions::new(true, false, true);
+        opts.flavor = flavor;
+        opts
+    }
     #[test]
     fn test_options_case_whole_word_and_regex() {
         let lines = vec![
@@ -540,7 +1012,12 @@ mod tests {
             vec![1, 1]
         );
         // A literal query: the dot is plain text, so "axc" is left alone.
-        let (text, n) = replace_in_text("a.c axc", &compile("a.c", false), "-", false);
+        let (text, n) = replace_in_text(
+            "a.c axc",
+            &compile("a.c", false),
+            "-",
+            &SearchOptions::new(true, false, false),
+        );
         assert_eq!((text.as_str(), n), ("- axc", 1));
         // Regular expressions, and the whole-word rule around an alternation.
         let code = vec![
@@ -599,22 +1076,286 @@ mod tests {
     }
 
     #[test]
+    fn test_unix_p_matches_crlf_and_spans_lines() {
+        // Unix 老語法 `\p`＝CR/LF：翻譯後能對付 CRLF 文字，且會被判為跨行
+        let re = compile_flavor(r"a\pb", RegexFlavor::Unix);
+        assert_eq!(re.match_spans("a\r\nb a b"), vec![(0, 4)]);
+        assert!(pattern_may_span_lines(r"a\pb", true, RegexFlavor::Unix));
+        // `\p{...}` 是 regex crate 的 Unicode 屬性語法，不受影響
+        let re = compile_flavor(r"\p{L}+", RegexFlavor::Unix);
+        assert_eq!(re.match_spans("abc 12"), vec![(0, 3)]);
+    }
+
+    #[test]
+    fn test_ue_replacement_line_break_codes() {
+        // 取代串的 `^p`（CR/LF）`^t`（定位點）會拆行／插入實際字元
+        let re = compile_flavor(",", RegexFlavor::UltraEdit);
+        let (text, n) = replace_in_text("a,b", &re, "^p", &rep_options(RegexFlavor::UltraEdit));
+        assert_eq!((text.as_str(), n), ("a\r\nb", 1));
+        let (text, n) = replace_in_text("a,b", &re, "^t", &rep_options(RegexFlavor::UltraEdit));
+        assert_eq!((text.as_str(), n), ("a\tb", 1));
+        // 逐行全部取代路徑同樣支援 UE 代碼與標記引用
+        let mut ed = EditorState::from_text("k=v k=v\nend");
+        assert_eq!(
+            replace_all_lines(
+                &mut ed,
+                &compile_flavor("^(k^)=^(v^)", RegexFlavor::UltraEdit),
+                "^2:^t^1",
+                &rep_options(RegexFlavor::UltraEdit),
+                0..2
+            ),
+            2
+        );
+        assert_eq!(ed.lines, vec!["v:\tk v:\tk", "end"]);
+    }
+
+    #[test]
+    fn test_perl_lazy_quantifiers_and_non_capturing_groups() {
+        // 惰性量詞：`a.+?b` 在 "axxb ayyb" 各命中最短的 axxb／ayyb
+        let re = compile_flavor(r"a.+?b", RegexFlavor::Perl);
+        assert_eq!(
+            re.match_spans("axxb ayyb"),
+            vec![(0, 4), (5, 9)],
+            "惰性：不含後段"
+        );
+        // 貪婪版一路吃到底
+        let re = compile_flavor(r"a.+b", RegexFlavor::Perl);
+        assert_eq!(re.match_spans("axxb ayyb"), vec![(0, 9)]);
+        // 非捕捉群組不佔用標記編號：$1 是 c 群組
+        let re = compile_flavor(r"(?:(?:ab))+=(c)", RegexFlavor::Perl);
+        let (text, n) = replace_in_text("ababab=c", &re, "$1", &rep_options(RegexFlavor::Perl));
+        assert_eq!((text.as_str(), n), ("c", 1));
+        // fancy 引擎的語法錯誤同樣回報 InvalidRegex
+        assert!(matches!(
+            build_regex("a\\", &rep_options(RegexFlavor::Perl)),
+            Err(SearchError::InvalidRegex(_))
+        ));
+    }
+
+    #[test]
     fn test_pattern_may_span_lines() {
         assert!(
-            pattern_may_span_lines("a\nb", false),
+            pattern_may_span_lines("a\nb", false, RegexFlavor::Unix),
             "a literal newline, searched literally"
         );
-        assert!(pattern_may_span_lines(r"a\nb", true));
+        assert!(pattern_may_span_lines(r"a\nb", true, RegexFlavor::Unix));
         // The two characters `\n` searched literally, and a regex for a literal backslash and n.
-        assert!(!pattern_may_span_lines(r"\n", false));
-        assert!(!pattern_may_span_lines(r"a\\nb", true));
+        assert!(!pattern_may_span_lines(r"\n", false, RegexFlavor::Unix));
+        assert!(!pattern_may_span_lines(r"a\\nb", true, RegexFlavor::Unix));
         assert!(
-            pattern_may_span_lines(r"a\\\nb", true),
+            pattern_may_span_lines(r"a\\\nb", true, RegexFlavor::Unix),
             "an escaped backslash, then the newline escape"
         );
         assert!(
-            !pattern_may_span_lines(r"a\s*b", true),
+            !pattern_may_span_lines(r"a\s*b", true, RegexFlavor::Unix),
             "whitespace classes stay within a line"
+        );
+        // UltraEdit 的 ^n 與 ^p 同樣跨行
+        assert!(!pattern_may_span_lines(
+            "a^tb",
+            true,
+            RegexFlavor::UltraEdit
+        ));
+        assert!(pattern_may_span_lines("a^nb", true, RegexFlavor::UltraEdit));
+        assert!(pattern_may_span_lines("a^pb", true, RegexFlavor::UltraEdit));
+        assert!(!pattern_may_span_lines("a^tb", true, RegexFlavor::Unix));
+    }
+
+    #[test]
+    fn test_perl_flavor_lookaround_and_backreferences() {
+        // 環視：regex crate 拒絕，fancy-regex 接受
+        let opts = rep_options(RegexFlavor::Unix);
+        assert!(build_regex(r"a(?=b)", &opts).is_err());
+        let re = compile_flavor(r"a(?=b)", RegexFlavor::Perl);
+        let ed = EditorState::from_text("ab ac ab");
+        // Lookahead keeps `a` positions but the match stays `a` wide.
+        assert_eq!(count_matches_per_line(&ed.lines, &re), vec![2]);
+        let m = find_in_lines(&ed, &re, TextPosition::new(0, 0), false, false).unwrap();
+        assert_eq!(m, (TextPosition::new(0, 0), TextPosition::new(0, 1)));
+        // 反向引用
+        let re = compile_flavor(r"(ab)\1", RegexFlavor::Perl);
+        let lines = vec!["abab xx ab".to_string()];
+        assert_eq!(count_matches_per_line(&lines, &re), vec![1]);
+    }
+
+    #[test]
+    fn test_dollar_picked_literal_in_all_flavors() {
+        let lines = vec!["$picked $skipped x".to_string()];
+        // UE 老語法的逸出字元是 `^`（`\` 是普通字元），字面 `$` 寫 `^$`
+        let cases = [
+            (RegexFlavor::Unix, r"\$picked"),
+            (RegexFlavor::Perl, r"\$picked"),
+            (RegexFlavor::UltraEdit, "^$picked"),
+        ];
+        for (flavor, query) in cases {
+            let re = compile_flavor(query, flavor);
+            assert_eq!(
+                count_matches_per_line(&lines, &re),
+                vec![1],
+                "flavor {flavor:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_whole_word_handles_non_word_edges() {
+        // UE 老語法 `*`＝前一字符＋任意多字元（官方語義）：`\$[^\s]*ed` 會跨過空白，
+        // 這正是 UltraEdit 本身的行為；要量化字元集得用 `++`
+        let line = "$($targets.Count) 个目录),  忽略: $($skipped";
+        // UE 老語法：字面 `$` 寫 `^$`（`$` 是行尾錨點）
+        assert_eq!(
+            compile_flavor("^$[^\\s]*ed", RegexFlavor::UltraEdit).match_spans(line),
+            vec![(0, 49)],
+            "官方語義：`*`＝前一字符集一次＋任意多字元"
+        );
+        assert_eq!(
+            compile_flavor("^$[^\\s]++ed", RegexFlavor::UltraEdit).match_spans(line),
+            vec![(39, 49)],
+            "`++`＝字符集零或多次，不跨空白"
+        );
+        // 搜尋字面 `$picked` 且開啟全字比對：`$` 不是文字字元，`\b` 邊界永不成立，
+        // 必須退到環視邊界（`(?<!\w)…(?!\w)`）；`$skipped` 不應命中。
+        let lines = vec!["a $picked, $picked $skipped".to_string()];
+        for (flavor, query) in [
+            (RegexFlavor::Unix, r"\$picked"),
+            (RegexFlavor::Perl, r"\$picked"),
+            (RegexFlavor::UltraEdit, "^$picked"),
+        ] {
+            let mut opts = SearchOptions::new(true, true, true);
+            opts.flavor = flavor;
+            let re = build_regex(query, &opts).unwrap();
+            assert_eq!(
+                count_matches_per_line(&lines, &re),
+                vec![2],
+                "flavor {flavor:?}"
+            );
+        }
+        // 兩端是文字字元的全字比對行為不變（regex 引擎的 \b）
+        let opts = SearchOptions::new(true, true, true);
+        let re = build_regex("app", &opts).unwrap();
+        assert_eq!(
+            count_matches_per_line(&vec!["app apple app".to_string()], &re),
+            vec![2]
+        );
+    }
+
+    #[test]
+    fn test_ultraedit_flavor_matches_like_ue() {
+        // `?` 任一字元、`*` 任意多字元（`*` 連空白也吃，故整行是一個匹配）
+        let re = compile_flavor("a?c*", RegexFlavor::UltraEdit);
+        assert_eq!(
+            count_matches_per_line(&vec!["abcxyz a.c".to_string()], &re),
+            vec![1]
+        );
+        assert_eq!(
+            count_matches_per_line(&vec!["abcx".to_string(), "a.c".to_string()], &re),
+            vec![1, 1]
+        );
+        // `%` 行首錨點、`$` 行尾錨點
+        let re = compile_flavor("%ab", RegexFlavor::UltraEdit);
+        assert_eq!(
+            count_matches_per_line(&vec!["xab ab".to_string()], &re),
+            vec![0]
+        );
+        let re = compile_flavor("ab$", RegexFlavor::UltraEdit);
+        assert_eq!(
+            count_matches_per_line(&vec!["xab ab".to_string()], &re),
+            vec![1]
+        );
+        // `^t` 定位點、`+` 前一元素多次
+        let re = compile_flavor("a^t+c", RegexFlavor::UltraEdit);
+        assert_eq!(
+            count_matches_per_line(&vec!["a\t\tc".to_string()], &re),
+            vec![1]
+        );
+        // `[~...]` 補集字元類
+        let re = compile_flavor("[~0-9]+", RegexFlavor::UltraEdit);
+        assert_eq!(
+            count_matches_per_line(&vec!["ab12cd".to_string()], &re),
+            vec![2]
+        );
+        // `^{...^}` 群組與 `^1` 反向引用
+        let re = compile_flavor("^(ab^)^1", RegexFlavor::UltraEdit);
+        assert_eq!(
+            count_matches_per_line(&vec!["abab x".to_string()], &re),
+            vec![1]
+        );
+        // Perl 語法的元字元在 UE 方言中是普通文字：`k=v` 的 `=`、`a.c` 的 `.` 都是字面
+        let re = compile_flavor("a.c", RegexFlavor::UltraEdit);
+        assert_eq!(
+            count_matches_per_line(&vec!["a.c axc".to_string()], &re),
+            vec![1]
+        );
+        // 翻譯後仍要能編譯：不支援的代碼當字面文字
+        assert!(build_regex("^s", &rep_options(RegexFlavor::UltraEdit)).is_ok());
+    }
+
+    #[test]
+    fn test_replacement_codes_follow_the_dialect() {
+        // UE 老語法取代串：`^1`–`^9` → 標記群組、`^t` → 定位點；`$` 是普通文字
+        let re = compile_flavor("^(a^)^(b^)", RegexFlavor::UltraEdit);
+        let (text, n) = replace_in_text(
+            "ab ab",
+            &re,
+            "^2^t^1$^x",
+            &rep_options(RegexFlavor::UltraEdit),
+        );
+        assert_eq!((text.as_str(), n), ("b\ta$^x b\ta$^x", 2));
+        // UE：hello folks → folks hello（官方文件示例）
+        let re = compile_flavor("^(h*o^) ^(f*s^)", RegexFlavor::UltraEdit);
+        let (text, n) = replace_in_text(
+            "hello folks",
+            &re,
+            "^2 ^1",
+            &rep_options(RegexFlavor::UltraEdit),
+        );
+        assert_eq!((text.as_str(), n), ("folks hello", 1));
+        // Unix 老語法取代串：`\1`–`\9` → 標記群組
+        let re = compile(r"(h.*o) (f.*s)", true);
+        let (text, n) = replace_in_text(
+            "hello folks",
+            &re,
+            r"\2 \1",
+            &rep_options(RegexFlavor::Unix),
+        );
+        assert_eq!((text.as_str(), n), ("folks hello", 1));
+        // Perl 取代串：`$1` 原生展開
+        let re = compile(r"(h.*o) (f.*s)", true);
+        let (text, n) =
+            replace_in_text("hello folks", &re, "$2 $1", &rep_options(RegexFlavor::Perl));
+        assert_eq!((text.as_str(), n), ("folks hello", 1));
+        // 未啟用正則時一律字面，不做任何展開
+        let re = compile("k", false);
+        let (text, n) = replace_in_text("kk", &re, "^1$2", &SearchOptions::new(true, false, false));
+        assert_eq!((text.as_str(), n), ("^1$2^1$2", 2));
+    }
+
+    #[test]
+    fn test_ultraedit_official_examples() {
+        // 官方文件示例：`^{John^}^{Tom^}`＝John 或 Tom（相鄰的 `^{…^}` 之間是「或」）
+        let re = compile_flavor("^{John^}^{Tom^} ^{Smith^}^{Jones^}", RegexFlavor::UltraEdit);
+        assert_eq!(
+            count_matches_per_line(&vec!["John Smith Tom Jones".to_string()], &re),
+            vec![2]
+        );
+        // `^` 逸出：`^$` 為字面 `$`、`^.` 為字面 `.`
+        let re = compile_flavor("^$^.", RegexFlavor::UltraEdit);
+        assert_eq!(
+            count_matches_per_line(&vec!["$. x".to_string()], &re),
+            vec![1]
+        );
+        // 官方示例：t*t（t＋任意多字元＋t）命中最短的「tea t」不在行取向引擎內驗證貪婪，
+        // 只驗證 t*t 能命中 test 與 tea time 的開頭
+        let re = compile_flavor("t*t", RegexFlavor::UltraEdit);
+        assert_eq!(
+            count_matches_per_line(&vec!["test".to_string(), "tea time".to_string()], &re),
+            vec![1, 1]
+        );
+        // m?n：man、men、min，但不含 moon
+        let re = compile_flavor("m?n", RegexFlavor::UltraEdit);
+        assert_eq!(
+            count_matches_per_line(&vec!["man men min moon".to_string()], &re),
+            vec![3]
         );
     }
 
@@ -726,14 +1467,28 @@ mod tests {
     }
 
     #[test]
-    fn test_replace_in_text_expands_captures_only_for_regex() {
-        let (text, n) =
-            replace_in_text("k1=v1 k2=v2", &compile(r"(k\d)=(v\d)", true), "$2:$1", true);
-        assert_eq!((text.as_str(), n), ("v1:k1 v2:k2", 2));
-        // Searched literally, the replacement is literal too: `$1` is just text.
-        let (text, n) = replace_in_text("k=v k=v", &compile("k=v", false), "$1", false);
+    fn test_replace_in_text_replacement_is_literal() {
+        // 未啟用正則時，取代串一律字面
+        let (text, n) = replace_in_text(
+            "k1=v1 k2=v2",
+            &compile(r"(k\d)=(v\d)", true),
+            "$2:$1",
+            &SearchOptions::new(true, false, false),
+        );
+        assert_eq!((text.as_str(), n), ("$2:$1 $2:$1", 2));
+        let (text, n) = replace_in_text(
+            "k=v k=v",
+            &compile("k=v", false),
+            "$1",
+            &SearchOptions::new(true, false, false),
+        );
         assert_eq!((text.as_str(), n), ("$1 $1", 2));
-        let (text, n) = replace_in_text("abc", &compile("zz", false), "x", false);
+        let (text, n) = replace_in_text(
+            "abc",
+            &compile("zz", false),
+            "x",
+            &SearchOptions::new(true, false, false),
+        );
         assert_eq!((text.as_str(), n), ("abc", 0));
     }
 
@@ -744,7 +1499,13 @@ mod tests {
         ed.bookmarks.insert(3);
         // 取代文字含換行：第 0 行變兩行，之後的書籤往後移一行
         assert_eq!(
-            replace_all_lines(&mut ed, &compile("a", false), "x\ny", false, 0..1),
+            replace_all_lines(
+                &mut ed,
+                &compile("a", false),
+                "x\ny",
+                &SearchOptions::new(true, false, false),
+                0..1
+            ),
             1
         );
         assert_eq!(ed.lines, vec!["x", "y", "b", "a", "c"]);
@@ -752,7 +1513,13 @@ mod tests {
         // CR and CRLF in the replacement split like a newline.
         let mut ed = EditorState::from_text("k v");
         assert_eq!(
-            replace_all_lines(&mut ed, &compile(" ", false), "a\r\nb\rc", false, 0..1),
+            replace_all_lines(
+                &mut ed,
+                &compile(" ", false),
+                "a\r\nb\rc",
+                &SearchOptions::new(true, false, false),
+                0..1
+            ),
             1
         );
         assert_eq!(ed.lines, vec!["ka", "b", "cv"]);
@@ -760,7 +1527,13 @@ mod tests {
         let mut ed = EditorState::from_text("a\nb");
         ed.set_caret(1, 1);
         assert_eq!(
-            replace_all_lines(&mut ed, &compile("zz", false), "x", false, 0..2),
+            replace_all_lines(
+                &mut ed,
+                &compile("zz", false),
+                "x",
+                &SearchOptions::new(true, false, false),
+                0..2
+            ),
             0
         );
         assert_eq!(ed.lines, vec!["a", "b"]);
@@ -768,7 +1541,13 @@ mod tests {
         // Zero-width matches are replaced: `^` prefixes every line.
         let mut ed = EditorState::from_text("a\nb");
         assert_eq!(
-            replace_all_lines(&mut ed, &compile("^", true), "> ", true, 0..2),
+            replace_all_lines(
+                &mut ed,
+                &compile("^", true),
+                "> ",
+                &rep_options(RegexFlavor::Unix),
+                0..2
+            ),
             2
         );
         assert_eq!(ed.lines, vec!["> a", "> b"]);
@@ -776,7 +1555,13 @@ mod tests {
         let mut ed = EditorState::from_text("foo\nbar\nfoo baz");
         ed.set_caret(2, 5);
         assert_eq!(
-            replace_all_lines(&mut ed, &compile("foo", false), "qux", false, 0..3),
+            replace_all_lines(
+                &mut ed,
+                &compile("foo", false),
+                "qux",
+                &SearchOptions::new(true, false, false),
+                0..3
+            ),
             2
         );
         assert_eq!(ed.lines, vec!["qux", "bar", "qux baz"]);
@@ -868,26 +1653,41 @@ mod tests {
         ed.bookmarks.insert(4);
         // 兩行合併為一行：後方書籤上移一行，前面的書籤不動；剩餘單獨 XX 不符合
         assert_eq!(
-            replace_all_multiline(&mut ed, &compile(r"XX\nXX", true), "M", true),
+            replace_all_multiline(
+                &mut ed,
+                &compile(r"XX\nXX", true),
+                "M",
+                &rep_options(RegexFlavor::Unix)
+            ),
             1
         );
         assert_eq!(ed.lines, vec!["a", "M", "b", "XX"]);
         assert_eq!(ed.bookmarks.iter().copied().collect::<Vec<_>>(), vec![1, 3]);
-        // Capture references across the break; CR in the replacement splits like a newline.
+        // The replacement splits like a newline (literal text, CRLF included).
         let mut ed = EditorState::from_text("a k1\nv1 b\nend");
         ed.bookmarks.insert(2);
         assert_eq!(
-            replace_all_multiline(&mut ed, &compile(r"(k\d)\n(v\d)", true), "$2\r\n$1", true),
+            replace_all_multiline(
+                &mut ed,
+                &compile(r"(k\d)\n(v\d)", true),
+                "W\r\nZ",
+                &rep_options(RegexFlavor::Unix)
+            ),
             1
         );
-        assert_eq!(ed.lines, vec!["a v1", "k1 b", "end"]);
+        assert_eq!(ed.lines, vec!["a W", "Z b", "end"]);
         assert_eq!(ed.bookmarks.iter().copied().collect::<Vec<_>>(), vec![2]);
         // Nothing to replace leaves the text as it is.
         assert_eq!(
-            replace_all_multiline(&mut ed, &compile("zz", false), "x", false),
+            replace_all_multiline(
+                &mut ed,
+                &compile("zz", false),
+                "x",
+                &SearchOptions::new(true, false, false)
+            ),
             0
         );
-        assert_eq!(ed.lines, vec!["a v1", "k1 b", "end"]);
+        assert_eq!(ed.lines, vec!["a W", "Z b", "end"]);
         // A bookmark inside a three-line match stays on the replacement's line, not the line before it;
         // a bookmark after it moves up by the net change, and the caret keeps its line when it can.
         let mut ed = EditorState::from_text("a\nX\nX\nX\nb");
@@ -895,7 +1695,12 @@ mod tests {
         ed.bookmarks.insert(4);
         ed.set_caret(4, 1);
         assert_eq!(
-            replace_all_multiline(&mut ed, &compile(r"X\nX\nX", true), "M", true),
+            replace_all_multiline(
+                &mut ed,
+                &compile(r"X\nX\nX", true),
+                "M",
+                &rep_options(RegexFlavor::Unix)
+            ),
             1
         );
         assert_eq!(ed.lines, vec!["a", "M", "b"]);
@@ -905,10 +1710,221 @@ mod tests {
         ed.bookmarks.insert(1);
         ed.bookmarks.insert(2);
         assert_eq!(
-            replace_all_multiline(&mut ed, &compile(r"X\nX\nX", true), "P\nQ", true),
+            replace_all_multiline(
+                &mut ed,
+                &compile(r"X\nX\nX", true),
+                "P\nQ",
+                &rep_options(RegexFlavor::Unix)
+            ),
             1
         );
         assert_eq!(ed.lines, vec!["P", "Q", "z"]);
         assert_eq!(ed.bookmarks.iter().copied().collect::<Vec<_>>(), vec![1]);
+    }
+
+    /// 方言全特性表：每個語法元素一列（模式、受測文字、預期非空匹配位元組區間）。
+    /// 新增產生器條目時應同步在此加列，保持「用到的都有測」。
+    #[test]
+    fn test_all_group_references_and_escape_codes() {
+        // 九個標記群組的引用：每個方言都要能取到第 3 與第 9 群
+        let haystack = "1x2x3x4x5x6x7x8x9";
+        let pattern9_unix = r"(\d)x(\d)x(\d)x(\d)x(\d)x(\d)x(\d)x(\d)x(\d)";
+        let pattern9_ue = "^(1^)x^(2^)x^(3^)x^(4^)x^(5^)x^(6^)x^(7^)x^(8^)x^(9^)";
+        let pattern9_perl = r"(\d)x(\d)x(\d)x(\d)x(\d)x(\d)x(\d)x(\d)x(\d)";
+        let re = compile_flavor(pattern9_unix, RegexFlavor::Unix);
+        let (text, n) = replace_in_text(haystack, &re, r"\9-\3", &rep_options(RegexFlavor::Unix));
+        assert_eq!((text.as_str(), n), ("9-3", 1));
+        let re = compile_flavor(pattern9_ue, RegexFlavor::UltraEdit);
+        let (text, n) =
+            replace_in_text(haystack, &re, "^9-^3", &rep_options(RegexFlavor::UltraEdit));
+        assert_eq!((text.as_str(), n), ("9-3", 1));
+        let re = compile_flavor(pattern9_perl, RegexFlavor::Perl);
+        let (text, n) = replace_in_text(haystack, &re, "$9-$3", &rep_options(RegexFlavor::Perl));
+        assert_eq!((text.as_str(), n), ("9-3", 1));
+        // 產生器承諾的轉義碼：Unix 與 Perl 的 `\t` `\r\n` `\f`
+        let re = compile_flavor(",", RegexFlavor::Unix);
+        let (text, n) = replace_in_text("a,b", &re, r"\t", &rep_options(RegexFlavor::Unix));
+        assert_eq!((text.as_str(), n), ("a\tb", 1));
+        let (text, n) = replace_in_text("a,b", &re, r"\r\n", &rep_options(RegexFlavor::Unix));
+        assert_eq!((text.as_str(), n), ("a\r\nb", 1));
+        let (text, n) = replace_in_text("a,b", &re, r"\f", &rep_options(RegexFlavor::Unix));
+        assert_eq!((text.as_str(), n), ("a\u{000C}b", 1));
+        let re = compile_flavor(",", RegexFlavor::Perl);
+        let (text, n) = replace_in_text("a,b", &re, r"\t", &rep_options(RegexFlavor::Perl));
+        assert_eq!((text.as_str(), n), ("a\tb", 1));
+        let (text, n) = replace_in_text("a,b", &re, r"\r\n", &rep_options(RegexFlavor::Perl));
+        assert_eq!((text.as_str(), n), ("a\r\nb", 1));
+        // 緊連字母的引用不會被吞（$2x ≠ 名為 "2x" 的組）
+        let re = compile_flavor(r"(\d)x(\d)", RegexFlavor::Perl);
+        let (text, n) = replace_in_text("1x2", &re, "$2x$1", &rep_options(RegexFlavor::Perl));
+        assert_eq!((text.as_str(), n), ("2x1", 1));
+    }
+
+    #[test]
+    fn test_unix_flavor_full_feature_table() {
+        let cases: &[(&str, &str, &[(usize, usize)])] = &[
+            ("^ab", "abab", &[(0, 2)]),
+            ("ab$", "abab", &[(2, 4)]),
+            ("a.c", "abc a c", &[(0, 3), (4, 7)]),
+            ("ab*c", "ac abc abbc", &[(0, 2), (3, 6), (7, 11)]),
+            ("ab+c", "abbc abc", &[(0, 4), (5, 8)]),
+            ("[abc]+", "abcd", &[(0, 3)]),
+            ("[^a]+", "a12", &[(1, 3)]),
+            ("a|b", "ab", &[(0, 1), (1, 2)]),
+            (r"\d+", "a12b", &[(1, 3)]),
+            (r"\D+", "12ab", &[(2, 4)]),
+            (r"\w+", "a b", &[(0, 1), (2, 3)]),
+            (r"\W", "a b", &[(1, 2)]),
+            (r"\s", "a b", &[(1, 2)]),
+            (r"\S+", "a b", &[(0, 1), (2, 3)]),
+            (r"\t", "a\tb", &[(1, 2)]),
+            (r"\n", "a\nb", &[(1, 2)]),
+            (r"\r", "a\rb", &[(1, 2)]),
+            (r"\f", "a\u{000C}b", &[(1, 2)]),
+            (r"\v", "a\u{000B}b", &[(1, 2)]),
+            // `\p`＝CR/LF（UE Unix 老語法）
+            (r"a\pb", "a\r\nb", &[(0, 4)]),
+        ];
+        for (pattern, haystack, want) in cases {
+            assert_eq!(
+                compile_flavor(pattern, RegexFlavor::Unix).match_spans(haystack),
+                *want,
+                "pattern {pattern:?} on {haystack:?}"
+            );
+        }
+        // 取代串：`\1`–`\9` 標記引用；字面 `$` 不受影響
+        let re = compile_flavor(r"(\d)x(\d)", RegexFlavor::Unix);
+        let (text, n) =
+            replace_in_text("1x2 3x4", &re, r"\2x\1 $$", &rep_options(RegexFlavor::Unix));
+        assert_eq!((text.as_str(), n), ("2x1 $ 4x3 $", 2));
+    }
+
+    #[test]
+    fn test_ultraedit_flavor_full_feature_table() {
+        let cases: &[(&str, &str, &[(usize, usize)])] = &[
+            // UE 老語法中 `\` 是普通字元；逸出字元是 `^`
+            ("^$", "a$b", &[(1, 2)]),
+            ("^^", "a^b", &[(1, 2)]),
+            ("^.", "a.b", &[(1, 2)]),
+            ("^*", "a*b", &[(1, 2)]),
+            ("^+", "a+b", &[(1, 2)]),
+            // `^(…^)` 標記群組（單獨的 `^(`/`^)` 是群組開閉符，不成則不編譯）
+            ("^(a^)b^1", "aba", &[(0, 3)]),
+            ("%ab", "abab", &[(0, 2)]),
+            ("ab$", "abab", &[(2, 4)]),
+            ("a?c", "abc a c", &[(0, 3), (4, 7)]),
+            // `x*`＝x 至少一次＋任意多字元（官方語義，貪婪到行尾前最後一個可能點）
+            ("t*t", "test", &[(0, 4)]),
+            ("te+st", "teest", &[(0, 5)]),
+            ("te++st", "tst test", &[(0, 3), (4, 8)]),
+            ("[abc]+", "abcd", &[(0, 3)]),
+            ("[~a]", "ab", &[(1, 2)]),
+            // `^{A^}^{B^}`＝A 或 B
+            // `^{ab^}^{cd^}`＝或運算：分別命中 ab 與 cd
+            ("^{ab^}^{cd^}", "abcd ef", &[(0, 2), (2, 4)]),
+            // `^(…^)` 標記群組＋`^1` 反向引用
+            ("^(a^)b^1", "aba", &[(0, 3)]),
+            ("^t", "a\tb", &[(1, 2)]),
+            ("^n", "a\nb", &[(1, 2)]),
+            ("^r", "a\rb", &[(1, 2)]),
+            ("^p", "a\r\nb", &[(1, 3)]),
+            ("^b", "a\u{000C}b", &[(1, 2)]),
+            ("a.c", "a.c axc", &[(0, 3)]),
+        ];
+        for (pattern, haystack, want) in cases {
+            assert_eq!(
+                compile_flavor(pattern, RegexFlavor::UltraEdit).match_spans(haystack),
+                *want,
+                "pattern {pattern:?} on {haystack:?}"
+            );
+        }
+        // 取代串：`^1`/`^2` 標記引用、`^t`/`^p`/`^r`/`^n` 控制碼、`^^` 字面 ^
+        // （UE 老語法的 `\` 是普通字元，不用 \d；此處以字面數字示範）
+        let re = compile_flavor("^(1^)x^(2^)", RegexFlavor::UltraEdit);
+        let (text, n) =
+            replace_in_text("1x2", &re, "^2x^1^^", &rep_options(RegexFlavor::UltraEdit));
+        assert_eq!((text.as_str(), n), ("2x1^", 1));
+        let re = compile_flavor(",", RegexFlavor::UltraEdit);
+        let (text, n) = replace_in_text("a,b", &re, "^p", &rep_options(RegexFlavor::UltraEdit));
+        assert_eq!((text.as_str(), n), ("a\r\nb", 1));
+        let (text, n) = replace_in_text("a,b", &re, "^r^t^n", &rep_options(RegexFlavor::UltraEdit));
+        assert_eq!((text.as_str(), n), ("a\r\t\nb", 1));
+    }
+
+    #[test]
+    fn test_perl_flavor_full_feature_table() {
+        let cases: &[(&str, &str, &[(usize, usize)])] = &[
+            ("^a", "aa", &[(0, 1)]),
+            ("a$", "aa", &[(1, 2)]),
+            (".", "ab", &[(0, 1), (1, 2)]),
+            ("a*c", "aac abc", &[(0, 3), (6, 7)]),
+            ("a*?c", "aac abc", &[(0, 3), (6, 7)]),
+            ("a+b", "ab ab", &[(0, 2), (3, 5)]),
+            ("a+?b", "aab", &[(0, 3)]),
+            ("ab?", "a ab", &[(0, 1), (2, 4)]),
+            // `??` 只作用於 b 且偏好零次：首匹配是 "a"
+            ("ab??", "ab", &[(0, 1)]),
+            ("a{2}", "aaa", &[(0, 2)]),
+            ("a{2,}", "aaa", &[(0, 3)]),
+            ("a{1,2}", "aaa", &[(0, 2), (2, 3)]),
+            ("[ab]+", "abc", &[(0, 2)]),
+            ("[^a]+", "ba", &[(0, 1)]),
+            ("(a)b", "ab", &[(0, 2)]),
+            ("(?:ab)+", "abab", &[(0, 4)]),
+            ("a|b", "ab", &[(0, 1), (1, 2)]),
+            (r"\bab", "a ab", &[(2, 4)]),
+            // `\B` 是零寬斷言（命中 a|b 之間），空匹配被過濾後不回傳區間
+            (r"\B", "ab", &[]),
+            ("a(?=b)", "ab ac", &[(0, 1)]),
+            ("a(?!b)", "ab ac", &[(3, 4)]),
+            ("(?<=a)b", "ab", &[(1, 2)]),
+            ("(?<!a)b", "b cb", &[(0, 1), (3, 4)]),
+            (r"\d+", "a12b", &[(1, 3)]),
+            (r"\D+", "12ab", &[(2, 4)]),
+            (r"\w+", "a b", &[(0, 1), (2, 3)]),
+            (r"\W", "a b", &[(1, 2)]),
+            (r"\s", "a b", &[(1, 2)]),
+            (r"\S+", "a b", &[(0, 1), (2, 3)]),
+            (r"\t", "a\tb", &[(1, 2)]),
+            (r"\n", "a\nb", &[(1, 2)]),
+            (r"\r", "a\rb", &[(1, 2)]),
+        ];
+        for (pattern, haystack, want) in cases {
+            assert_eq!(
+                compile_flavor(pattern, RegexFlavor::Perl).match_spans(haystack),
+                *want,
+                "pattern {pattern:?} on {haystack:?}"
+            );
+        }
+        // 取代串：`$1`/`$2` 原生展開；字面 `$` 寫 `$$`
+        let re = compile_flavor(r"(\d)x(\d)", RegexFlavor::Perl);
+        let (text, n) = replace_in_text("1x2", &re, "$2x$1$$", &rep_options(RegexFlavor::Perl));
+        assert_eq!((text.as_str(), n), ("2x1$", 1));
+        // 跨行取代路徑（Perl 方言＋標記引用）
+        let mut ed = EditorState::from_text("k1\nv1\nend");
+        ed.bookmarks.insert(2);
+        assert_eq!(
+            replace_all_multiline(
+                &mut ed,
+                &compile_flavor(r"(k\d)\n(v\d)", RegexFlavor::Perl),
+                "$2:$1",
+                &rep_options(RegexFlavor::Perl)
+            ),
+            1
+        );
+        assert_eq!(ed.lines, vec!["v1:k1", "end"]);
+        assert_eq!(ed.bookmarks.iter().copied().collect::<Vec<_>>(), vec![1]);
+        // 跨行取代路徑（UE 方言：^p 跨行、^1 引用）
+        let mut ed = EditorState::from_text("k2\nv2\nend");
+        assert_eq!(
+            replace_all_multiline(
+                &mut ed,
+                &compile_flavor("^(k2^)^p^(v2^)", RegexFlavor::UltraEdit),
+                "^2:^1",
+                &rep_options(RegexFlavor::UltraEdit)
+            ),
+            1
+        );
+        assert_eq!(ed.lines, vec!["v2:k2", "end"]);
     }
 }

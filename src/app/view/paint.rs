@@ -861,15 +861,15 @@ pub(super) fn scrollbars(
 }
 
 /// Character ranges of the non-empty matches of `re` in `line`.
-fn match_char_ranges(re: &regex::Regex, line: &str) -> Vec<(usize, usize)> {
+fn match_char_ranges(re: &crate::core::search::SearchRegex, line: &str) -> Vec<(usize, usize)> {
     let mut ranges = Vec::new();
     let (mut byte, mut chars) = (0, 0);
-    for m in re.find_iter(line).filter(|m| m.start() != m.end()) {
-        chars += line[byte..m.start()].chars().count();
-        let len = line[m.start()..m.end()].chars().count();
+    for (start, end) in re.match_spans(line) {
+        chars += line[byte..start].chars().count();
+        let len = line[start..end].chars().count();
         ranges.push((chars, chars + len));
         chars += len;
-        byte = m.end();
+        byte = end;
     }
     ranges
 }
@@ -877,10 +877,11 @@ fn match_char_ranges(re: &regex::Regex, line: &str) -> Vec<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::match_char_ranges;
+    use crate::core::search::{SearchOptions, build_regex};
 
     #[test]
     fn test_match_char_ranges_count_characters_and_skip_empty_matches() {
-        let re = regex::Regex::new("ab|x*").unwrap();
+        let re = build_regex("ab|x*", &SearchOptions::new(true, false, true)).unwrap();
         assert_eq!(match_char_ranges(&re, "中ab文ab"), vec![(1, 3), (4, 6)]);
         assert!(match_char_ranges(&re, "中文").is_empty());
     }

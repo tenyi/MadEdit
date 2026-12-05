@@ -147,7 +147,7 @@ pub struct ViewState {
     /// Matches of the find bar's query, highlighted while the bar is open, with an id that
     /// changes whenever the query or its options do (the regex's own text does not show
     /// case-insensitivity).
-    pub find_regex: Option<(regex::Regex, u64)>,
+    pub find_regex: Option<(crate::core::search::SearchRegex, u64)>,
     /// Character ranges of `find_regex`'s matches per line content hash, for the id in
     /// `find_cache_id`.
     find_cache: HashMap<u64, Vec<(usize, usize)>>,

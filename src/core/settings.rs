@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::favorites::FavoriteGroup;
+use super::search::RegexFlavor;
 
 /// 自動換行模式
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -519,6 +520,8 @@ pub struct Settings {
     pub search_match_case: bool,
     pub search_whole_word: bool,
     pub search_regex: bool,
+    /// 正規表達式方言（Unix / Perl / UltraEdit）；只在 search_regex 開啟時有意義
+    pub search_regex_flavor: RegexFlavor,
     pub search_wrap_around: bool,
     pub search_in_selection: bool,
     /// 查找／取代浮窗上次的位置（右上角錨點）；拖動結束或關閉時更新
@@ -637,6 +640,7 @@ impl Default for Settings {
             search_whole_word: false,
             search_regex: false,
             search_wrap_around: true,
+            search_regex_flavor: RegexFlavor::default(),
             search_in_selection: false,
             find_window_pos: None,
 
