@@ -11,6 +11,7 @@ use crate::core::editor::TextPosition;
 use crate::core::encoding;
 use crate::core::model::EditMode;
 use crate::core::search::{self, RegexFlavor, SearchError, SearchOptions, SearchRegex};
+use crate::core::settings::SearchScope;
 
 /// 「只在選取範圍內」缺少一般選取範圍時的提示（繁體中文原文；譯文鍵 `find.in_selection_need_range`）
 const NEED_RANGE: &str = "「只在選取範圍內」需要先選取文字（不支援欄位選取）";
@@ -435,6 +436,16 @@ fn options_gear(ui: &mut egui::Ui, label: &str, options_open: &mut bool) {
     });
 }
 
+/// 齒輪固定在操作排底緣上方 5px（兩個頁籤一致，不受左欄高度差影響）
+fn options_gear_bottom(ui: &mut egui::Ui, label: &str, options_open: &mut bool) {
+    const GEAR_H: f32 = 13.0;
+    let rest = ui.max_rect().bottom() - 5.0 - GEAR_H - ui.cursor().top();
+    if rest > 0.0 {
+        ui.add_space(rest);
+    }
+    options_gear(ui, label, options_open);
+}
+
 /// The row under the boxes: a column of stacked buttons at the right edge of the content and
 /// the area to its left for `left` to fill. The column gets an explicit rectangle: a
 /// right-to-left child layout would not see the remaining width and squeeze next to `left`.
@@ -443,10 +454,12 @@ fn action_row(
     salt: &'static str,
     full: egui::Rect,
     buttons: &[ActionButton<'_>],
+    left_height: f32,
     left: impl FnOnce(&mut egui::Ui),
 ) -> FindAction {
     let (w, h) = BUTTON_SIZE;
-    let height = h * buttons.len() as f32 + BUTTON_GAP * buttons.len().saturating_sub(1) as f32;
+    let height = (h * buttons.len() as f32 + BUTTON_GAP * buttons.len().saturating_sub(1) as f32)
+        .max(left_height);
     let row = egui::Rect::from_min_size(
         egui::pos2(full.left(), ui.cursor().top()),
         egui::vec2(full.width(), height),
@@ -642,6 +655,129 @@ fn reason_line(msg: &str) -> String {
 }
 
 impl App {
+    /// 有效的查找範圍：十六進位文件只有當前文件（選定文字與所有打開文件僅適用文字模式）
+    fn effective_scope(&self) -> SearchScope {
+        if self.doc().mode == EditMode::Hex {
+            SearchScope::CurrentFile
+        } else {
+            self.settings.search_scope
+        }
+    }
+
+    /// 「選定文字」範圍的查找：只接受完全落在選區內的匹配；`wrap` 只在選區內循環
+    fn find_next_in_selection(
+        &self,
+        re: &SearchRegex,
+        from: TextPosition,
+        backward: bool,
+        wrap: bool,
+    ) -> Option<(TextPosition, TextPosition)> {
+        let sel = self.doc().editor.selection;
+        let (s0, e0) = (sel.start(), sel.end());
+        let inside = |m: (TextPosition, TextPosition)| m.0 >= s0 && m.1 <= e0;
+        let run = |mut cur: TextPosition| -> Option<(TextPosition, TextPosition)> {
+            loop {
+                let m = search::find_in_lines(&self.doc().editor, re, cur, backward, false)?;
+                if inside(m) {
+                    return Some(m);
+                }
+                cur = if backward { m.0 } else { m.1 };
+                // 已越過選區邊界：這一輪沒有結果
+                let exhausted = if backward { m.0 < s0 } else { m.1 > e0 };
+                if exhausted {
+                    return None;
+                }
+            }
+        };
+        if let Some(m) = run(from) {
+            return Some(m);
+        }
+        if wrap {
+            let start = if backward { e0 } else { s0 };
+            return run(start);
+        }
+        None
+    }
+
+    /// 「所有打開文件」範圍的查找：從當前文件開始依分頁順序找完一圈（文字模式文件）；
+    /// `wrap` 時最後回到當前文件從頭再找一次。找到其他文件時切換到該分頁。
+    fn find_next_in_open_files(&mut self, re: &SearchRegex, backward: bool, wrap: bool) -> bool {
+        let from = {
+            let sel = self.doc().editor.selection;
+            if backward { sel.start() } else { sel.end() }
+        };
+        // 當前文件先找（不回繞）
+        if let Some(m) = search::find_in_lines(&self.doc().editor, re, from, backward, false) {
+            self.select_found(m, backward, from);
+            return true;
+        }
+        let active = self.active;
+        let n = self.tabs.len();
+        // 依分頁順序找其他文字模式文件（不回繞）；找到即切換過去
+        let mut order: Vec<usize> = (0..n).collect();
+        if backward {
+            order.reverse();
+        }
+        let start_i = order.iter().position(|&i| i == active).unwrap_or(0);
+        let others: Vec<usize> = (1..n)
+            .filter_map(|k| order.get((start_i + k) % n).copied())
+            .collect();
+        for ti in others {
+            let found = {
+                let tab = &self.tabs[ti];
+                (tab.doc.mode == EditMode::Text).then(|| {
+                    let sel = tab.doc.editor.selection;
+                    let start = if backward { sel.end() } else { sel.start() };
+                    search::find_in_lines(&tab.doc.editor, re, start, backward, false)
+                })
+            };
+            if let Some(Some(m)) = found {
+                self.activate(ti);
+                self.select_found(m, backward, m.0);
+                let q = self.tabs[ti].doc.display_name();
+                self.set_status(self.tf("find.found_in_file", "在「{q}」找到", None, Some(&q)));
+                return true;
+            }
+        }
+        // wrap：回到當前文件從頭再找一次
+        if wrap {
+            let start = if backward {
+                TextPosition::new(usize::MAX, usize::MAX)
+            } else {
+                TextPosition::default()
+            };
+            if let Some(m) = search::find_in_lines(&self.doc().editor, re, start, backward, false) {
+                self.select_found(m, backward, start);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 套用找到的匹配：選取並跳到可見（`from` 供回繞判定）
+    fn select_found(
+        &mut self,
+        m: (TextPosition, TextPosition),
+        backward: bool,
+        from: TextPosition,
+    ) {
+        let (s, e) = m;
+        let doc = self.doc_mut();
+        let head = doc.editor.selection.head;
+        doc.record_jump(head);
+        if backward {
+            doc.editor.select_range(e, s);
+        } else {
+            doc.editor.select_range(s, e);
+        }
+        self.tab_mut().view.ensure_visible = true;
+        let wrapped = if backward { s > from } else { s < from };
+        self.find.info = Some(if wrapped {
+            self.t("find.wrapped", "已從另一端繼續搜尋").to_string()
+        } else {
+            String::new()
+        });
+    }
     pub fn search_options(&self) -> SearchOptions {
         let mut opts = SearchOptions::new(
             self.settings.search_match_case,
@@ -707,6 +843,19 @@ impl App {
         }
     }
 
+    /// UE「In:」三選一：當前文件／選定文字／所有打開文件（第三個另起一行，避免窄欄截斷）
+    fn scope_radios(ui: &mut egui::Ui, scope: &mut SearchScope, labels: &(String, String, String)) {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.horizontal(|ui| {
+                ui.radio_value(scope, SearchScope::CurrentFile, &labels.0);
+                ui.radio_value(scope, SearchScope::Selection, &labels.1);
+            });
+            ui.horizontal(|ui| {
+                ui.radio_value(scope, SearchScope::AllOpenFiles, &labels.2);
+            });
+        });
+    }
     /// 找下一個或上一個；回傳是否找到
     pub fn find_next(&mut self, backward: bool) -> bool {
         if self.find.query.is_empty() {
@@ -733,6 +882,68 @@ impl App {
         let wrap = self.settings.search_wrap_around;
         if self.doc().mode == EditMode::Hex {
             return self.find_bytes(backward, wrap);
+        }
+        // 「選定文字」範圍：只在選區內查找（不支援跨行匹配與十六進位；選區為空時整份查找）
+        if self.effective_scope() == SearchScope::Selection {
+            let sel = self.doc().editor.selection;
+            if !sel.is_empty() && !sel.is_block() {
+                let re = match self.text_regex() {
+                    Ok(r) => r,
+                    Err(e) => {
+                        let msg = self.search_error_line(&e);
+                        self.find.info = Some(msg.clone());
+                        self.set_status(msg);
+                        return false;
+                    }
+                };
+                let caret = {
+                    let sel = self.doc().editor.selection;
+                    if backward { sel.start() } else { sel.end() }
+                };
+                // 起點夾進選區內（游標可能已停在選區外）
+                let from = if backward {
+                    caret.min(sel.end())
+                } else {
+                    caret.max(sel.start())
+                };
+                return match self.find_next_in_selection(&re, from, backward, wrap) {
+                    Some(m) => {
+                        self.select_found(m, backward, from);
+                        true
+                    }
+                    None => {
+                        self.find.info =
+                            Some(self.t("find.not_found", "找不到符合的文字").to_string());
+                        let q = short_query(&self.find.query);
+                        self.set_status(self.tf(
+                            "find.not_found_q",
+                            "找不到「{q}」",
+                            None,
+                            Some(&q),
+                        ));
+                        false
+                    }
+                };
+            }
+        }
+        // 「所有打開文件」範圍：當前文件找完依分頁順序找其他文字文件
+        if self.effective_scope() == SearchScope::AllOpenFiles {
+            let re = match self.text_regex() {
+                Ok(r) => r,
+                Err(e) => {
+                    let msg = self.search_error_line(&e);
+                    self.find.info = Some(msg.clone());
+                    self.set_status(msg);
+                    return false;
+                }
+            };
+            if self.find_next_in_open_files(&re, backward, wrap) {
+                return true;
+            }
+            self.find.info = Some(self.t("find.not_found", "找不到符合的文字").to_string());
+            let q = short_query(&self.find.query);
+            self.set_status(self.tf("find.not_found_q", "找不到「{q}」", None, Some(&q)));
+            return false;
         }
         let from = {
             let sel = self.doc().editor.selection;
@@ -994,15 +1205,16 @@ impl App {
             &mut self.settings.recent_replaces,
             rep.clone(),
         );
-        let in_sel = self.settings.search_in_selection;
+        let scope = self.effective_scope();
         if self.macros.recording {
+            // 巨集只記錄「選定文字」；「所有打開文件」重播時退回當前文件
             self.macros.record(super::macros::MacroStep::ReplaceAll {
                 query: self.find.query.clone(),
                 replacement: rep.clone(),
                 match_case: self.settings.search_match_case,
                 whole_word: self.settings.search_whole_word,
                 regex: self.settings.search_regex,
-                in_selection: in_sel,
+                in_selection: scope == SearchScope::Selection,
                 flavor: self.settings.search_regex_flavor,
             });
         }
@@ -1010,8 +1222,8 @@ impl App {
         let opts = self.search_options();
         let doc = self.doc_mut();
         let sel = doc.editor.selection;
-        if in_sel && (sel.is_empty() || sel.is_block()) {
-            // 「只在選取範圍內」而沒有一般選取範圍時不取代任何文字：落到整份文件會改寫
+        if scope == SearchScope::Selection && (sel.is_empty() || sel.is_block()) {
+            // 「選定文字」而沒有一般選取範圍時不取代任何文字：落到整份文件會改寫
             // 使用者沒有選擇的內容（巨集重播也走這裡）。
             let msg = self
                 .t("find.in_selection_need_range", NEED_RANGE)
@@ -1020,7 +1232,44 @@ impl App {
             self.set_status(msg);
             return;
         }
-        let count = if multiline && !in_sel {
+        let in_sel = scope == SearchScope::Selection;
+        let count = if scope == SearchScope::AllOpenFiles {
+            // 所有打開文件：逐個文字模式文件整份取代（唯讀與十六進位略過）
+            let mut total = 0usize;
+            let mut files = 0usize;
+            for ti in 0..self.tabs.len() {
+                let doc = &mut self.tabs[ti].doc;
+                if doc.read_only || doc.mode != EditMode::Text {
+                    continue;
+                }
+                let hint = doc.whole_hint();
+                let c = if multiline {
+                    doc.edit(EditKind::Other, hint, |ed| {
+                        search::replace_all_multiline(ed, &re, &rep, &opts)
+                    })
+                } else {
+                    let all = 0..doc.editor.lines.len();
+                    doc.edit(EditKind::Other, hint, |ed| {
+                        search::replace_all_lines(ed, &re, &rep, &opts, all)
+                    })
+                };
+                if c > 0 {
+                    files += 1;
+                }
+                total += c;
+            }
+            self.find.info = Some(
+                self.tf(
+                    "find.replaced_files",
+                    "已取代 {n} 處（{q} 個檔案）",
+                    Some(total),
+                    Some(&files.to_string()),
+                )
+                .to_string(),
+            );
+            self.set_status(self.find.info.clone().unwrap_or_default());
+            return;
+        } else if multiline && !in_sel {
             // 跨行取代：整份文字一次取代，書籤依淨行數位移
             let hint = doc.whole_hint();
             doc.edit(EditKind::Other, hint, |ed| {
@@ -1395,14 +1644,22 @@ impl App {
             || self.find.replace_generator_open;
         let hex_doc = self.doc().mode == EditMode::Hex;
         let can_replace = !hex_doc && !self.doc().read_only;
-        // 「只在選取範圍內」需要一般選取範圍；沒有（或為欄位選取）時停用「全部取代」
-        let can_replace_all = !self.settings.search_in_selection || {
+        // 「選定文字」範圍需要一般選取範圍；沒有（或為欄位選取）時停用「全部取代」
+        let can_replace_all = self.effective_scope() != SearchScope::Selection || {
             let s = self.doc().editor.selection;
             !s.is_empty() && !s.is_block()
         };
         let lbl_need_range = self
             .t("find.in_selection_need_range", NEED_RANGE)
             .to_string();
+        let lbl_scope_current = self.t("find.scope_current", "當前文件");
+        let lbl_scope_selection = self.t("find.scope_selection", "選定文字");
+        let lbl_scope_all = self.t("find.scope_all", "所有打開文件");
+        let scope_labels = (
+            lbl_scope_current.to_string(),
+            lbl_scope_selection.to_string(),
+            lbl_scope_all.to_string(),
+        );
         // 先取出譯文，避免與下方對欄位的可變借用重疊
         let lbl_find = form::bare(self.t("find.find", "尋找：")).to_string();
         let lbl_hex_hint = self
@@ -1430,7 +1687,6 @@ impl App {
         let lbl_replace = form::bare(self.t("find.replace", "取代：")).to_string();
         let lbl_replace_btn = self.t("find.replace_btn", "取代");
         let lbl_replace_all = self.t("find.replace_all", "全部取代");
-        let lbl_in_sel = self.t("find.in_selection", "只在選取範圍內");
         let lbl_not_found = self.t("find.not_found", "找不到符合的文字");
         // The live result: "3 / 12", "12 matches", "No results" or why the query is invalid.
         let live = &self.find.live;
@@ -1770,14 +2026,12 @@ impl App {
                                 primary: false,
                             },
                         ],
+                        // 三顆按鈕縱排的高度已足夠容納左欄三行
+                        0.0,
                         |ui| {
-                            form::switch_label(
-                                ui,
-                                &mut self.settings.search_in_selection,
-                                lbl_in_sel,
-                            );
-                            ui.add_space(BUTTON_SIZE.1);
-                            options_gear(ui, lbl_options, &mut self.find.options_open);
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            Self::scope_radios(ui, &mut self.settings.search_scope, &scope_labels);
+                            options_gear_bottom(ui, lbl_options, &mut self.find.options_open);
                         },
                     );
                     match pressed {
@@ -1810,10 +2064,13 @@ impl App {
                                 primary: true,
                             },
                         ],
-                        // 左欄高度＝右欄（2×26＋4＝56）：齒輪與按鈕底部對齊
+                        // 左欄三行（範圍兩行＋齒輪）比兩顆按鈕更高：抬高整排避免出界
+                        74.0,
+                        // 左欄＝查找範圍三選一（仿 UE「In:」：第 3 個另起一行，齒輪貼排底上 5px）
                         |ui| {
-                            ui.add_space(BUTTON_SIZE.1);
-                            options_gear(ui, lbl_options, &mut self.find.options_open);
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            Self::scope_radios(ui, &mut self.settings.search_scope, &scope_labels);
+                            options_gear_bottom(ui, lbl_options, &mut self.find.options_open);
                         },
                     );
                     match pressed {
@@ -1822,7 +2079,6 @@ impl App {
                         FindAction::None | FindAction::Replace | FindAction::ReplaceAll => {}
                     }
                 }
-
                 // The options the gear folds out: one switch row each, in the same card as the
                 // "Match" options of Find in Files.
                 if self.find.options_open {

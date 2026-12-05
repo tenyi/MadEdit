@@ -251,6 +251,11 @@ find.case	Match Case	大小写	大文字小文字	대소문자	Groß/Klein	Mayú
 find.word	Whole Word	全字	単語単位	단어 단위	Ganzes Wort	Palabra completa	Mot entier	Parola intera	Palavra inteira
 find.regex	Regex	正则	正規表現	정규식	Regex	Regex	Regex	Regex	Regex
 find.regex_flavor	Regex dialect	正则方言	正規表現の種類	정규식 종류	Regex-Dialekt	Regex-Dialekt	Dialecte de regex	Dialetto regex	Dialeto de regex
+find.scope_current	Current file	当前文件	現在のファイル	현재 파일	Aktuelle Datei	Archivo actual	Fichier actuel	File corrente	Arquivo atual
+find.scope_selection	Selected text	选定文字	選択範囲	선택 영역	Auswahl	Texto seleccionado	Texte sélectionné	Testo selezionato	Texto selecionado
+find.scope_all	All open files	所有打开文件	開いているすべてのファイル	열린 모든 파일	Alle offenen Dateien	Todos los archivos abiertos	Tous les fichiers ouverts	Tutti i file aperti	Todos os arquivos abertos
+find.found_in_file	Found in "{q}"	在「{q}」找到	「{q}」で見つかりました	"{q}"에서 찾음	In „{q}" gefunden	Encontrado en "{q}"	Trouvé dans "{q}"	Trovato in "{q}"	Encontrado em "{q}"
+find.replaced_files	Replaced {n} in {q} files	已替换 {n} 处（{q} 个文件）	{n} 件置換（{q} ファイル）	{n}곳 바꿈({q}개 파일)	{n} ersetzt in {q} Dateien	{n} reemplazos en {q} archivos	{n} remplacements dans {q} fichiers	{n} sostituzioni in {q} file	{n} substituições em {q} arquivos
 find.generator	Regex generator	正则生成器	正規表現ジェネレーター	정규식 생성기	Regex-Generator	Generador de regex	Générateur de regex	Generatore regex	Gerador de regex
 find.gen.line_start	Start of line	行首	行頭	행 시작	Zeilenanfang	Inicio de línea	Début de ligne	Inizio riga	Início da linha
 find.gen.line_end	End of line	行尾	行末	행 끝	Zeilenende	Fin de línea	Fin de ligne	Fine riga	Fim da linha

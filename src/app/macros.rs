@@ -188,7 +188,12 @@ impl App {
                     self.settings.search_whole_word = whole_word;
                     self.settings.search_regex = regex;
                     self.settings.search_regex_flavor = flavor;
-                    self.settings.search_in_selection = in_selection;
+                    // 舊巨集只有「選定文字」開關；「所有打開文件」不錄製
+                    self.settings.search_scope = if in_selection {
+                        crate::core::settings::SearchScope::Selection
+                    } else {
+                        crate::core::settings::SearchScope::CurrentFile
+                    };
                     self.replace_all();
                 }
             }

@@ -542,7 +542,7 @@ impl App {
         }
     }
 
-    fn activate(&mut self, idx: usize) {
+    pub(crate) fn activate(&mut self, idx: usize) {
         self.activate_view(idx, false);
     }
 

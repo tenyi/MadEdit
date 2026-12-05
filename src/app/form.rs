@@ -633,26 +633,6 @@ pub fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     response
 }
 
-/// A switch with its label to the right, both of which flip it, for a single option outside a
-/// card row (such as "In selection only" beside the find window's buttons).
-pub fn switch_label(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
-    ui.horizontal(|ui| {
-        let mut response = switch(ui, on, bare(label));
-        let text = ui.add(
-            egui::Label::new(row_label(ui, label))
-                .truncate()
-                .selectable(false)
-                .sense(Sense::click()),
-        );
-        if text.clicked() {
-            *on = !*on;
-            response.mark_changed();
-        }
-        response
-    })
-    .inner
-}
-
 /// Outline for a custom widget that has keyboard focus, so Tab never lands on an invisible stop.
 fn focus_ring(ui: &Ui, response: &Response, rect: egui::Rect, radius: f32, color: Color32) {
     if response.has_focus() {

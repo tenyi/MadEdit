@@ -727,7 +727,7 @@ fn test_replace_all_in_selection_requires_a_selection() {
     use egui::accesskit::Role;
     let mut h = harness();
     replace_tab(&mut h, "aa aa\naa aa", "aa", "X");
-    h.state_mut().settings.search_in_selection = true;
+    h.state_mut().settings.search_scope = crate::core::settings::SearchScope::Selection;
     h.run_steps(2);
     let replace_all_state = |h: &mut Harness<'static, App>, disabled: bool| {
         h.query_all_by(|n| {
@@ -8203,12 +8203,13 @@ fn test_find_window_and_find_in_files_share_title_text_switches_and_history() {
     use egui::accesskit::Role;
     let mut h = harness();
     h.state_mut().settings.recent_finds = vec!["alpha".into(), "beta".into()];
-    h.state_mut().settings.search_in_selection = false;
+    h.state_mut().settings.search_scope = crate::core::settings::SearchScope::CurrentFile;
     h.state_mut().pending.push(C::Replace);
     h.run_steps(3);
     // Labels, status and buttons are body-sized text like the dialogs', not a smaller size.
     let body = h.ctx.global_style().text_styles[&egui::TextStyle::Body].size;
-    for text in ["下一個", "全部取代", "只在選取範圍內"] {
+    for text in ["下一個", "全部取代", "當前文件", "選定文字", "所有打開文件"]
+    {
         let sizes = drawn_text_sizes(&h, text);
         assert!(!sizes.is_empty(), "{text} drawn");
         assert!(
@@ -8216,17 +8217,12 @@ fn test_find_window_and_find_in_files_share_title_text_switches_and_history() {
             "{text}: {sizes:?} vs {body}"
         );
     }
-    // "In selection only" is a switch, and its label flips it too.
-    h.get_by(|n| n.role() == Role::Switch && n.label().as_deref() == Some("只在選取範圍內"));
-    h.get_by(|n| {
-        n.role() != Role::Switch
-            && (n.label().as_deref() == Some("只在選取範圍內")
-                || n.value().as_deref() == Some("只在選取範圍內"))
-    })
-    .click();
+    // "In" scope is a radio group, and picking 選定文字 flips the setting.
+    h.get_by(|n| n.role() == Role::RadioButton && n.label().as_deref() == Some("選定文字"))
+        .click();
     h.run_steps(2);
-    assert!(h.state_mut().settings.search_in_selection);
-    h.state_mut().settings.search_in_selection = false;
+    assert!(h.state_mut().settings.search_scope == crate::core::settings::SearchScope::Selection);
+    h.state_mut().settings.search_scope = crate::core::settings::SearchScope::CurrentFile;
     h.state_mut().pending.push(C::FindInFiles);
     h.run_steps(3);
     // Both windows have the dialogs' title bar: the same title size and close button.
