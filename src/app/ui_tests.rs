@@ -10158,3 +10158,1083 @@ fn tmp_repro_shrink_while_list_open() {
     h.run_steps(3);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ── Find / Replace end-to-end (direct App calls) ─────────────────────────────
+// Drive `find_next` / `replace_once` / `replace_all` directly, the way the menu
+// commands do, and assert on the document, selection, active tab and fold state.
+// Group C (`test_find_e2e_regex_*`) is the long-lived regex-dialect baseline: it pins
+// one representative behaviour per syntax element of the Unix, Perl and UltraEdit
+// dialects. 46 tests. Run the whole set with:
+//   cargo test --locked app::ui_tests::test_find_e2e_
+
+use crate::core::editor::TextPosition;
+use crate::core::search::RegexFlavor;
+use crate::core::settings::SearchScope;
+
+/// Reset the active document to `doc`, park the caret at (0,0) and open the find
+/// window (Find page) with `query`. Literal-search options are reset to defaults
+/// first so every test starts from the same known state.
+fn find_setup(h: &mut Harness<'static, App>, doc: &str, query: &str) {
+    let s = h.state_mut();
+    (
+        s.settings.search_match_case,
+        s.settings.search_whole_word,
+        s.settings.search_regex,
+    ) = (false, false, false);
+    s.settings.search_scope = SearchScope::CurrentFile;
+    s.settings.search_wrap_around = true;
+    s.settings.find_filter_lines = false;
+    s.doc_mut().editor.set_text(doc);
+    s.doc_mut().version += 1;
+    s.doc_mut()
+        .editor
+        .select_range(TextPosition::new(0, 0), TextPosition::new(0, 0));
+    s.find.query = query.into();
+    s.find.replacement.clear();
+    s.find.hex = false;
+    s.find.replace = false;
+    s.find.info = None;
+    s.find.visible = true;
+    h.run_steps(2);
+}
+
+/// Turn regex search on with `flavor`.
+fn set_regex(h: &mut Harness<'static, App>, flavor: RegexFlavor) {
+    let s = h.state_mut();
+    s.settings.search_regex = true;
+    s.settings.search_regex_flavor = flavor;
+}
+
+/// Open a second document tab with known `text` (the route `new_document` uses).
+fn second_tab(h: &mut Harness<'static, App>, text: &str) {
+    h.state_mut().new_document();
+    h.state_mut().doc_mut().editor.set_text(text);
+    h.state_mut().doc_mut().version += 1;
+}
+
+// ── Group A: basic find, current file ────────────────────────────────────────
+
+/// Find Next walks the three matches in order; with wrap off a fourth call fails.
+#[test]
+fn test_find_e2e_basic_next_selects_each_match_in_order() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab ab", "ab");
+    h.state_mut().settings.search_wrap_around = false;
+    for col in [0, 3, 6] {
+        assert!(h.state_mut().find_next(false));
+        assert_eq!(
+            h.state().doc().editor.selection.start(),
+            TextPosition::new(0, col)
+        );
+        assert_eq!(
+            h.state().doc().editor.selection.end(),
+            TextPosition::new(0, col + 2)
+        );
+    }
+    assert!(!h.state_mut().find_next(false), "wrap off: no 4th match");
+}
+
+/// Find Previous walks the same matches backwards.
+#[test]
+fn test_find_e2e_basic_previous_walks_backwards() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab ab", "ab");
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 0)
+    );
+    for col in [6, 3, 0] {
+        assert!(h.state_mut().find_next(true));
+        assert_eq!(
+            h.state().doc().editor.selection.start(),
+            TextPosition::new(0, col)
+        );
+        assert_eq!(
+            h.state().doc().editor.selection.end(),
+            TextPosition::new(0, col + 2)
+        );
+    }
+}
+
+/// With wrap on the search continues from the top; with wrap off it reports failure.
+#[test]
+fn test_find_e2e_basic_wrap_around_on_and_off() {
+    let mut h = harness();
+    find_setup(&mut h, "ab x ab", "ab");
+    h.state_mut().settings.search_wrap_around = true;
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 0)
+    );
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 5)
+    );
+    assert!(h.state_mut().find_next(false), "wrap: back to the first");
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 0)
+    );
+    // Same walk with wrap off: the search ends after the last match.
+    h.state_mut().settings.search_wrap_around = false;
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 5)
+    );
+    assert!(!h.state_mut().find_next(false));
+}
+
+/// Case-sensitive finds only "Foo"; insensitive finds both (live total 2).
+#[test]
+fn test_find_e2e_basic_match_case_option() {
+    let mut h = harness();
+    find_setup(&mut h, "Foo foo", "Foo");
+    h.state_mut().settings.search_match_case = true;
+    h.run_steps(2);
+    assert_eq!(h.state().find.live.total, 1);
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(h.state().doc().editor.selected_text(), "Foo");
+    h.state_mut().settings.search_match_case = false;
+    h.run_steps(2);
+    assert_eq!(h.state().find.live.total, 2);
+}
+
+/// Whole-word `$picked` (literal mode, non-word edges) finds only the first word.
+#[test]
+fn test_find_e2e_basic_whole_word_including_non_word_edges() {
+    let mut h = harness();
+    find_setup(&mut h, "$picked $skipped picked", "$picked");
+    h.state_mut().settings.search_whole_word = true;
+    h.run_steps(2);
+    assert_eq!(h.state().find.live.total, 1, "only the leading $picked");
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 0)
+    );
+    assert_eq!(
+        h.state().doc().editor.selection.end(),
+        TextPosition::new(0, 7)
+    );
+}
+
+/// An empty query is a no-op: find_next returns false and the selection stays.
+#[test]
+fn test_find_e2e_basic_empty_query_does_nothing() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab", "");
+    h.state_mut()
+        .doc_mut()
+        .editor
+        .select_range(TextPosition::new(0, 1), TextPosition::new(0, 2));
+    assert!(!h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 1)
+    );
+    assert_eq!(
+        h.state().doc().editor.selection.end(),
+        TextPosition::new(0, 2)
+    );
+}
+
+/// A search without a match reports "找不到" in find.info and the status bar.
+#[test]
+fn test_find_e2e_basic_no_match_reports_not_found() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab", "zzz");
+    assert!(!h.state_mut().find_next(false));
+    let info = h.state().find.info.clone();
+    assert!(info.is_some(), "find.info must be set");
+    assert!(info.unwrap().contains("找不到"));
+    let status = h.state().status.clone();
+    assert!(status.is_some(), "the status bar must be set");
+    assert!(status.unwrap().0.contains("找不到"));
+}
+
+/// Hex query "61 62" finds the bytes of "ab" on a text document.
+#[test]
+fn test_find_e2e_basic_hex_query_finds_bytes() {
+    let mut h = harness();
+    find_setup(&mut h, "ab cd", "61 62");
+    h.state_mut().find.hex = true;
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(h.state().doc().editor.selected_text(), "ab");
+}
+
+// ── Group B: scope ───────────────────────────────────────────────────────────
+
+/// Selection scope stays inside the selection and wraps inside it.
+#[test]
+fn test_find_e2e_scope_selection_stays_inside_and_wraps_inside() {
+    let mut h = harness();
+    find_setup(&mut h, "x ab\nab\nab x", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut()
+        .doc_mut()
+        .editor
+        .select_range(TextPosition::new(1, 0), TextPosition::new(2, 4));
+    h.state_mut().settings.search_wrap_around = true;
+    for (l, c) in [(1, 0), (2, 0), (1, 0)] {
+        assert!(h.state_mut().find_next(false));
+        assert_eq!(
+            h.state().doc().editor.selection.start(),
+            TextPosition::new(l, c)
+        );
+    }
+    // Nothing outside the selection was ever selected.
+    assert_ne!(h.state().doc().editor.selection.start().line, 0);
+}
+
+/// Selection scope with an empty selection falls back to the whole file.
+#[test]
+fn test_find_e2e_scope_selection_without_selection_falls_back_to_file() {
+    let mut h = harness();
+    find_setup(&mut h, "x ab\nab", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 2),
+        "found the first match anywhere in the file"
+    );
+}
+
+/// Selection scope backwards finds the last match inside, then the one before.
+#[test]
+fn test_find_e2e_scope_selection_backward() {
+    let mut h = harness();
+    find_setup(&mut h, "x ab\nab\nab x", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut()
+        .doc_mut()
+        .editor
+        .select_range(TextPosition::new(1, 0), TextPosition::new(2, 4));
+    h.state_mut().settings.search_wrap_around = true;
+    assert!(h.state_mut().find_next(true));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(2, 0),
+        "the last match inside the selection"
+    );
+    assert!(h.state_mut().find_next(true));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(1, 0)
+    );
+}
+
+/// All-open-files scope forward switches to the tab that has the match.
+#[test]
+fn test_find_e2e_scope_all_files_forward_switches_tab() {
+    let mut h = harness();
+    find_setup(&mut h, "zz", "target");
+    second_tab(&mut h, "target here");
+    h.state_mut().activate(0);
+    h.state_mut().settings.search_scope = SearchScope::AllOpenFiles;
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(h.state().active, 1);
+    assert_eq!(h.state().doc().editor.selected_text(), "target");
+}
+
+/// All-open-files scope backward switches to an earlier tab.
+#[test]
+fn test_find_e2e_scope_all_files_backward_switches_tab() {
+    let mut h = harness();
+    find_setup(&mut h, "target", "target");
+    second_tab(&mut h, "zz");
+    h.state_mut().activate(1);
+    h.state_mut().settings.search_scope = SearchScope::AllOpenFiles;
+    assert!(h.state_mut().find_next(true));
+    assert_eq!(h.state().active, 0);
+    assert_eq!(h.state().doc().editor.selected_text(), "target");
+}
+
+/// All-open-files scope searches read-only tabs too (only non-Text tabs are skipped).
+#[test]
+fn test_find_e2e_scope_all_files_searches_read_only_tabs() {
+    let mut h = harness();
+    find_setup(&mut h, "zz", "target");
+    second_tab(&mut h, "target");
+    h.state_mut().tabs[1].doc.read_only = true;
+    h.state_mut().activate(0);
+    h.state_mut().settings.search_scope = SearchScope::AllOpenFiles;
+    assert!(
+        h.state_mut().find_next(false),
+        "read-only tab is still searched"
+    );
+    assert_eq!(h.state().active, 1);
+    assert_eq!(h.state().doc().editor.selected_text(), "target");
+}
+
+/// With wrap on, all-open-files comes back to the current file and stays there.
+#[test]
+fn test_find_e2e_scope_all_files_wraps_back_to_current_file() {
+    let mut h = harness();
+    find_setup(&mut h, "target", "target");
+    second_tab(&mut h, "nothing here");
+    h.state_mut().activate(0);
+    // Park the caret after the only match of the current file.
+    h.state_mut()
+        .doc_mut()
+        .editor
+        .select_range(TextPosition::new(0, 6), TextPosition::new(0, 6));
+    h.state_mut().settings.search_scope = SearchScope::AllOpenFiles;
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(h.state().active, 0, "wrapped back to the current file");
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 0)
+    );
+}
+
+/// Replace All in selection scope touches only the selection; with no selection
+/// it replaces nothing and reports why.
+#[test]
+fn test_find_e2e_scope_selection_replace_all_only_touches_selection() {
+    let mut h = harness();
+    find_setup(&mut h, "aa aa\naa aa", "aa");
+    h.state_mut().find.replacement = "X".into();
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut()
+        .doc_mut()
+        .editor
+        .select_range(TextPosition::new(0, 0), TextPosition::new(0, 5));
+    h.state_mut().replace_all();
+    assert_eq!(text(&mut h), "X X\naa aa");
+    // Without a selection nothing is replaced and the reason is reported.
+    find_setup(&mut h, "aa aa", "aa");
+    h.state_mut().find.replacement = "X".into();
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut().replace_all();
+    assert_eq!(text(&mut h), "aa aa", "no selection: nothing replaced");
+    assert!(h.state().find.info.is_some());
+}
+
+/// Replace All over all open files updates every tab and reports the total (4).
+#[test]
+fn test_find_e2e_scope_all_files_replace_all_reports_total() {
+    let mut h = harness();
+    find_setup(&mut h, "aa bb aa", "aa");
+    second_tab(&mut h, "aa bb aa");
+    h.state_mut().find.replacement = "X".into();
+    h.state_mut().settings.search_scope = SearchScope::AllOpenFiles;
+    h.state_mut().replace_all();
+    assert_eq!(h.state().tabs[0].doc.editor.lines.join("\n"), "X bb X");
+    assert_eq!(h.state().tabs[1].doc.editor.lines.join("\n"), "X bb X");
+    let info = h.state().find.info.clone().unwrap_or_default();
+    assert!(info.contains("4"), "info mentions the total: {info:?}");
+    let status = h.state().status.clone();
+    assert!(
+        status.is_some_and(|(s, _)| s.contains("4")),
+        "status mentions the total"
+    );
+}
+
+// ── Group C: regex dialect baseline ──────────────────────────────────────────
+
+/// Unix: `\d+` finds "123" then "45"; `(a)(b)` -> `\2\1` turns "ab" into "ba".
+#[test]
+fn test_find_e2e_regex_unix_classes_and_group_references() {
+    let mut h = harness();
+    find_setup(&mut h, "ab 123 cd 45", r"\d+");
+    set_regex(&mut h, RegexFlavor::Unix);
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(h.state().doc().editor.selected_text(), "123");
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(h.state().doc().editor.selected_text(), "45");
+    find_setup(&mut h, "ab", "(a)(b)");
+    set_regex(&mut h, RegexFlavor::Unix);
+    h.state_mut().find.replacement = r"\2\1".into();
+    h.state_mut().replace_all();
+    assert_eq!(text(&mut h), "ba");
+}
+
+/// Perl lookaround: `a(?=b)` matches only the first "a"; `(?<=a)b` only the "b"
+/// after "a"; `a(?!b)` only the second "a".
+#[test]
+fn test_find_e2e_regex_perl_lookaround() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ac", "a(?=b)");
+    set_regex(&mut h, RegexFlavor::Perl);
+    h.run_steps(2);
+    assert_eq!(h.state().find.live.total, 1);
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 0)
+    );
+    assert_eq!(h.state().doc().editor.selected_text(), "a");
+    find_setup(&mut h, "ab ac", "(?<=a)b");
+    set_regex(&mut h, RegexFlavor::Perl);
+    h.run_steps(2);
+    assert_eq!(h.state().find.live.total, 1);
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 1)
+    );
+    assert_eq!(h.state().doc().editor.selected_text(), "b");
+    find_setup(&mut h, "ab ac", "a(?!b)");
+    set_regex(&mut h, RegexFlavor::Perl);
+    h.run_steps(2);
+    assert_eq!(h.state().find.live.total, 1);
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 3)
+    );
+}
+
+/// Perl lazy quantifier stops at the first "b"; greedy runs to the last.
+#[test]
+fn test_find_e2e_regex_perl_lazy_quantifier() {
+    let mut h = harness();
+    find_setup(&mut h, "axxb ayyb", "a.+?b");
+    set_regex(&mut h, RegexFlavor::Perl);
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.end(),
+        TextPosition::new(0, 4),
+        "lazy: axxb only"
+    );
+    find_setup(&mut h, "axxb ayyb", "a.+b");
+    set_regex(&mut h, RegexFlavor::Perl);
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.end(),
+        TextPosition::new(0, 9),
+        "greedy: the whole line"
+    );
+}
+
+/// Perl `$2$1` and `$2x$1` references: the digit run ends at the first letter.
+#[test]
+fn test_find_e2e_regex_perl_dollar_references() {
+    let mut h = harness();
+    find_setup(&mut h, "ab", "(a)(b)");
+    set_regex(&mut h, RegexFlavor::Perl);
+    h.state_mut().find.replacement = "$2$1".into();
+    h.state_mut().replace_all();
+    assert_eq!(text(&mut h), "ba");
+    find_setup(&mut h, "ab", "(a)(b)");
+    set_regex(&mut h, RegexFlavor::Perl);
+    h.state_mut().find.replacement = "$2x$1".into();
+    h.state_mut().replace_all();
+    assert_eq!(text(&mut h), "bxa", "the reference is not swallowed by 'x'");
+}
+
+/// UltraEdit anchors: `%ab` only at a line start, `ab$` only at a line end,
+/// `^$picked` matches a literal "$picked".
+#[test]
+fn test_find_e2e_regex_ultraedit_anchors_and_escapes() {
+    let mut h = harness();
+    find_setup(&mut h, "ab one\nend ab", "%ab");
+    set_regex(&mut h, RegexFlavor::UltraEdit);
+    h.run_steps(2);
+    assert_eq!(h.state().find.live.total, 1, "only the line-start ab");
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 0)
+    );
+    find_setup(&mut h, "ab one\nend ab", "ab$");
+    set_regex(&mut h, RegexFlavor::UltraEdit);
+    h.run_steps(2);
+    assert_eq!(h.state().find.live.total, 1, "only the line-end ab");
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(1, 4)
+    );
+    find_setup(&mut h, "$picked ok", "^$picked");
+    set_regex(&mut h, RegexFlavor::UltraEdit);
+    h.state_mut().find.replacement = "P".into();
+    h.state_mut().replace_all();
+    assert_eq!(text(&mut h), "P ok", "^$ escapes the literal dollar");
+}
+
+/// UltraEdit quantifiers and alternation: `te++st` matches "tst" and "test";
+/// `^{John^}^{Tom^}` matches both names.
+#[test]
+fn test_find_e2e_regex_ultraedit_quantifiers_and_alternation() {
+    let mut h = harness();
+    find_setup(&mut h, "tst test", "te++st");
+    set_regex(&mut h, RegexFlavor::UltraEdit);
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(h.state().doc().editor.selected_text(), "tst");
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(h.state().doc().editor.selected_text(), "test");
+    find_setup(&mut h, "John and Tom", "^{John^}^{Tom^}");
+    set_regex(&mut h, RegexFlavor::UltraEdit);
+    h.run_steps(2);
+    assert_eq!(h.state().find.live.total, 2);
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(h.state().doc().editor.selected_text(), "John");
+}
+
+/// UltraEdit tagged groups `^(...^)`, replacement `^2 ^1`, plus `^t` (tab) and
+/// `^p` (CR/LF) in the replacement.
+#[test]
+fn test_find_e2e_regex_ultraedit_tagged_groups_and_codes() {
+    let mut h = harness();
+    find_setup(&mut h, "hello folks", "^(h*o^) ^(f*s^)");
+    set_regex(&mut h, RegexFlavor::UltraEdit);
+    h.state_mut().find.replacement = "^2 ^1".into();
+    h.state_mut().replace_all();
+    assert_eq!(text(&mut h), "folks hello");
+    find_setup(&mut h, "x mid y", "mid");
+    set_regex(&mut h, RegexFlavor::UltraEdit);
+    h.state_mut().find.replacement = "m^tn".into();
+    h.state_mut().replace_all();
+    assert_eq!(text(&mut h), "x m\tn y", "^t inserts a real tab");
+    find_setup(&mut h, "x mid y", "mid");
+    set_regex(&mut h, RegexFlavor::UltraEdit);
+    h.state_mut().find.replacement = "m^pn".into();
+    h.state_mut().replace_all();
+    assert_eq!(text(&mut h), "x m\nn y", "^p breaks the line");
+}
+
+/// Unix and Perl replacement escapes `\t` `\n` `\r\n` `\f` produce real controls.
+#[test]
+fn test_find_e2e_regex_replacement_escape_codes_per_dialect() {
+    let mut h = harness();
+    for flavor in [RegexFlavor::Unix, RegexFlavor::Perl] {
+        for (rep, want) in [
+            (r"\t", "a\tb"),
+            (r"\n", "a\nb"),
+            (r"\r\n", "a\nb"),
+            (r"\f", "a\u{000c}b"),
+        ] {
+            find_setup(&mut h, "a,b", ",");
+            set_regex(&mut h, flavor);
+            h.state_mut().find.replacement = rep.into();
+            h.state_mut().replace_all();
+            assert_eq!(text(&mut h), want, "{flavor:?} replacement {rep:?}");
+        }
+    }
+}
+
+/// An invalid pattern fails without panicking in every dialect, with a message.
+#[test]
+fn test_find_e2e_regex_invalid_pattern_errors_in_every_dialect() {
+    let mut h = harness();
+    for (flavor, pattern) in [
+        (RegexFlavor::Unix, "("),
+        (RegexFlavor::Perl, "(?<=a"),
+        (RegexFlavor::UltraEdit, "%("),
+    ] {
+        find_setup(&mut h, "ab", pattern);
+        set_regex(&mut h, flavor);
+        assert!(
+            !h.state_mut().find_next(false),
+            "{flavor:?} must reject {pattern:?}"
+        );
+        assert!(
+            h.state().find.info.is_some(),
+            "{flavor:?} must report the error for {pattern:?}"
+        );
+    }
+}
+
+/// With regex off the replacement is literal: `$1^1\t` is inserted verbatim.
+#[test]
+fn test_find_e2e_regex_off_makes_replacement_literal() {
+    let mut h = harness();
+    find_setup(&mut h, "k", "k");
+    h.state_mut().find.replacement = "$1^1\\t".into();
+    h.state_mut().replace_all();
+    assert_eq!(text(&mut h), "$1^1\\t", "no expansion without regex");
+}
+
+/// Cross-line patterns and bookmarks: Unix `k1\nv1` -> "K V" shifts bookmarks up;
+/// UltraEdit `^(k2^)^p^(v2^)` -> `^2:^1` joins lines; `\p{L}+` stays per line.
+#[test]
+fn test_find_e2e_regex_cross_line_with_bookmarks() {
+    let mut h = harness();
+    find_setup(&mut h, "a k1\nv1 b\nend", "k1\\nv1");
+    set_regex(&mut h, RegexFlavor::Unix);
+    h.state_mut().doc_mut().editor.bookmarks.insert(2);
+    h.state_mut().find.replacement = "K V".into();
+    h.state_mut().replace_all();
+    assert_eq!(text(&mut h), "a K V b\nend");
+    assert_eq!(
+        h.state()
+            .doc()
+            .editor
+            .bookmarks
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        vec![1],
+        "the bookmark shifts up by the net line count"
+    );
+    find_setup(&mut h, "k2\nv2\nend", "^(k2^)^p^(v2^)");
+    set_regex(&mut h, RegexFlavor::UltraEdit);
+    h.state_mut().find.replacement = "^2:^1".into();
+    h.state_mut().replace_all();
+    assert_eq!(text(&mut h), "v2:k2\nend");
+    // `\p{L}+` is the regex crate's Unicode property syntax: stays line-oriented.
+    find_setup(&mut h, "ab\ncd", r"\p{L}+");
+    set_regex(&mut h, RegexFlavor::Unix);
+    h.run_steps(2);
+    assert_eq!(h.state().find.live.total, 2, "one match per line");
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 0)
+    );
+}
+
+// ── Group D: filter lines ────────────────────────────────────────────────────
+
+/// Show mode folds the non-matching lines (1 and 3); line 0 and the caret's
+/// line stay visible.
+#[test]
+fn test_find_e2e_filter_show_hides_non_matching_lines() {
+    let mut h = harness();
+    find_setup(&mut h, "keep\nskip\nkeep\nskip", "keep");
+    h.state_mut().settings.find_filter_lines = true;
+    h.state_mut().settings.find_filter_show = true;
+    h.run_steps(3);
+    let folds = h.state().tabs[0].view.folds.active();
+    assert_eq!(folds.len(), 2);
+    assert_eq!((folds[0].header, folds[0].end), (0, 1));
+    assert_eq!((folds[1].header, folds[1].end), (2, 3));
+    assert_eq!(h.state().tabs[0].view.fold_header_for_line(1), Some(0));
+    assert_eq!(h.state().tabs[0].view.fold_header_for_line(3), Some(2));
+    assert_eq!(h.state().tabs[0].view.fold_header_for_line(0), None);
+}
+
+/// Hide mode folds the matching lines instead.
+#[test]
+fn test_find_e2e_filter_hide_mode_hides_matching_lines() {
+    let mut h = harness();
+    find_setup(&mut h, "keep\nskip\nkeep\nskip", "skip");
+    h.state_mut().settings.find_filter_lines = true;
+    h.state_mut().settings.find_filter_show = false;
+    h.run_steps(3);
+    let folds = h.state().tabs[0].view.folds.active();
+    assert_eq!(folds.len(), 2);
+    assert_eq!((folds[0].header, folds[0].end), (0, 1));
+    assert_eq!((folds[1].header, folds[1].end), (2, 3));
+    assert_eq!(h.state().tabs[0].view.fold_header_for_line(1), Some(0));
+}
+
+/// The caret's line is exempt from hiding, and the exemption follows the caret.
+#[test]
+fn test_find_e2e_filter_caret_line_is_exempt_and_follows_the_caret() {
+    let mut h = harness();
+    find_setup(&mut h, "keep\nskip\nkeep\nskip", "keep");
+    h.state_mut().settings.find_filter_lines = true;
+    h.state_mut().settings.find_filter_show = true;
+    // Park the caret on line 1: it would be hidden, so it is exempt instead.
+    h.state_mut()
+        .doc_mut()
+        .editor
+        .select_range(TextPosition::new(1, 0), TextPosition::new(1, 0));
+    h.run_steps(3);
+    let folds = h.state().tabs[0].view.folds.active();
+    assert_eq!(folds.len(), 1);
+    assert_eq!(
+        (folds[0].header, folds[0].end),
+        (2, 3),
+        "only line 3 hidden"
+    );
+    // Move the caret to line 3: line 1 is hidden again, line 3 becomes exempt.
+    h.state_mut()
+        .doc_mut()
+        .editor
+        .select_range(TextPosition::new(3, 0), TextPosition::new(3, 0));
+    h.run_steps(3);
+    let folds = h.state().tabs[0].view.folds.active();
+    assert_eq!(folds.len(), 1);
+    assert_eq!(
+        (folds[0].header, folds[0].end),
+        (0, 1),
+        "only line 1 hidden"
+    );
+    assert_eq!(h.state().tabs[0].view.fold_header_for_line(3), None);
+}
+
+/// Changing the query recomputes the hidden set.
+#[test]
+fn test_find_e2e_filter_recomputes_when_query_changes() {
+    let mut h = harness();
+    find_setup(&mut h, "aa\nbb\naa\ncc", "aa");
+    h.state_mut().settings.find_filter_lines = true;
+    h.run_steps(3);
+    let folds = h.state().tabs[0].view.folds.active();
+    assert_eq!(folds.len(), 2, "aa: lines 1 and 3 hidden");
+    assert_eq!((folds[0].header, folds[0].end), (0, 1));
+    assert_eq!((folds[1].header, folds[1].end), (2, 3));
+    h.state_mut().find.query = "cc".into();
+    h.run_steps(3);
+    let folds = h.state().tabs[0].view.folds.active();
+    assert_eq!(folds.len(), 1, "cc: only lines 1..=2 hidden");
+    assert_eq!((folds[0].header, folds[0].end), (0, 2));
+}
+
+/// Turning the filter off restores the pre-filter fold state (here: no folds).
+#[test]
+fn test_find_e2e_filter_off_restores_previous_folds() {
+    let mut h = harness();
+    find_setup(&mut h, "keep\nskip\nkeep\nskip", "keep");
+    h.state_mut().settings.find_filter_lines = true;
+    h.run_steps(3);
+    assert!(!h.state().tabs[0].view.folds.active().is_empty());
+    h.state_mut().settings.find_filter_lines = false;
+    h.run_steps(3);
+    assert!(h.state().tabs[0].view.folds.active().is_empty());
+    assert!(!h.state().tabs[0].view.has_folds());
+}
+
+/// An edit above the hidden run shifts the fold ranges instead of corrupting them.
+#[test]
+fn test_find_e2e_filter_survives_an_edit_above_the_hidden_run() {
+    let mut h = harness();
+    find_setup(&mut h, "keep\nskip\nkeep\nskip", "keep");
+    h.state_mut().settings.find_filter_lines = true;
+    h.run_steps(3);
+    assert_eq!(h.state().tabs[0].view.folds.active().len(), 2);
+    // The same document edit route replace_tab uses: set_text + version bump.
+    let s = h.state_mut();
+    s.doc_mut().editor.set_text("new\nkeep\nskip\nkeep\nskip");
+    s.doc_mut().version += 1;
+    h.run_steps(3);
+    let folds = h.state().tabs[0].view.folds.active();
+    assert_eq!(folds.len(), 2);
+    assert_eq!(
+        (folds[0].header, folds[0].end),
+        (1, 2),
+        "shifted by one line"
+    );
+    assert_eq!(
+        (folds[1].header, folds[1].end),
+        (3, 4),
+        "shifted by one line"
+    );
+}
+
+/// Closing the find window restores the folds the filter had taken over.
+#[test]
+fn test_find_e2e_filter_closing_the_window_restores_folds() {
+    let mut h = harness();
+    find_setup(&mut h, "keep\nskip\nkeep\nskip", "keep");
+    h.state_mut().settings.find_filter_lines = true;
+    h.run_steps(3);
+    assert!(!h.state().tabs[0].view.folds.active().is_empty());
+    h.state_mut().find.visible = false;
+    h.run_steps(2);
+    assert!(h.state().tabs[0].view.folds.active().is_empty());
+    assert!(!h.state().tabs[0].view.has_folds());
+}
+
+/// With code folding ON, turning it OFF through the command clears every tab's
+/// folds but must not silently drop an applied line filter: the find bar
+/// re-applies the filter on the next frame.
+#[test]
+fn test_find_e2e_filter_survives_turning_code_folding_off() {
+    let mut h = harness();
+    find_setup(&mut h, "keep\nskip\nkeep", "keep");
+    // The harness default is code_folding = false; turn it ON first so the
+    // command below flips it OFF and actually reaches the clear_folds() block
+    // in actions.rs (the direct-settings route does not).
+    h.state_mut().settings.code_folding = true;
+    h.state_mut().settings.find_filter_lines = true;
+    h.state_mut().settings.find_filter_show = true;
+    h.run_steps(3);
+    assert_eq!(h.state().tabs[0].view.folds.active().len(), 1);
+    // The command route is what reaches the clear_folds() block in actions.rs.
+    h.state_mut().pending.push(C::ToggleCodeFolding);
+    h.run_steps(3);
+    assert!(
+        !h.state().settings.code_folding,
+        "the toggle went ON -> OFF"
+    );
+    let folds = h.state().tabs[0].view.folds.active();
+    assert_eq!(folds.len(), 1, "the filter was re-applied, not dropped");
+    assert_eq!((folds[0].header, folds[0].end), (0, 1));
+}
+
+// ── Group B2: selection-scope regressions (scope memory) ─────────────────────
+
+/// Replace All in selection scope forgets the remembered selection: the next
+/// Find Next falls back to the whole file instead of re-arming the scope to the
+/// replaced text.
+#[test]
+fn test_find_e2e_scope_selection_forgotten_after_replace_all() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab\nab ab", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut()
+        .doc_mut()
+        .editor
+        .select_range(TextPosition::new(0, 0), TextPosition::new(0, 5));
+    h.state_mut().find.replacement = "X".into();
+    h.state_mut().replace_all();
+    assert_eq!(text(&mut h), "X X\nab ab");
+    // Without re-selecting, the search must not stay inside the stale line-0
+    // bounds (nor re-arm them from the replaced text): it searches the whole
+    // file and finds the match on line 1.
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(1, 0),
+        "the stale line-0 bounds were forgotten"
+    );
+}
+
+/// A new user selection re-arms the remembered selection scope.
+#[test]
+fn test_find_e2e_scope_selection_new_selection_re_arms_the_scope() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab\nab ab", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut()
+        .doc_mut()
+        .editor
+        .select_range(TextPosition::new(0, 0), TextPosition::new(0, 5));
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 0)
+    );
+    // The user makes a new selection on line 1: the scope follows it.
+    h.state_mut()
+        .doc_mut()
+        .editor
+        .select_range(TextPosition::new(1, 0), TextPosition::new(1, 5));
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(1, 0)
+    );
+    assert_eq!(h.state().doc().editor.selected_text(), "ab");
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(1, 3)
+    );
+}
+
+/// The selection scope keeps advancing through many presses instead of looping
+/// on the first match.
+#[test]
+fn test_find_e2e_scope_selection_keeps_advancing_across_many_presses() {
+    let mut h = harness();
+    find_setup(&mut h, "x ab\nab\nab x", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut()
+        .doc_mut()
+        .editor
+        .select_range(TextPosition::new(1, 0), TextPosition::new(2, 4));
+    h.state_mut().settings.search_wrap_around = true;
+    for (l, c) in [(1, 0), (2, 0), (1, 0), (2, 0)] {
+        assert!(h.state_mut().find_next(false));
+        assert_eq!(
+            h.state().doc().editor.selection.start(),
+            TextPosition::new(l, c)
+        );
+    }
+}
+
+/// The selection scope survives frames with the find window closed: Find Next
+/// (F3 / menu / macro) still runs with the window closed and must not lose the
+/// remembered bounds to a per-frame reset.
+#[test]
+fn test_find_e2e_scope_selection_survives_find_next_with_window_closed() {
+    let mut h = harness();
+    find_setup(&mut h, "x ab\nab\nab x", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut()
+        .doc_mut()
+        .editor
+        .select_range(TextPosition::new(1, 0), TextPosition::new(2, 4));
+    h.state_mut().settings.search_wrap_around = true;
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(1, 0)
+    );
+    // Frames pass with the window closed; the scope must keep working.
+    h.state_mut().find.visible = false;
+    h.run_steps(3);
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(2, 0)
+    );
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(1, 0),
+        "wraps inside the selection"
+    );
+}
+
+/// Switching to another tab forgets the remembered bounds: the new tab is
+/// searched as a whole file, never with the old tab's range.
+#[test]
+fn test_find_e2e_scope_selection_forgotten_after_switching_tabs() {
+    let mut h = harness();
+    find_setup(&mut h, "ab\nab\nab", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut()
+        .doc_mut()
+        .editor
+        .select_range(TextPosition::new(0, 0), TextPosition::new(0, 4));
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 0)
+    );
+    second_tab(&mut h, "ab\nab\nab\nab");
+    h.state_mut().activate(1);
+    // The staleness drop runs inside find_next itself (document id check), so
+    // no frame is needed.
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 0),
+        "tab 1 searched as a whole file"
+    );
+    // A further press leaves the old bounds' line 0: they were not applied.
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(1, 0)
+    );
+}
+
+/// An edit to the document forgets the remembered bounds: the next Find Next
+/// searches the whole new document instead of the stale range.
+#[test]
+fn test_find_e2e_scope_selection_forgotten_after_an_edit() {
+    let mut h = harness();
+    find_setup(&mut h, "zz\nab ab\nend", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut()
+        .doc_mut()
+        .editor
+        .select_range(TextPosition::new(1, 0), TextPosition::new(1, 5));
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(1, 0)
+    );
+    let s = h.state_mut();
+    s.doc_mut().editor.set_text("new\nnew\nab ab\nend");
+    s.doc_mut().version += 1;
+    h.run_steps(2);
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(2, 0),
+        "the first match in the whole new document, not the stale bounds"
+    );
+}
+
+/// A block selection made after a remembered scope drops that scope: the next
+/// Find Next searches the whole file instead of staying in the remembered range.
+#[test]
+fn test_find_e2e_scope_selection_block_selection_is_no_scope() {
+    let mut h = harness();
+    // Matches on lines 0, 1 and 3; the remembered scope below covers lines 0-1.
+    find_setup(&mut h, "ab cd\nab\nzz\nab", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut()
+        .doc_mut()
+        .editor
+        .select_range(TextPosition::new(0, 0), TextPosition::new(1, 2));
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 0),
+        "a scope is now remembered for lines 0-1"
+    );
+    // Make a block selection over column 0 of lines 0-2 (line 2 has no match,
+    // so the caret sits past every match of the remembered lines 0-1 and the
+    // whole-file search can only land on line 3).
+    let s = h.state_mut();
+    s.doc_mut()
+        .editor
+        .select_range(TextPosition::new(0, 0), TextPosition::new(0, 0));
+    s.doc_mut()
+        .editor
+        .update_block_selection(TextPosition::new(2, 0), 0);
+    assert!(
+        h.state().doc().editor.selection.is_block(),
+        "precondition: the selection is a block"
+    );
+    h.state_mut().settings.search_wrap_around = true;
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(3, 0),
+        "the dropped scope no longer confines the search to lines 0-1"
+    );
+}
+
+// ── Group E: replace once ────────────────────────────────────────────────────
+
+/// Replace Once replaces the selected match and selects the next one.
+#[test]
+fn test_find_e2e_replace_once_replaces_selection_and_moves_to_next() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab ab", "ab");
+    h.state_mut().find.replacement = "X".into();
+    assert!(h.state_mut().find_next(false));
+    h.state_mut().replace_once();
+    assert_eq!(text(&mut h), "X ab ab");
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 2),
+        "the next match is selected"
+    );
+    assert_eq!(h.state().doc().editor.selected_text(), "ab");
+}
+
+/// Replace Once with a non-whole-match selection changes nothing and finds the
+/// next whole match instead.
+#[test]
+fn test_find_e2e_replace_once_skips_when_selection_is_not_a_whole_match() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab ab", "ab");
+    h.state_mut().find.replacement = "X".into();
+    h.state_mut()
+        .doc_mut()
+        .editor
+        .select_range(TextPosition::new(0, 1), TextPosition::new(0, 4));
+    h.state_mut().replace_once();
+    assert_eq!(text(&mut h), "ab ab ab", "nothing replaced");
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 6),
+        "the next whole match is selected"
+    );
+}
+
+/// Replace Once does nothing on a read-only document.
+#[test]
+fn test_find_e2e_replace_once_does_nothing_on_read_only() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab", "ab");
+    h.state_mut().find.replacement = "X".into();
+    assert!(h.state_mut().find_next(false));
+    h.state_mut().tabs[0].doc.read_only = true;
+    h.state_mut().replace_once();
+    assert_eq!(text(&mut h), "ab ab");
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 0)
+    );
+    assert_eq!(
+        h.state().doc().editor.selection.end(),
+        TextPosition::new(0, 2)
+    );
+}
