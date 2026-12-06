@@ -43,6 +43,14 @@ impl SearchOptions {
             flavor: RegexFlavor::default(),
         }
     }
+
+    /// Same options with another dialect (`SearchOptions::new(a, b, c).with_flavor(...)`).
+    /// The app layer adopts this in its own change; unused there for now.
+    #[allow(dead_code)]
+    pub const fn with_flavor(mut self, flavor: RegexFlavor) -> Self {
+        self.flavor = flavor;
+        self
+    }
 }
 
 /// Why a search could not run. The core reports only the kind of failure; the app
@@ -176,14 +184,46 @@ impl SearchRegex {
         }
     }
 
-    /// Replaces every match in `text`, empty matches included, and returns the new text
-    /// with the number of replacements. The replacement codes follow the dialect:
-    /// UltraEdit `^1`/`^t`…, Unix `\1`…, Perl `$1`…; without regex the text is literal.
+    /// The number of non-empty matches in `text`, without collecting a Vec of spans.
+    pub fn count_non_empty(&self, text: &str) -> usize {
+        match self {
+            Self::Re(re) => re.find_iter(text).filter(|m| m.start() != m.end()).count(),
+            Self::Fancy(re) => re
+                .find_iter(text)
+                .filter_map(Result::ok)
+                .filter(|m| m.start() != m.end())
+                .count(),
+        }
+    }
+
+    /// Non-empty matches as `(start column, end column)` character positions, in order.
+    /// The byte spans are converted incrementally, each byte visited once, so this stays
+    /// O(n) in the line length instead of rescanning the prefix for every match.
+    pub fn char_spans(&self, line: &str) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        let mut col = 0usize;
+        let mut byte = 0usize;
+        for (s, e) in self.match_spans(line) {
+            col += line[byte..s].chars().count();
+            let start_col = col;
+            col += line[s..e].chars().count();
+            out.push((start_col, col));
+            byte = e;
+        }
+        out
+    }
+
+    /// Replaces every match in `text` and returns the new text with the number of
+    /// replacements. The replacement codes follow the dialect: UltraEdit `^1`/`^t`…,
+    /// Unix `\1`…, Perl `$1`…; without regex the text is literal. Empty-match semantics
+    /// differ by engine and are pinned by `test_replace_all_pins_each_engines_empty_match_semantics`:
+    /// the Re engine's iterator replaces empty matches (except one immediately after a
+    /// previous match's end), while the Fancy engine skips every empty match.
     pub fn replace_all(&self, text: &str, rep: &str, options: &SearchOptions) -> (String, usize) {
-        let mut count = 0;
         if !options.use_regex {
             match self {
                 Self::Re(re) => {
+                    let mut count = 0;
                     let out = re.replace_all(text, |_: &Captures<'_>| {
                         count += 1;
                         rep.to_string()
@@ -191,45 +231,27 @@ impl SearchRegex {
                     (out.into_owned(), count)
                 }
                 Self::Fancy(re) => {
-                    let mut out = String::with_capacity(text.len());
-                    let mut last = 0usize;
-                    for m in re.find_iter(text).filter_map(Result::ok) {
-                        out.push_str(&text[last..m.start()]);
-                        out.push_str(rep);
-                        last = m.end();
-                        count += 1;
-                    }
-                    out.push_str(&text[last..]);
-                    (out, count)
+                    let segments = re
+                        .find_iter(text)
+                        .filter_map(Result::ok)
+                        .filter(|m| m.start() != m.end())
+                        .map(|m| (m.start(), m.end(), rep.to_string()))
+                        .collect();
+                    splice(text, segments)
                 }
             }
         } else {
             let rep = replacement_for(rep, options);
             match self {
                 Self::Re(re) => {
+                    let mut count = 0;
                     let out = re.replace_all(text, |caps: &Captures<'_>| {
                         count += 1;
                         RegexCaptures::Re(caps).expand(&rep)
                     });
                     (out.into_owned(), count)
                 }
-                Self::Fancy(re) => {
-                    let mut out = String::with_capacity(text.len());
-                    let mut last = 0usize;
-                    for cap in re.captures_iter(text) {
-                        let Ok(cap) = cap else { continue };
-                        let caps = RegexCaptures::Fancy(&cap);
-                        let Some((s, e)) = caps.full() else {
-                            continue;
-                        };
-                        out.push_str(&text[last..s]);
-                        out.push_str(&caps.expand(&rep));
-                        last = e;
-                        count += 1;
-                    }
-                    out.push_str(&text[last..]);
-                    (out, count)
-                }
+                Self::Fancy(_) => splice(text, self.expanded_matches(text, &rep)),
             }
         }
     }
@@ -606,8 +628,17 @@ pub fn pattern_may_span_lines(query: &str, use_regex: bool, flavor: RegexFlavor)
             return true;
         }
     }
-    if use_regex && flavor == RegexFlavor::Unix && query.contains(r"\p") {
-        return true;
+    // Unix `\p` may span lines, but `\p{` (a `{` right after) is the regex crate's Unicode
+    // property syntax; like translate_unix_pattern, such patterns stay line-oriented.
+    if use_regex && flavor == RegexFlavor::Unix {
+        let b = query.as_bytes();
+        let mut i = 0usize;
+        while i + 1 < b.len() {
+            if b[i] == b'\\' && b[i + 1] == b'p' && b.get(i + 2) != Some(&b'{') {
+                return true;
+            }
+            i += 1;
+        }
     }
     // `n` right after a backslash that is not itself escaped
     use_regex
@@ -623,14 +654,6 @@ pub fn pattern_may_span_lines(query: &str, use_regex: bool, flavor: RegexFlavor)
                     % 2
                     == 0
         })
-}
-
-/// One line's non-empty matches as `(start column, end column)`, counted in characters.
-fn line_spans(line: &str, re: &SearchRegex) -> Vec<(usize, usize)> {
-    re.match_spans(line)
-        .into_iter()
-        .map(|(s, e)| (line[..s].chars().count(), line[..e].chars().count()))
-        .collect()
 }
 
 /// 在行陣列中尋找下一個（或上一個）符合的位置（逐行比對，不跨行）。
@@ -657,7 +680,8 @@ pub fn find_in_lines(
     if !backward {
         for li in from.line..n {
             let min_col = if li == from.line { from.col } else { 0 };
-            if let Some(span) = line_spans(&ed.lines[li], re)
+            if let Some(span) = re
+                .char_spans(&ed.lines[li])
                 .into_iter()
                 .find(|&(s, _)| s >= min_col)
             {
@@ -666,7 +690,7 @@ pub fn find_in_lines(
         }
         if wrap {
             for li in 0..=last {
-                if let Some(span) = line_spans(&ed.lines[li], re).into_iter().next() {
+                if let Some(span) = re.char_spans(&ed.lines[li]).into_iter().next() {
                     return found(li, span);
                 }
             }
@@ -679,7 +703,8 @@ pub fn find_in_lines(
                 usize::MAX
             };
             // The regex engine cannot walk its matches backwards: keep the last one before the caret.
-            if let Some(span) = line_spans(&ed.lines[li], re)
+            if let Some(span) = re
+                .char_spans(&ed.lines[li])
                 .into_iter()
                 .filter(|&(_, e)| e <= max_col)
                 .last()
@@ -689,7 +714,7 @@ pub fn find_in_lines(
         }
         if wrap {
             for li in (last..n).rev() {
-                if let Some(span) = line_spans(&ed.lines[li], re).into_iter().last() {
+                if let Some(span) = re.char_spans(&ed.lines[li]).into_iter().last() {
                     return found(li, span);
                 }
             }
@@ -700,10 +725,7 @@ pub fn find_in_lines(
 
 /// Matches per line for the live count; summing gives the document total.
 pub fn count_matches_per_line(lines: &[String], re: &SearchRegex) -> Vec<usize> {
-    lines
-        .iter()
-        .map(|line| re.match_spans(line).len())
-        .collect()
+    lines.iter().map(|line| re.count_non_empty(line)).collect()
 }
 
 /// Which match (1-based) the selection covers exactly, if any. `counts` holds one entry per
@@ -779,7 +801,7 @@ impl JoinedText {
 }
 
 /// Non-empty matches of a cross-line pattern in the joined text, as byte ranges in
-/// document order.
+/// document order. Alias of [`SearchRegex::match_spans`], named for the joined-text path.
 pub fn text_match_spans(re: &SearchRegex, text: &str) -> Vec<(usize, usize)> {
     re.match_spans(text)
 }
@@ -826,8 +848,25 @@ pub fn span_index(spans: &[(usize, usize)], start: usize, end: usize) -> Option<
     spans.binary_search(&(start, end)).ok()
 }
 
-/// Replaces every match in `text`, empty matches included, and returns the new text with
-/// the number of replacements. Replacement codes follow the dialect ([`replacement_for`]).
+/// Splices replacement segments into `text`: the untouched text before each match, then
+/// its segment, then the tail. Returns the new text and the number of replacements.
+fn splice(text: &str, segments: Vec<(usize, usize, String)>) -> (String, usize) {
+    let count = segments.len();
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0usize;
+    for (s, e, seg) in segments {
+        out.push_str(&text[last..s]);
+        out.push_str(&seg);
+        last = e;
+    }
+    out.push_str(&text[last..]);
+    (out, count)
+}
+
+/// Replaces every match in `text` and returns the new text with the number of
+/// replacements. Replacement codes follow the dialect ([`replacement_for`]). Alias of
+/// [`SearchRegex::replace_all`]; kept as a free function for call-site symmetry with the
+/// other public replace entry points.
 pub fn replace_in_text(
     text: &str,
     re: &SearchRegex,
@@ -900,11 +939,7 @@ pub fn replace_all_multiline(
     let joined = JoinedText::new(&ed.lines);
     let text = joined.text.as_str();
     let starts = &joined.line_starts;
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0usize;
-    let mut count = 0usize;
-    // Each replacement: (first line, old line count, new line count), in document order
-    let mut spans: Vec<(usize, usize, usize)> = Vec::new();
+    // Regex or literal mode generates its segments first; the splice below joins them.
     let segments = if options.use_regex {
         re.expanded_matches(text, &replacement_for(rep, options))
     } else {
@@ -913,21 +948,28 @@ pub fn replace_all_multiline(
             .map(|(s, e)| (s, e, rep.to_string()))
             .collect::<Vec<_>>()
     };
-    for (m_start, m_end, seg) in segments {
-        let mut seg = seg;
-        if seg.contains('\r') {
-            seg = seg.replace("\r\n", "\n").replace('\r', "\n");
-        }
-        let old_lines = 1 + text[m_start..m_end].matches('\n').count();
+    // Segments are CR-normalized before splicing so `\r` acts as a line break instead of
+    // pairing with the following `\n` into a CRLF sequence.
+    let segments: Vec<(usize, usize, String)> = segments
+        .into_iter()
+        .map(|(s, e, seg)| {
+            let seg = if seg.contains('\r') {
+                seg.replace("\r\n", "\n").replace('\r', "\n")
+            } else {
+                seg
+            };
+            (s, e, seg)
+        })
+        .collect();
+    // Each replacement: (first line, old line count, new line count), in document order
+    let mut spans: Vec<(usize, usize, usize)> = Vec::new();
+    for (m_start, m_end, seg) in &segments {
+        let old_lines = 1 + text[*m_start..*m_end].matches('\n').count();
         let new_lines = 1 + seg.matches('\n').count();
-        let at_line = starts.partition_point(|&s| s <= m_start).saturating_sub(1);
+        let at_line = starts.partition_point(|&s| s <= *m_start).saturating_sub(1);
         spans.push((at_line, old_lines, new_lines));
-        out.push_str(&text[last..m_start]);
-        out.push_str(&seg);
-        last = m_end;
-        count += 1;
     }
-    out.push_str(&text[last..]);
+    let (out, count) = splice(text, segments);
     let mut new_lines = Vec::new();
     push_split_lines(&mut new_lines, &out);
     // Bookmarks after a replacement shift by its net line change; a bookmark inside a
@@ -975,6 +1017,102 @@ mod tests {
         opts.flavor = flavor;
         opts
     }
+    #[test]
+    fn test_replace_all_pins_each_engines_empty_match_semantics() {
+        // Pins the current Replace All empty-match semantics per engine: the Unix/Re engine
+        // includes empty matches, while Perl and UltraEdit go through the Fancy engine and
+        // exclude them. This round only pins the tests; the semantics stay untouched.
+        let (text, n) = replace_in_text(
+            "ac",
+            &compile_flavor("a|b*", RegexFlavor::Unix),
+            "-",
+            &rep_options(RegexFlavor::Unix),
+        );
+        // "a" and the empty match at position 2 each become a "-"; the regex crate's
+        // find_iter does not produce another empty match right after the previous match's
+        // end, so the empty match at position 1 is skipped.
+        assert_eq!((text.as_str(), n), ("-c-", 2));
+        let (text, n) = replace_in_text(
+            "ac",
+            &compile_flavor("a|b*", RegexFlavor::Perl),
+            "-",
+            &rep_options(RegexFlavor::Perl),
+        );
+        // Only the non-empty match "a" counts; the empty matches of `b*` are skipped.
+        assert_eq!((text.as_str(), n), ("-c", 1));
+        // The UE dialect translates `|` as literal text and `*` as `.*`, so "ac" does not
+        // match: this case pins the translation, not the empty-match skipping.
+        let (text, n) = replace_in_text(
+            "ac",
+            &compile_flavor("a|b*", RegexFlavor::UltraEdit),
+            "-",
+            &rep_options(RegexFlavor::UltraEdit),
+        );
+        assert_eq!((text.as_str(), n), ("ac", 0));
+    }
+
+    #[test]
+    fn test_char_spans_matches_line_spans_for_cjk() {
+        // Byte spans converted incrementally to character columns: 中/文 each take 3 bytes
+        // but 1 column, and the empty matches of `x*` are skipped.
+        let re = compile("ab|x*", true);
+        assert_eq!(re.char_spans("中ab文ab"), vec![(1, 3), (4, 6)]);
+        assert_eq!(re.char_spans("abc"), vec![(0, 2)]);
+        assert_eq!(re.char_spans("中文"), Vec::new());
+        // A 4-byte emoji also counts as one column.
+        let re = compile("ab", false);
+        assert_eq!(re.char_spans("😀ab"), vec![(1, 3)]);
+    }
+
+    #[test]
+    fn test_count_non_empty_skips_empty_matches() {
+        // `x*` only produces empty matches: the count is 0 without allocating a Vec.
+        let re = compile("x*", true);
+        assert_eq!(re.count_non_empty("ab"), 0);
+        assert_eq!(re.count_non_empty("中文"), 0);
+        // The empty branch of `a|` is not counted; only the 3 non-empty "a"s count.
+        let re = compile("a|", true);
+        assert_eq!(re.count_non_empty("banana"), 3);
+        // The Fancy engine skips empty matches too.
+        let re = compile_flavor(r"\B", RegexFlavor::Perl);
+        assert_eq!(re.count_non_empty("ab"), 0);
+    }
+
+    #[test]
+    fn test_pattern_may_span_lines_keeps_unicode_properties_line_oriented() {
+        // `\p{L}` is Unicode property syntax and needs no line joining: routing it through
+        // a whole-document JoinedText copy would be wrong.
+        assert!(!pattern_may_span_lines(r"\p{L}+", true, RegexFlavor::Unix));
+        // The UE Unix legacy `\p` (not followed by `{`) means CR/LF and still spans lines.
+        assert!(pattern_may_span_lines(r"a\pb", true, RegexFlavor::Unix));
+        // Edge cases pinned as current behavior.
+        assert!(pattern_may_span_lines(r"\p", true, RegexFlavor::Unix));
+        assert!(!pattern_may_span_lines(r"\P{L}", true, RegexFlavor::Unix));
+        assert!(pattern_may_span_lines(r"\p {L}", true, RegexFlavor::Unix));
+        assert!(pattern_may_span_lines(r"\\p", true, RegexFlavor::Unix));
+    }
+
+    #[test]
+    fn test_with_flavor_sets_flavor_and_keeps_new_defaults() {
+        // SearchOptions::new keeps the default dialect (Unix).
+        let opts = SearchOptions::new(true, false, true);
+        assert_eq!(opts.flavor, RegexFlavor::default());
+        assert_eq!(opts.flavor, RegexFlavor::Unix);
+        // with_flavor changes only the dialect, leaving the other options alone.
+        let perl = opts.with_flavor(RegexFlavor::Perl);
+        assert_eq!(perl.flavor, RegexFlavor::Perl);
+        assert_eq!(
+            (perl.match_case, perl.whole_word, perl.use_regex),
+            (true, false, true)
+        );
+        let ue = SearchOptions::new(false, true, false).with_flavor(RegexFlavor::UltraEdit);
+        assert_eq!(ue.flavor, RegexFlavor::UltraEdit);
+        assert_eq!(
+            (ue.match_case, ue.whole_word, ue.use_regex),
+            (false, true, false)
+        );
+    }
+
     #[test]
     fn test_options_case_whole_word_and_regex() {
         let lines = vec![
@@ -1644,6 +1782,25 @@ mod tests {
         // Each match counts on the line where it starts.
         assert_eq!(spans_per_line(&joined, &spans), vec![1, 0, 1]);
         assert_eq!(span_index(&spans, 4, 5), Some(1));
+    }
+
+    #[test]
+    fn test_replace_all_multiline_normalizes_segment_cr_before_splicing() {
+        // Replacement segments are CR-normalized before splicing: `\r` must act as a line
+        // break, not join with the following `\n` into a CRLF pair.
+        let mut ed = EditorState::from_text("x\ny\nz");
+        ed.bookmarks.insert(2);
+        assert_eq!(
+            replace_all_multiline(
+                &mut ed,
+                &compile(r"x\ny", true),
+                r"\r",
+                &rep_options(RegexFlavor::Unix)
+            ),
+            1
+        );
+        assert_eq!(ed.lines, vec!["", "", "z"]);
+        assert_eq!(ed.bookmarks.iter().copied().collect::<Vec<_>>(), vec![2]);
     }
 
     #[test]
