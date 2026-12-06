@@ -118,7 +118,14 @@ impl ViewState {
     /// Refresh detection and the display map for this frame; unfolds the caret's
     /// block so the caret can never live inside a hidden row.
     pub fn refresh_folds(&mut self, doc: &Document, settings: &Settings) {
-        if !settings.code_folding || doc.hex_only || doc.mode != crate::core::model::EditMode::Text
+        // The find "filter lines" feature takes the folds over on its own; it keeps
+        // working even when code folding is switched off (its runs are managed by
+        // the find bar, so syntax detection is skipped and the caret unfold below
+        // only touches non-filter folds).
+        let filtering = self.folds.filter.is_some();
+        if (!settings.code_folding && !filtering)
+            || doc.hex_only
+            || doc.mode != crate::core::model::EditMode::Text
         {
             if self.folds.is_empty() {
                 self.fold_map = None;
@@ -126,6 +133,24 @@ impl ViewState {
             }
             self.folds.clear();
             self.fold_map = None;
+            return;
+        }
+        if !settings.code_folding {
+            // Filter-only mode: no syntax detection, but the map stays in sync and
+            // the caret's block is unfolded only when it is not a filter run
+            // (unfolding a filter run there would desync `filter.runs` and `active`).
+            self.folds.clamp(doc.editor.lines.len());
+            if let Some(range) = self.folds.header_of(doc.editor.selection.head.line) {
+                let is_filter_run = self
+                    .folds
+                    .filter
+                    .as_ref()
+                    .is_some_and(|f| f.runs.iter().any(|r| r.header == range.header));
+                if !is_filter_run {
+                    self.folds.unfold_at(range.header);
+                }
+            }
+            self.rebuild_fold_map(&doc.editor);
             return;
         }
         self.folds

@@ -48,6 +48,15 @@ pub struct FindBar {
     /// 「過濾行」已套用的狀態：(分頁索引, counts_key, Show 方向, 光標行)。
     /// key 變化（含移動游標）即重算；關閉過濾／關閉視窗時還原該分頁的摺疊狀態。
     pub(crate) filter_applied: Option<(usize, u64, bool, usize)>,
+    /// The selection the user made when "Selected text" scope began being used,
+    /// tagged with the document id and version it was made in: a new user
+    /// selection re-arms the scope, and any document change (an edit bumps the
+    /// version; another tab has another id) forgets it so a stale range is
+    /// never applied.
+    pub(crate) selection_scope: Option<(u64, u64, TextPosition, TextPosition)>,
+    /// The match last selected by a search in the "Selected text" scope, so a
+    /// selection equal to it does not count as a new user selection.
+    pub(crate) selection_scope_last_match: Option<(TextPosition, TextPosition)>,
     /// 搜尋／取代歷史下拉是否展開
     pub history_open: bool,
     pub replace_history_open: bool,
@@ -668,16 +677,81 @@ impl App {
         }
     }
 
+    /// Bounds of the "Selected text" scope: remembers the user's selection when
+    /// the scope starts being used (`select_found` replaces the selection with
+    /// the found match, so the bounds must be kept separately). A new, different
+    /// user selection re-arms it. The memory is tagged with the document id and
+    /// version: after any edit or tab switch the scope is forgotten and the user
+    /// re-selects to search in a selection again. Returns `None` when no usable
+    /// scope is remembered (no selection, block selection, or a stale entry).
+    fn selection_scope_bounds(&mut self) -> Option<(TextPosition, TextPosition)> {
+        let doc_id = self.doc().id;
+        let doc_version = self.doc().version;
+        // Staleness first: an entry from another document or an older version
+        // (any edit bumps the version) must never be applied.
+        if let Some((id, ver, _, _)) = self.find.selection_scope {
+            if (id, ver) != (doc_id, doc_version) {
+                self.find.selection_scope = None;
+                self.find.selection_scope_last_match = None;
+            }
+        }
+        let sel = self.doc().editor.selection;
+        if sel.is_block() {
+            // A block (column) selection is not a usable scope (replace_all
+            // rejects it too): drop the memory and search the whole file.
+            self.find.selection_scope = None;
+            self.find.selection_scope_last_match = None;
+            return None;
+        }
+        let current = if sel.is_empty() {
+            None
+        } else {
+            Some((sel.start(), sel.end()))
+        };
+        // A fresh, different user selection re-arms the remembered scope.
+        if let Some(c) = current {
+            let remembered = self.find.selection_scope.map(|(_, _, s, e)| (s, e));
+            if self.find.selection_scope_last_match != Some(c) && remembered != Some(c) {
+                self.find.selection_scope = Some((doc_id, doc_version, c.0, c.1));
+                self.find.selection_scope_last_match = None;
+            }
+        }
+        let mut bounds = self.find.selection_scope.map(|(_, _, s, e)| (s, e));
+        if let Some((s, e)) = bounds {
+            // Second guard: the entry fits the current line count.
+            let line_count = self.doc().editor.lines.len();
+            if s.line >= line_count || e.line >= line_count {
+                self.find.selection_scope = None;
+                self.find.selection_scope_last_match = None;
+                bounds = None;
+            }
+        }
+        bounds
+    }
+
+    /// After a replacement made in Selection scope: forget the remembered
+    /// bounds. The replacement rewrote the text inside the range, and the live
+    /// selection now covers the program-selected replacement result; recording
+    /// it as "the last thing we selected" keeps the next Find Next from
+    /// re-arming the scope to it, so the search falls back to the whole file
+    /// until the user makes a new selection.
+    fn forget_selection_scope_after_replace(&mut self) {
+        let sel = self.doc().editor.selection;
+        if !sel.is_empty() && !sel.is_block() {
+            self.find.selection_scope_last_match = Some((sel.start(), sel.end()));
+        }
+        self.find.selection_scope = None;
+    }
+
     /// 「選定文字」範圍的查找：只接受完全落在選區內的匹配；`wrap` 只在選區內循環
     fn find_next_in_selection(
         &self,
         re: &SearchRegex,
+        (s0, e0): (TextPosition, TextPosition),
         from: TextPosition,
         backward: bool,
         wrap: bool,
     ) -> Option<(TextPosition, TextPosition)> {
-        let sel = self.doc().editor.selection;
-        let (s0, e0) = (sel.start(), sel.end());
         let inside = |m: (TextPosition, TextPosition)| m.0 >= s0 && m.1 <= e0;
         let run = |mut cur: TextPosition| -> Option<(TextPosition, TextPosition)> {
             loop {
@@ -703,18 +777,18 @@ impl App {
         None
     }
 
-    /// 「所有打開文件」範圍的查找：從當前文件開始依分頁順序找完一圈（文字模式文件）；
-    /// `wrap` 時最後回到當前文件從頭再找一次。找到其他文件時切換到該分頁。
-    fn find_next_in_open_files(&mut self, re: &SearchRegex, backward: bool, wrap: bool) -> bool {
-        let from = {
-            let sel = self.doc().editor.selection;
-            if backward { sel.start() } else { sel.end() }
-        };
-        // 當前文件先找（不回繞）
-        if let Some(m) = search::find_in_lines(&self.doc().editor, re, from, backward, false) {
-            self.select_found(m, backward, from);
-            return true;
-        }
+    /// Scan the other text-mode tabs in tab order (no wrap). Forward starts at
+    /// each tab's own caret with `from_caret`, or at the document start
+    /// otherwise; backward always starts at the end of the tab's document (a
+    /// never-visited tab's caret sits at (0,0), so searching backward from the
+    /// caret would miss every match in it). On a hit: activate the tab, select
+    /// the match, report it in the status bar and return the tab index.
+    fn find_in_other_tabs(
+        &mut self,
+        re: &SearchRegex,
+        backward: bool,
+        from_caret: bool,
+    ) -> Option<usize> {
         let active = self.active;
         let n = self.tabs.len();
         // 依分頁順序找其他文字模式文件（不回繞）；找到即切換過去
@@ -730,8 +804,13 @@ impl App {
             let found = {
                 let tab = &self.tabs[ti];
                 (tab.doc.mode == EditMode::Text).then(|| {
-                    let sel = tab.doc.editor.selection;
-                    let start = if backward { sel.end() } else { sel.start() };
+                    let start = if backward {
+                        TextPosition::new(usize::MAX, usize::MAX)
+                    } else if from_caret {
+                        tab.doc.editor.selection.start()
+                    } else {
+                        TextPosition::default()
+                    };
                     search::find_in_lines(&tab.doc.editor, re, start, backward, false)
                 })
             };
@@ -740,10 +819,34 @@ impl App {
                 self.select_found(m, backward, m.0);
                 let q = self.tabs[ti].doc.display_name();
                 self.set_status(self.tf("find.found_in_file", "在「{q}」找到", None, Some(&q)));
-                return true;
+                return Some(ti);
             }
         }
-        // wrap：回到當前文件從頭再找一次
+        None
+    }
+
+    /// "All open files" scope search: start at the current file, then walk the
+    /// tab order through the text-mode tabs; with `wrap` the current file is
+    /// rescanned from its other end and, for forward search only, the other
+    /// tabs are rescanned from their starts too (backward already scanned every
+    /// other tab from its end above). A hit in another file switches to that tab.
+    fn find_next_in_open_files(&mut self, re: &SearchRegex, backward: bool, wrap: bool) -> bool {
+        let from = {
+            let sel = self.doc().editor.selection;
+            if backward { sel.start() } else { sel.end() }
+        };
+        // 當前文件先找（不回繞）
+        if let Some(m) = search::find_in_lines(&self.doc().editor, re, from, backward, false) {
+            self.select_found(m, backward, from);
+            return true;
+        }
+        // Scan the other text-mode tabs in tab order (no wrap here); switch to
+        // the first hit.
+        if self.find_in_other_tabs(re, backward, true).is_some() {
+            return true;
+        }
+        // wrap: rescan the current file from its other end; forward also
+        // rescans the other tabs from their starts (backward skips this pass).
         if wrap {
             let start = if backward {
                 TextPosition::new(usize::MAX, usize::MAX)
@@ -752,6 +855,11 @@ impl App {
             };
             if let Some(m) = search::find_in_lines(&self.doc().editor, re, start, backward, false) {
                 self.select_found(m, backward, start);
+                return true;
+            }
+            // Backward already scanned every other tab from its end above, so
+            // the edge pass only adds anything for forward search.
+            if !backward && self.find_in_other_tabs(re, backward, false).is_some() {
                 return true;
             }
         }
@@ -775,6 +883,10 @@ impl App {
             doc.editor.select_range(s, e);
         }
         self.tab_mut().view.ensure_visible = true;
+        // Only the "Selected text" scope needs to remember the last selected match.
+        if self.effective_scope() == SearchScope::Selection {
+            self.find.selection_scope_last_match = Some(m);
+        }
         let wrapped = if backward { s > from } else { s < from };
         self.find.info = Some(if wrapped {
             self.t("find.wrapped", "已從另一端繼續搜尋").to_string()
@@ -884,13 +996,20 @@ impl App {
             self.macros.record(step);
         }
         let wrap = self.settings.search_wrap_around;
+        // Leaving the "Selected text" scope drops the remembered bounds.
+        if self.effective_scope() != SearchScope::Selection {
+            self.find.selection_scope = None;
+            self.find.selection_scope_last_match = None;
+        }
         if self.doc().mode == EditMode::Hex {
             return self.find_bytes(backward, wrap);
         }
-        // 「選定文字」範圍：只在選區內查找（不支援跨行匹配與十六進位；選區為空時整份查找）
+        // "Selected text" scope: search only inside the remembered bounds (no
+        // cross-line matching or hex); with no usable scope remembered (no
+        // selection, a block selection, or the document changed) fall back to
+        // the whole file.
         if self.effective_scope() == SearchScope::Selection {
-            let sel = self.doc().editor.selection;
-            if !sel.is_empty() && !sel.is_block() {
+            if let Some((s0, e0)) = self.selection_scope_bounds() {
                 let re = match self.text_regex() {
                     Ok(r) => r,
                     Err(e) => {
@@ -906,11 +1025,11 @@ impl App {
                 };
                 // 起點夾進選區內（游標可能已停在選區外）
                 let from = if backward {
-                    caret.min(sel.end())
+                    caret.min(e0)
                 } else {
-                    caret.max(sel.start())
+                    caret.max(s0)
                 };
-                return match self.find_next_in_selection(&re, from, backward, wrap) {
+                return match self.find_next_in_selection(&re, (s0, e0), from, backward, wrap) {
                     Some(m) => {
                         self.select_found(m, backward, from);
                         true
@@ -991,6 +1110,12 @@ impl App {
                     doc.editor.select_range(s, e);
                 }
                 self.tab_mut().view.ensure_visible = true;
+                // This whole-file path does not go through `select_found`;
+                // record the match so the Selection scope recognizes it as the
+                // last selected match instead of a fresh user selection.
+                if self.effective_scope() == SearchScope::Selection {
+                    self.find.selection_scope_last_match = Some((s, e));
+                }
                 let wrapped = if backward { s > from } else { s < from };
                 self.find.info = Some(if wrapped {
                     self.t("find.wrapped", "已從另一端繼續搜尋").to_string()
@@ -1274,6 +1399,12 @@ impl App {
         if let Some(new_text) = new_text {
             let hint = doc.selection_hint();
             doc.edit(EditKind::Other, hint, |ed| ed.insert_text(&new_text));
+            // Selection scope: the selection now covers the replacement result,
+            // so forget the remembered scope and let the next search fall back
+            // to the whole file.
+            if self.effective_scope() == SearchScope::Selection {
+                self.forget_selection_scope_after_replace();
+            }
         }
         self.find_next(false);
     }
@@ -1296,6 +1427,16 @@ impl App {
             rep.clone(),
         );
         let scope = self.effective_scope();
+        // Leaving the "Selected text" scope drops the remembered bounds; inside
+        // the scope, take the remembered bounds (an earlier search may have
+        // replaced the selection with a match).
+        let sel_bounds = if scope == SearchScope::Selection {
+            self.selection_scope_bounds()
+        } else {
+            self.find.selection_scope = None;
+            self.find.selection_scope_last_match = None;
+            None
+        };
         if self.macros.recording {
             // 巨集只記錄「選定文字」；「所有打開文件」重播時退回當前文件
             self.macros.record(super::macros::MacroStep::ReplaceAll {
@@ -1366,7 +1507,13 @@ impl App {
                 search::replace_all_multiline(ed, &re, &rep, &opts)
             })
         } else if in_sel {
-            // 只取代選取範圍：對選取文字整段處理，以 insert_text 維護書籤
+            // Replace only inside the selection: process the selected text as a
+            // whole, using insert_text to keep the bookmarks;
+            // Re-select the remembered range first (simple and correct: keeps
+            // the existing selected_text limits).
+            if let Some((s0, e0)) = sel_bounds {
+                doc.editor.select_range(s0, e0);
+            }
             let text = doc.editor.selected_text();
             let (new_text, n) = search::replace_in_text(&text, &re, &rep, &opts);
             if n > 0 {
@@ -1381,6 +1528,11 @@ impl App {
                 search::replace_all_lines(ed, &re, &rep, &opts, all)
             })
         };
+        // After a Selection-scope replacement forget the remembered bounds
+        // (whether or not anything was replaced).
+        if in_sel {
+            self.forget_selection_scope_after_replace();
+        }
         let msg = self.tf("find.replaced", "已取代 {n} 處", Some(count), None);
         self.find.info = Some(msg.clone());
         self.set_status(msg);

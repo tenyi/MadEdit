@@ -1099,6 +1099,10 @@ impl App {
                     for tab in &mut self.tabs {
                         tab.view.clear_folds();
                     }
+                    // clear_folds also dropped the filter runs; reset the find
+                    // bar's filter state so the filter is re-applied next frame
+                    // instead of silently disappearing.
+                    self.find.filter_applied = None;
                 }
             }
             C::FoldToggle => self.fold_toggle(),
