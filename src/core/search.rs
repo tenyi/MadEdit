@@ -43,14 +43,6 @@ impl SearchOptions {
             flavor: RegexFlavor::default(),
         }
     }
-
-    /// Same options with another dialect (`SearchOptions::new(a, b, c).with_flavor(...)`).
-    /// The app layer adopts this in its own change; unused there for now.
-    #[allow(dead_code)]
-    pub const fn with_flavor(mut self, flavor: RegexFlavor) -> Self {
-        self.flavor = flavor;
-        self
-    }
 }
 
 /// Why a search could not run. The core reports only the kind of failure; the app
@@ -1040,11 +1032,11 @@ mod tests {
         );
         // Only the non-empty match "a" counts; the empty matches of `b*` are skipped.
         assert_eq!((text.as_str(), n), ("-c", 1));
-        // The UE dialect translates `|` as literal text and `*` as `.*`, so "ac" does not
-        // match: this case pins the translation, not the empty-match skipping.
+        // The UE `%` is the line-start anchor: it matches empty at position 0, and the
+        // Fancy engine skips that empty match, so nothing is replaced.
         let (text, n) = replace_in_text(
             "ac",
-            &compile_flavor("a|b*", RegexFlavor::UltraEdit),
+            &compile_flavor("%", RegexFlavor::UltraEdit),
             "-",
             &rep_options(RegexFlavor::UltraEdit),
         );
@@ -1052,7 +1044,7 @@ mod tests {
     }
 
     #[test]
-    fn test_char_spans_matches_line_spans_for_cjk() {
+    fn test_char_spans_counts_characters_and_skips_empty_matches() {
         // Byte spans converted incrementally to character columns: 中/文 each take 3 bytes
         // but 1 column, and the empty matches of `x*` are skipped.
         let re = compile("ab|x*", true);
@@ -1090,27 +1082,6 @@ mod tests {
         assert!(!pattern_may_span_lines(r"\P{L}", true, RegexFlavor::Unix));
         assert!(pattern_may_span_lines(r"\p {L}", true, RegexFlavor::Unix));
         assert!(pattern_may_span_lines(r"\\p", true, RegexFlavor::Unix));
-    }
-
-    #[test]
-    fn test_with_flavor_sets_flavor_and_keeps_new_defaults() {
-        // SearchOptions::new keeps the default dialect (Unix).
-        let opts = SearchOptions::new(true, false, true);
-        assert_eq!(opts.flavor, RegexFlavor::default());
-        assert_eq!(opts.flavor, RegexFlavor::Unix);
-        // with_flavor changes only the dialect, leaving the other options alone.
-        let perl = opts.with_flavor(RegexFlavor::Perl);
-        assert_eq!(perl.flavor, RegexFlavor::Perl);
-        assert_eq!(
-            (perl.match_case, perl.whole_word, perl.use_regex),
-            (true, false, true)
-        );
-        let ue = SearchOptions::new(false, true, false).with_flavor(RegexFlavor::UltraEdit);
-        assert_eq!(ue.flavor, RegexFlavor::UltraEdit);
-        assert_eq!(
-            (ue.match_case, ue.whole_word, ue.use_regex),
-            (false, true, false)
-        );
     }
 
     #[test]
