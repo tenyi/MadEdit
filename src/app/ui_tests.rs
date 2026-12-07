@@ -8348,7 +8348,11 @@ fn test_find_window_tab_strip_meets_the_title_divider() {
                     && r.rect.height() < 60.0
                     && r.corner_radius.sw == 0 =>
             {
-                title = Some(r.rect)
+                // The smallest such rect: outside macOS the toolbar panel below the custom
+                // title bar also holds the close button.
+                if title.is_none_or(|t: egui::Rect| r.rect.area() < t.area()) {
+                    title = Some(r.rect)
+                }
             }
             // Candidates for the tab strip: bands in the strip colour below the close button.
             egui::Shape::Rect(r)
@@ -9024,9 +9028,12 @@ fn test_recent_files_marks_the_open_file_dims_missing_ones_and_closes_with_the_p
         "missing-file tooltip"
     );
     // The only footer action is the primary button, as in the other close-only dialogs.
+    // Outside macOS the custom title bar has its own 關閉 button at the top; take the lowest.
     let close = h
-        .get_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("關閉"))
-        .rect();
+        .query_all_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("關閉"))
+        .map(|n| n.rect())
+        .max_by(|a, b| a.top().total_cmp(&b.top()))
+        .unwrap();
     assert!(accent_over(&h, close), "關閉 is not a primary button");
 }
 
@@ -9364,7 +9371,16 @@ fn test_shortcuts_list_sits_in_a_card_and_headings_keep_to_their_menus() {
         r[0]
     };
     let file = one(&h, "檔案");
-    let last_file_row = one(&h, "結束");
+    // Exit has a default key (Ctrl+Q) only on macOS, so elsewhere the File menu's last
+    // listed row is the recent files list.
+    let last_file_row = one(
+        &h,
+        if cfg!(target_os = "macos") {
+            "結束"
+        } else {
+            "最近使用的檔案清單"
+        },
+    );
     let edit = one(&h, "編輯");
     let first_edit_row = one(&h, "復原");
     // A heading is closer to its own first row than to the menu above it.
