@@ -720,7 +720,9 @@ fn test_find_window_enter_in_search_box_never_replaces() {
 }
 
 /// "Selected text" narrows Replace All to a stream selection. Without one, or with a column
-/// selection (not supported), nothing is replaced: it used to fall through to the whole document.
+/// selection (not supported), nothing is replaced and a message box reports not found: it
+/// never falls through to the whole document. The replaced selection is made the way a user
+/// makes it (the user-selection flag), so it arms the scope.
 #[test]
 fn test_replace_all_in_selection_requires_a_selection() {
     use crate::core::editor::{Selection, TextPosition};
@@ -748,6 +750,11 @@ fn test_replace_all_in_selection_requires_a_selection() {
         "aa aa\naa aa",
         "no selection: nothing is replaced"
     );
+    assert!(
+        matches!(h.state().confirm, Some(Confirm::Message { .. })),
+        "the message box reports the miss"
+    );
+    h.state_mut().confirm = None;
     // Column selection: unsupported, and still not the whole document.
     h.state_mut().doc_mut().editor.selection =
         Selection::block(TextPosition::new(0, 0), TextPosition::new(1, 2), 0, 2);
@@ -762,11 +769,9 @@ fn test_replace_all_in_selection_requires_a_selection() {
         "aa aa\naa aa",
         "column selection: nothing is replaced"
     );
-    // A stream selection limits the replacement to its own text.
-    h.state_mut()
-        .doc_mut()
-        .editor
-        .select_range(TextPosition::new(0, 0), TextPosition::new(0, 5));
+    h.state_mut().confirm = None;
+    // A user stream selection arms the scope and limits the replacement to it.
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 5));
     h.run_steps(2);
     assert!(replace_all_state(&mut h, false));
     h.state_mut().replace_all();
@@ -793,6 +798,35 @@ fn test_find_window_escape_closes_the_history_dropdown_first() {
     h.key_press(Key::Escape);
     h.run_steps(2);
     assert!(!h.state_mut().find.visible);
+}
+
+/// With the not-found message box open, the first Esc closes the BOX only;
+/// the find window stays open and closes on the second Esc.
+#[test]
+fn test_find_e2e_scope_escape_closes_the_message_box_first_then_the_window() {
+    let mut h = harness();
+    find_setup(&mut h, "zz zz", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    assert!(
+        !h.state_mut().find_next(false),
+        "no range: the message box opens"
+    );
+    assert!(matches!(h.state().confirm, Some(Confirm::Message { .. })));
+    assert!(h.state().find.visible, "the find window is still open");
+    // Let the box finish its first frame (keys are ignored there).
+    h.run_steps(2);
+    // First Esc: the message box closes, the window stays.
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().confirm.is_none(), "the first Esc closes the box");
+    assert!(
+        h.state().find.visible,
+        "the find window survives the first Esc"
+    );
+    // Second Esc: now the window closes.
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(!h.state().find.visible, "the second Esc closes the window");
 }
 
 #[test]
@@ -10198,6 +10232,14 @@ fn find_setup(h: &mut Harness<'static, App>, doc: &str, query: &str) {
     h.run_steps(2);
 }
 
+/// Select `s..e` the way a user selection does: the range plus the user-selection flag
+/// so that the find window's scope resets from it (the range itself is armed only by
+/// the next search).
+fn user_select(h: &mut Harness<'static, App>, s: TextPosition, e: TextPosition) {
+    h.state_mut().doc_mut().editor.select_range(s, e);
+    h.state_mut().tab_mut().view.user_selected = true;
+}
+
 /// Turn regex search on with `flavor`.
 fn set_regex(h: &mut Harness<'static, App>, flavor: RegexFlavor) {
     let s = h.state_mut();
@@ -10374,10 +10416,7 @@ fn test_find_e2e_scope_selection_stays_inside_and_wraps_inside() {
     let mut h = harness();
     find_setup(&mut h, "x ab\nab\nab x", "ab");
     h.state_mut().settings.search_scope = SearchScope::Selection;
-    h.state_mut()
-        .doc_mut()
-        .editor
-        .select_range(TextPosition::new(1, 0), TextPosition::new(2, 4));
+    user_select(&mut h, TextPosition::new(1, 0), TextPosition::new(2, 4));
     h.state_mut().settings.search_wrap_around = true;
     for (l, c) in [(1, 0), (2, 0), (1, 0)] {
         assert!(h.state_mut().find_next(false));
@@ -10390,18 +10429,30 @@ fn test_find_e2e_scope_selection_stays_inside_and_wraps_inside() {
     assert_ne!(h.state().doc().editor.selection.start().line, 0);
 }
 
-/// Selection scope with an empty selection falls back to the whole file.
+/// Selection scope with no range (an empty selection, none pending) reports
+/// NOT FOUND — it never falls back to the whole file.
 #[test]
-fn test_find_e2e_scope_selection_without_selection_falls_back_to_file() {
+fn test_find_e2e_scope_selection_without_selection_reports_not_found() {
     let mut h = harness();
     find_setup(&mut h, "x ab\nab", "ab");
     h.state_mut().settings.search_scope = SearchScope::Selection;
-    assert!(h.state_mut().find_next(false));
-    assert_eq!(
-        h.state().doc().editor.selection.start(),
-        TextPosition::new(0, 2),
-        "found the first match anywhere in the file"
+    let before = h.state().doc().editor.selection.clone();
+    assert!(
+        !h.state_mut().find_next(false),
+        "no range: not found, no whole-file fallback"
     );
+    assert_eq!(
+        h.state().doc().editor.selection,
+        before,
+        "the selection is untouched"
+    );
+    assert!(h.state().find.selection_scope.is_none());
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+    assert!(
+        matches!(h.state().confirm, Some(Confirm::Message { .. })),
+        "the message box reports the miss"
+    );
+    h.state_mut().confirm = None;
 }
 
 /// Selection scope backwards finds the last match inside, then the one before.
@@ -10410,10 +10461,7 @@ fn test_find_e2e_scope_selection_backward() {
     let mut h = harness();
     find_setup(&mut h, "x ab\nab\nab x", "ab");
     h.state_mut().settings.search_scope = SearchScope::Selection;
-    h.state_mut()
-        .doc_mut()
-        .editor
-        .select_range(TextPosition::new(1, 0), TextPosition::new(2, 4));
+    user_select(&mut h, TextPosition::new(1, 0), TextPosition::new(2, 4));
     h.state_mut().settings.search_wrap_around = true;
     assert!(h.state_mut().find_next(true));
     assert_eq!(
@@ -10500,10 +10548,7 @@ fn test_find_e2e_scope_selection_replace_all_only_touches_selection() {
     find_setup(&mut h, "aa aa\naa aa", "aa");
     h.state_mut().find.replacement = "X".into();
     h.state_mut().settings.search_scope = SearchScope::Selection;
-    h.state_mut()
-        .doc_mut()
-        .editor
-        .select_range(TextPosition::new(0, 0), TextPosition::new(0, 5));
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 5));
     h.state_mut().replace_all();
     assert_eq!(text(&mut h), "X X\naa aa");
     // Without a selection nothing is replaced and the reason is reported.
@@ -10963,58 +11008,655 @@ fn test_find_e2e_filter_survives_turning_code_folding_off() {
 
 // ── Group B2: selection-scope regressions (scope memory) ─────────────────────
 
-/// Replace All in selection scope forgets the remembered selection: the next
-/// Find Next falls back to the whole file instead of re-arming the scope to the
-/// replaced text.
+/// Replace All in selection scope resizes the remembered block to the
+/// replacement result: the next Find Next stays inside the new block (or
+/// reports not found when nothing is left inside it).
 #[test]
-fn test_find_e2e_scope_selection_forgotten_after_replace_all() {
+fn test_find_e2e_scope_selection_replace_all_then_next_stays_inside_the_block() {
     let mut h = harness();
     find_setup(&mut h, "ab ab\nab ab", "ab");
     h.state_mut().settings.search_scope = SearchScope::Selection;
-    h.state_mut()
-        .doc_mut()
-        .editor
-        .select_range(TextPosition::new(0, 0), TextPosition::new(0, 5));
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 5));
     h.state_mut().find.replacement = "X".into();
     h.state_mut().replace_all();
     assert_eq!(text(&mut h), "X X\nab ab");
-    // Without re-selecting, the search must not stay inside the stale line-0
-    // bounds (nor re-arm them from the replaced text): it searches the whole
-    // file and finds the match on line 1.
-    assert!(h.state_mut().find_next(false));
+    // The scope is the resized block (line 0 only), still remembered right
+    // after the replacement.
     assert_eq!(
-        h.state().doc().editor.selection.start(),
-        TextPosition::new(1, 0),
-        "the stale line-0 bounds were forgotten"
+        h.state().find.selection_scope.map(|(_, _, s, e)| (s, e)),
+        Some((TextPosition::new(0, 0), TextPosition::new(0, 3))),
+        "Replace All rewrote the block: the scope follows it"
     );
+    // No match left inside the block ("X X" has no "ab"): the next frames drop
+    // the scope and the following Find Next reports NOT FOUND.
+    h.run_steps(3);
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "no match remains inside: the scope is dropped"
+    );
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+    assert_eq!(h.state().find.live.scope_total, None);
+    // No range any more (and no user selection since): the next press is NOT
+    // FOUND — no whole-file fallback, nothing is selected.
+    let before = h.state().doc().editor.selection.clone();
+    assert!(
+        !h.state_mut().find_next(false),
+        "no range: not found, no whole-file fallback"
+    );
+    assert_eq!(h.state().doc().editor.selection, before);
+    assert!(h.state().find.selection_scope.is_none());
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+    h.state_mut().confirm = None;
 }
 
-/// A new user selection re-arms the remembered selection scope.
+/// Repeated replaces inside the "Selected text" block keep the yellow range
+/// alive and resize it with each replacement; the count follows the remaining
+/// unreplaced matches.
 #[test]
-fn test_find_e2e_scope_selection_new_selection_re_arms_the_scope() {
+fn test_find_e2e_scope_selection_survives_three_replaces_inside_the_block() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab\nab ab\nab", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut().settings.search_wrap_around = false;
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(1, 5));
+    h.state_mut().find.replacement = "X".into();
+    assert!(h.state_mut().find_next(false), "first match inside");
+    h.run_steps(2);
+    assert_eq!(h.state().find.live.scope_total, Some(4));
+    let expectations = [
+        ("X ab\nab ab\nab", (1, 5), 3),
+        ("X X\nab ab\nab", (1, 5), 2),
+        ("X X\nX ab\nab", (1, 4), 1),
+    ];
+    for (want_text, end, total) in expectations {
+        h.state_mut().replace_once();
+        h.run_steps(2);
+        assert_eq!(text(&mut h), want_text);
+        let (s, e) = h
+            .state()
+            .find
+            .selection_scope
+            .map(|(_, _, s, e)| (s, e))
+            .expect("the scope survives the replace");
+        assert_eq!(
+            (s, e),
+            (TextPosition::new(0, 0), TextPosition::new(end.0, end.1))
+        );
+        assert_eq!(
+            h.state().tabs[h.state().active].view.find_scope,
+            Some((TextPosition::new(0, 0), TextPosition::new(end.0, end.1))),
+            "the view paints the resized yellow range"
+        );
+        assert_eq!(h.state().find.live.scope_total, Some(total));
+    }
+    // Wrap off, nothing left inside the block: no further match — and that
+    // not-found press has run through the whole range, so the scope ends.
+    assert!(!h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(1, 2),
+        "the selection stays on the last replaced match, line 1"
+    );
+    assert!(h.state().find.selection_scope.is_none());
+    h.run_steps(2);
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+}
+
+/// A longer replacement grows the remembered scope so later matches inside the
+/// grown range are still found.
+#[test]
+fn test_find_e2e_scope_selection_survives_replaces_with_longer_replacement() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab ab\nend", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut().settings.search_wrap_around = false;
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 8));
+    h.state_mut().find.replacement = "XYZW".into();
+    assert!(h.state_mut().find_next(false), "first match inside");
+    // Replaces 1 and 2: matches remain inside, the scope survives and grows.
+    for end in [10u32, 12] {
+        h.state_mut().replace_once();
+        // The replace re-arms the scope synchronously; later frames keep it
+        // alive while matches remain inside.
+        let (_, e) = h
+            .state()
+            .find
+            .selection_scope
+            .map(|(_, _, s, e)| (s, e))
+            .expect("the scope survives the replace");
+        assert_eq!(e, TextPosition::new(0, end as usize));
+        h.run_steps(2);
+    }
+    // The third Find Next landed on (0,10)-(0,12): the last match inside.
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 10)
+    );
+    assert_eq!(
+        h.state().doc().editor.selection.end(),
+        TextPosition::new(0, 12)
+    );
+    // The third replace leaves no match inside: the Find Next that follows it
+    // (inside `replace_once`) reports not found and ENDS the scope.
+    h.state_mut().replace_once();
+    h.run_steps(2);
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "no match remains: the not-found search ends the scope"
+    );
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 14),
+        "the caret stays at the end of the last replacement"
+    );
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+    assert_eq!(text(&mut h), "XYZW XYZW XYZW\nend");
+}
+
+/// A replacement containing a newline shifts the remembered scope down: the end
+/// moves by whole lines, and matches below the replacement stay inside.
+#[test]
+fn test_find_e2e_scope_selection_survives_replaces_with_newline_in_replacement() {
+    // A: single-line scope, replacement spans two lines.
+    let mut h = harness();
+    find_setup(&mut h, "ab cd ab\nzz", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut().settings.search_wrap_around = false;
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 8));
+    h.state_mut().find.replacement = "x\ny".into();
+    assert!(h.state_mut().find_next(false));
+    h.state_mut().replace_once();
+    h.run_steps(2);
+    assert_eq!(text(&mut h), "x\ny cd ab\nzz");
+    let (_, e) = h
+        .state()
+        .find
+        .selection_scope
+        .map(|(_, _, s, e)| (s, e))
+        .expect("the scope survives the replace");
+    assert_eq!(e, TextPosition::new(1, 7), "the end dropped one line");
+    // The Find Next that followed the replace landed below the inserted
+    // newline, inside the shifted scope.
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(1, 5)
+    );
+    assert_eq!(
+        h.state().doc().editor.selection.end(),
+        TextPosition::new(1, 7)
+    );
+
+    // B: multi-line scope, the tail moves down whole lines.
+    find_setup(&mut h, "ab\nzz\nend", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(2, 3));
+    h.state_mut().find.replacement = "x\ny".into();
+    assert!(h.state_mut().find_next(false));
+    h.state_mut().replace_once();
+    assert_eq!(text(&mut h), "x\ny\nzz\nend");
+    // The replace re-arms the shifted scope synchronously; the new block no
+    // longer contains the query, so the Find Next that follows the replace
+    // finds nothing inside and ENDS the scope right away.
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "the not-found search after the replace ends the scope"
+    );
+    h.run_steps(2);
+    assert!(h.state().find.selection_scope.is_none());
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+}
+
+/// Replace All resizes the remembered block to the replacement result.
+#[test]
+fn test_find_e2e_scope_selection_replace_all_keeps_the_resized_block() {
     let mut h = harness();
     find_setup(&mut h, "ab ab\nab ab", "ab");
     h.state_mut().settings.search_scope = SearchScope::Selection;
-    h.state_mut()
-        .doc_mut()
-        .editor
-        .select_range(TextPosition::new(0, 0), TextPosition::new(0, 5));
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 5));
+    h.state_mut().find.replacement = "X".into();
+    h.state_mut().replace_all();
+    assert_eq!(text(&mut h), "X X\nab ab");
+    assert_eq!(
+        h.state().find.selection_scope.map(|(_, _, s, e)| (s, e)),
+        Some((TextPosition::new(0, 0), TextPosition::new(0, 3))),
+        "the scope is the resized block"
+    );
+}
+
+/// Replace All with a replacement that still contains matches: the scope stays
+/// alive across frames and Find Next walks the remaining matches inside it.
+#[test]
+fn test_find_e2e_scope_selection_replace_all_grown_block_stays_alive() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab\nzz", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 5));
+    h.state_mut().find.replacement = "ab!".into();
+    h.state_mut().replace_all();
+    h.run_steps(3);
+    assert_eq!(text(&mut h), "ab! ab!\nzz");
+    assert_eq!(
+        h.state().find.selection_scope.map(|(_, _, s, e)| (s, e)),
+        Some((TextPosition::new(0, 0), TextPosition::new(0, 7)))
+    );
+    assert_eq!(
+        h.state().tabs[h.state().active].view.find_scope,
+        Some((TextPosition::new(0, 0), TextPosition::new(0, 7)))
+    );
+    assert_eq!(h.state().find.live.scope_total, Some(2));
     assert!(h.state_mut().find_next(false));
     assert_eq!(
         h.state().doc().editor.selection.start(),
         TextPosition::new(0, 0)
     );
-    // The user makes a new selection on line 1: the scope follows it.
-    h.state_mut()
-        .doc_mut()
-        .editor
-        .select_range(TextPosition::new(1, 0), TextPosition::new(1, 5));
+    assert_eq!(
+        h.state().doc().editor.selection.end(),
+        TextPosition::new(0, 2)
+    );
+}
+
+/// When no match remains inside the range the yellow scope disappears and the
+/// next search reports NOT FOUND (no whole-file fallback).
+#[test]
+fn test_find_e2e_scope_selection_yellow_disappears_when_no_match_remains() {
+    // Replace All: the live selection is the new block, the scope is dropped.
+    let mut h = harness();
+    find_setup(&mut h, "ab ab\nab", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 5));
+    h.state_mut().find.replacement = "X".into();
+    h.state_mut().replace_all();
+    h.run_steps(3);
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "zero matches inside: the scope is dropped"
+    );
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+    assert_eq!(h.state().find.live.scope_total, None);
+    // Not found: with no range left the search never falls back to the file.
+    let before = h.state().doc().editor.selection.clone();
+    assert!(!h.state_mut().find_next(false), "not found, no fallback");
+    assert_eq!(h.state().doc().editor.selection, before);
+    assert!(h.state().find.selection_scope.is_none());
+    h.state_mut().confirm = None;
+
+    // Replace twice: the Find Next between the two presses WRAPS inside the
+    // scope (back to the second match) and ends it; the Find Next after the
+    // second replace then runs in whole-file mode and wraps to line 1.
+    find_setup(&mut h, "ab ab\nab", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 5));
+    h.state_mut().find.replacement = "X".into();
+    assert!(h.state_mut().find_next(false));
+    h.state_mut().replace_once();
+    h.run_steps(2);
+    assert!(h.state().find.selection_scope.is_some());
+    // This press wraps inside the scope: it ends the highlighted range.
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 2),
+        "the wrap press lands back on the scope's remaining match"
+    );
+    assert!(h.state().find.selection_scope.is_none());
+    // This Replace has no range left (the wrap press ended the scope): not
+    // found — the text and the selection are untouched, no whole-file search.
+    h.state_mut().replace_once();
+    h.run_steps(3);
+    assert_eq!(text(&mut h), "X ab\nab", "nothing replaced without a range");
+    assert!(h.state().find.selection_scope.is_none());
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+    assert_eq!(h.state().find.live.scope_total, None);
+    assert_eq!(
+        (
+            h.state().doc().editor.selection.start(),
+            h.state().doc().editor.selection.end()
+        ),
+        (TextPosition::new(0, 2), TextPosition::new(0, 4)),
+        "the selection stays where the wrap press left it"
+    );
+    assert!(
+        matches!(h.state().confirm, Some(Confirm::Message { .. })),
+        "the replace reports not found in a message box"
+    );
+    h.state_mut().confirm = None;
+    assert!(h.state().find.selection_scope.is_none());
+}
+
+/// Undoing a replace inside the scope drops the remembered range: the stale
+/// bounds are never applied. The undo-restored selection is programmatic (no
+/// user-selection flag), so it never arms a scope: the next Find Next reports
+/// NOT FOUND instead of searching, and nothing changes.
+#[test]
+fn test_find_e2e_scope_undo_invalidates_the_remembered_bounds() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab\nab ab", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut().settings.search_wrap_around = false;
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 5));
+    h.state_mut().find.replacement = "X".into();
+    assert!(h.state_mut().find_next(false));
+    h.state_mut().replace_once();
+    h.run_steps(2);
+    assert!(h.state().find.selection_scope.is_some());
+    // Undo the replacement through the real command route: the document
+    // version bumps and the pre-edit selection is restored programmatically.
+    h.state_mut().pending.push(C::Undo);
+    h.run_steps(2);
+    // The undo bumps the document version, so the remembered range is stale:
+    // it paints nothing, and the next search drops it instead of applying it.
+    assert!(
+        h.state().tabs[h.state().active].view.find_scope.is_none(),
+        "undo invalidates the remembered range (the stale yellow goes away)"
+    );
+    // The next search reports not found: the restored programmatic selection
+    // cannot arm a scope, and there is no whole-file fallback.
+    let before = h.state().doc().editor.selection.clone();
+    assert!(
+        !h.state_mut().find_next(false),
+        "no range after the undo: not found, no fallback"
+    );
+    assert_eq!(h.state().doc().editor.selection, before);
+    assert!(h.state().find.selection_scope.is_none());
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+    h.state_mut().confirm = None;
+}
+
+/// Redo after an undo also restores a programmatic selection: the scope stays
+/// dropped. Replace All is used so the redo restores the NEW BLOCK — a
+/// non-empty selection that a caret-only scenario would never discriminate.
+#[test]
+fn test_find_e2e_scope_redo_after_undo_does_not_rearm_the_scope() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab\nzz", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 5));
+    h.state_mut().find.replacement = "X".into();
+    h.state_mut().replace_all();
+    h.run_steps(2);
+    assert_eq!(text(&mut h), "X X\nzz");
+    // Nothing is left inside the block: the scope was dropped, and the
+    // replaced block left behind is programmatic (no user flag), so nothing
+    // re-arms the scope in the following frames.
+    assert!(h.state().find.selection_scope.is_none());
+    h.state_mut().pending.push(C::Undo);
+    h.run_steps(2);
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "undo invalidates the remembered range"
+    );
+    // Redo re-applies the replacement and restores the new block (0,0)-(0,3)
+    // as a live selection: it is programmatic, so the scope never re-arms.
+    h.state_mut().pending.push(C::Redo);
+    // One frame: the restored block carries no user-selection flag, so it
+    // cannot re-arm the scope here (in a pre-flag design the restored block
+    // would re-arm for one frame until the zero-match drop cleaned it up), so
+    // asserting after this frame is what makes the test discriminate.
+    h.run_steps(1);
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "redo must not re-arm the scope from the restored block"
+    );
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+    h.run_steps(2);
+    assert_eq!(text(&mut h), "X X\nzz");
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "redo must not re-arm the scope from the restored block"
+    );
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+}
+
+/// A selection made while the find window was closed is armed by the FIRST
+/// Find Next: selecting alone shows no yellow (the block is just the live
+/// selection), and the search turns it into the scope.
+#[test]
+fn test_find_e2e_scope_first_find_next_arms_the_scope_from_the_selection() {
+    let mut h = harness();
+    {
+        let s = h.state_mut();
+        s.settings.search_match_case = false;
+        s.settings.search_whole_word = false;
+        s.settings.search_regex = false;
+        s.settings.search_scope = SearchScope::Selection;
+        s.settings.search_wrap_around = true;
+        s.doc_mut().editor.set_text("ab ab\nzz");
+        s.doc_mut().version += 1;
+        s.doc_mut()
+            .editor
+            .select_range(TextPosition::new(0, 0), TextPosition::new(0, 5));
+        s.tab_mut().view.user_selected = true;
+        s.find.query = "ab".into();
+        s.find.visible = false;
+    }
+    h.run_steps(3);
+    // Open the find/replace window through the real command route. Opening
+    // with a selection pre-fills the query from it (existing behaviour), so
+    // the query is set afterwards, as a user would type it.
+    h.state_mut().pending.push(C::Replace);
+    h.run_steps(3);
+    h.state_mut().find.query = "ab".into();
+    h.run_steps(2);
+    // Selecting alone never arms the scope: the block is just the live selection.
+    assert!(
+        h.state().tabs[h.state().active].view.find_scope.is_none(),
+        "no yellow before the first search"
+    );
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 0)
+    );
+    assert_eq!(
+        h.state().doc().editor.selection.end(),
+        TextPosition::new(0, 2)
+    );
+    assert_eq!(
+        h.state().tabs[h.state().active].view.find_scope,
+        Some((TextPosition::new(0, 0), TextPosition::new(0, 5))),
+        "the first Find Next arms the scope from the selection"
+    );
+}
+
+/// A selection made in another scope mode is armed by the FIRST Find Next
+/// after the user switches to "Selected text"; selecting alone shows no yellow.
+#[test]
+fn test_find_e2e_scope_first_find_next_arms_after_switching_to_selected_text_scope() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab\nzz", "ab");
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 5));
+    h.run_steps(3);
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.run_steps(3);
+    assert!(
+        h.state().tabs[h.state().active].view.find_scope.is_none(),
+        "selecting alone never arms the scope"
+    );
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 0)
+    );
+    assert_eq!(
+        h.state().tabs[h.state().active].view.find_scope,
+        Some((TextPosition::new(0, 0), TextPosition::new(0, 5))),
+        "the first Find Next arms the scope from the selection"
+    );
+}
+
+/// A selection that already exists on a tab is armed by the FIRST Find Next
+/// after the user switches back to that tab.
+#[test]
+fn test_find_e2e_scope_first_find_next_arms_for_the_selection_of_a_tab_switched_to() {
+    let mut h = harness();
+    find_setup(&mut h, "zz", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    second_tab(&mut h, "ab ab\nzz");
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 5));
+    h.state_mut().activate(0);
+    h.run_steps(2);
+    h.state_mut().activate(1);
+    h.run_steps(3);
+    assert!(
+        h.state().tabs[1].view.find_scope.is_none(),
+        "selecting alone never arms the scope"
+    );
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 0),
+        "the first match inside the tab's selection"
+    );
+    assert_eq!(
+        h.state().tabs[1].view.find_scope,
+        Some((TextPosition::new(0, 0), TextPosition::new(0, 5))),
+        "the first Find Next arms the scope from the tab's selection"
+    );
+}
+
+/// An empty or invalid query never drops the armed scope: the range must
+/// survive while the user is still typing, and the search works once the
+/// query becomes valid. (Selecting alone arms nothing: the block becomes the
+/// scope only when the first valid search runs.)
+#[test]
+fn test_find_e2e_scope_survives_an_empty_query_until_the_user_types() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab\nzz", "");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 5));
+    h.run_steps(5);
+    assert_eq!(
+        h.state().find.selection_scope.map(|(_, _, s, e)| (s, e)),
+        None,
+        "selecting alone never arms the scope"
+    );
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+    // An invalid regex is the same: still nothing armed while typing.
+    h.state_mut().find.query = "(".into();
+    h.state_mut().settings.search_regex = true;
+    h.run_steps(3);
+    assert!(h.state().find.selection_scope.is_none());
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+    // Once the query is valid the FIRST search arms the block as the scope.
+    h.state_mut().find.query = "ab".into();
+    h.state_mut().settings.search_regex = false;
+    h.run_steps(3);
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "still armed by no search"
+    );
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 0)
+    );
+    assert_eq!(
+        h.state().find.selection_scope.map(|(_, _, s, e)| (s, e)),
+        Some((TextPosition::new(0, 0), TextPosition::new(0, 5))),
+        "the search armed the block"
+    );
+}
+
+/// Wrap off: after Replace All, Find Next starts from the block's first match
+/// instead of reporting not found.
+#[test]
+fn test_find_e2e_scope_replace_all_then_next_wraps_off_finds_first_match_inside() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab\nzz", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut().settings.search_wrap_around = false;
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 5));
+    h.state_mut().find.replacement = "ab!".into();
+    h.state_mut().replace_all();
+    h.run_steps(3);
+    assert_eq!(text(&mut h), "ab! ab!\nzz");
+    assert_eq!(h.state().find.live.scope_total, Some(2));
+    assert!(
+        h.state_mut().find_next(false),
+        "Find Next must find the first match inside the block"
+    );
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 0)
+    );
+    assert_eq!(
+        h.state().doc().editor.selection.end(),
+        TextPosition::new(0, 2)
+    );
+}
+
+/// A replacement that itself contains the query must not make the scope grow
+/// on every Replace: the caret the replacement leaves behind is the search
+/// start, so the query inside the replacement is not re-found and Find Next
+/// (wrap off) reports not found.
+#[test]
+fn test_find_e2e_scope_replacement_containing_the_query_does_not_grow_forever() {
+    let mut h = harness();
+    find_setup(&mut h, "a\nzz", "a");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut().settings.search_wrap_around = false;
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 1));
+    h.state_mut().find.replacement = "aa".into();
+    assert!(h.state_mut().find_next(false));
+    h.state_mut().replace_once();
+    h.run_steps(2);
+    assert_eq!(text(&mut h), "aa\nzz");
+    // The replace re-arms the grown scope (0,0)-(0,2) synchronously, but the
+    // Find Next that follows the replace finds nothing after the caret inside
+    // it and — like any not-found press — ends the scope right away.
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "the not-found search inside the grown scope ends it"
+    );
+    assert!(
+        !h.state_mut().find_next(false),
+        "nothing after the caret inside the scope: not found, no endless growth"
+    );
+    assert!(h.state().find.selection_scope.is_none());
+    h.run_steps(2);
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+}
+
+/// A new user selection RESETS the highlighted range; the next Find Next
+/// arms the new block and searches inside it.
+#[test]
+fn test_find_e2e_scope_selection_new_selection_resets_the_scope_and_next_arms_the_new_block() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab\nab ab", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 5));
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 0)
+    );
+    assert!(
+        h.state().find.selection_scope.is_some(),
+        "armed by the search"
+    );
+    // The user makes a new selection on line 1: the old range resets.
+    user_select(&mut h, TextPosition::new(1, 0), TextPosition::new(1, 5));
+    h.run_steps(2);
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "the new selection reset the remembered range"
+    );
+    assert!(
+        h.state().tabs[h.state().active].view.find_scope.is_none(),
+        "the old yellow is gone (a bare selection arms nothing)"
+    );
+    // The next Find Next arms the new block and searches inside it.
     assert!(h.state_mut().find_next(false));
     assert_eq!(
         h.state().doc().editor.selection.start(),
         TextPosition::new(1, 0)
     );
     assert_eq!(h.state().doc().editor.selected_text(), "ab");
+    assert_eq!(
+        h.state().find.selection_scope.map(|(_, _, s, e)| (s, e)),
+        Some((TextPosition::new(1, 0), TextPosition::new(1, 5))),
+        "the new block is the scope"
+    );
     assert!(h.state_mut().find_next(false));
     assert_eq!(
         h.state().doc().editor.selection.start(),
@@ -11022,25 +11664,53 @@ fn test_find_e2e_scope_selection_new_selection_re_arms_the_scope() {
     );
 }
 
-/// The selection scope keeps advancing through many presses instead of looping
-/// on the first match.
+/// Wrap on: presses advance inside the scope, the wrap press ends it, and a
+/// later press reports NOT FOUND — with no range there is no whole-file
+/// fallback.
 #[test]
-fn test_find_e2e_scope_selection_keeps_advancing_across_many_presses() {
+fn test_find_e2e_scope_selection_wrap_on_ends_on_the_wrap_press() {
     let mut h = harness();
-    find_setup(&mut h, "x ab\nab\nab x", "ab");
+    // Matches: (0,0) outside, (1,2) inside the scope, (2,0) outside. The scope
+    // holds a single match so the press after the wrap cannot accidentally
+    // land on another in-range match: the not-found outcome is provable.
+    find_setup(&mut h, "ab\nx ab\nab\nzz", "ab");
     h.state_mut().settings.search_scope = SearchScope::Selection;
-    h.state_mut()
-        .doc_mut()
-        .editor
-        .select_range(TextPosition::new(1, 0), TextPosition::new(2, 4));
+    user_select(&mut h, TextPosition::new(1, 0), TextPosition::new(1, 6));
     h.state_mut().settings.search_wrap_around = true;
-    for (l, c) in [(1, 0), (2, 0), (1, 0), (2, 0)] {
-        assert!(h.state_mut().find_next(false));
-        assert_eq!(
-            h.state().doc().editor.selection.start(),
-            TextPosition::new(l, c)
-        );
-    }
+    // Press 1 walks the scope's match.
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(1, 2),
+        "press 1 inside the scope"
+    );
+    assert!(h.state().find.selection_scope.is_some());
+    // Press 2 wraps inside the scope: it lands back on the same match and
+    // ends the scope (every match inside has been seen).
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(1, 2),
+        "the wrap press lands on the scope's first match"
+    );
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "the wrap press ends the scope"
+    );
+    // Press 3: the scope ended on the wrap, and no user selection happened
+    // since — the press reports NOT FOUND, it never searches the whole file.
+    let before = h.state().doc().editor.selection.clone();
+    assert!(
+        !h.state_mut().find_next(false),
+        "no range: not found, no whole-file fallback"
+    );
+    assert_eq!(
+        h.state().doc().editor.selection,
+        before,
+        "the selection stays on the scope's match"
+    );
+    assert!(h.state().find.selection_scope.is_none());
+    h.state_mut().confirm = None;
 }
 
 /// The selection scope survives frames with the find window closed: Find Next
@@ -11051,10 +11721,7 @@ fn test_find_e2e_scope_selection_survives_find_next_with_window_closed() {
     let mut h = harness();
     find_setup(&mut h, "x ab\nab\nab x", "ab");
     h.state_mut().settings.search_scope = SearchScope::Selection;
-    h.state_mut()
-        .doc_mut()
-        .editor
-        .select_range(TextPosition::new(1, 0), TextPosition::new(2, 4));
+    user_select(&mut h, TextPosition::new(1, 0), TextPosition::new(2, 4));
     h.state_mut().settings.search_wrap_around = true;
     assert!(h.state_mut().find_next(false));
     assert_eq!(
@@ -11069,25 +11736,35 @@ fn test_find_e2e_scope_selection_survives_find_next_with_window_closed() {
         h.state().doc().editor.selection.start(),
         TextPosition::new(2, 0)
     );
+    // The third press wraps inside the scope and ends it.
     assert!(h.state_mut().find_next(false));
     assert_eq!(
         h.state().doc().editor.selection.start(),
         TextPosition::new(1, 0),
         "wraps inside the selection"
     );
+    assert_eq!(
+        h.state().find.info.as_deref(),
+        Some("已從另一端繼續搜尋"),
+        "the third press is the wrap press"
+    );
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "the wrap press ends the scope even with the window closed"
+    );
+    h.run_steps(2);
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
 }
 
-/// Switching to another tab forgets the remembered bounds: the new tab is
-/// searched as a whole file, never with the old tab's range.
+/// Switching to another tab forgets the remembered bounds: the new tab is not
+/// searched with the old tab's range, and no range means NOT FOUND — no
+/// whole-file fallback.
 #[test]
 fn test_find_e2e_scope_selection_forgotten_after_switching_tabs() {
     let mut h = harness();
     find_setup(&mut h, "ab\nab\nab", "ab");
     h.state_mut().settings.search_scope = SearchScope::Selection;
-    h.state_mut()
-        .doc_mut()
-        .editor
-        .select_range(TextPosition::new(0, 0), TextPosition::new(0, 4));
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 4));
     assert!(h.state_mut().find_next(false));
     assert_eq!(
         h.state().doc().editor.selection.start(),
@@ -11096,32 +11773,29 @@ fn test_find_e2e_scope_selection_forgotten_after_switching_tabs() {
     second_tab(&mut h, "ab\nab\nab\nab");
     h.state_mut().activate(1);
     // The staleness drop runs inside find_next itself (document id check), so
-    // no frame is needed.
-    assert!(h.state_mut().find_next(false));
-    assert_eq!(
-        h.state().doc().editor.selection.start(),
-        TextPosition::new(0, 0),
-        "tab 1 searched as a whole file"
+    // no frame is needed. The stale bounds are gone; nothing may be armed
+    // (no user selection on this tab), so the press is not found.
+    let before = h.state().doc().editor.selection.clone();
+    assert!(
+        !h.state_mut().find_next(false),
+        "stale bounds dropped: not found, no whole-file search"
     );
-    // A further press leaves the old bounds' line 0: they were not applied.
-    assert!(h.state_mut().find_next(false));
-    assert_eq!(
-        h.state().doc().editor.selection.start(),
-        TextPosition::new(1, 0)
-    );
+    assert_eq!(h.state().doc().editor.selection, before);
+    assert!(h.state().find.selection_scope.is_none());
+    h.run_steps(2);
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+    h.state_mut().confirm = None;
 }
 
 /// An edit to the document forgets the remembered bounds: the next Find Next
-/// searches the whole new document instead of the stale range.
+/// reports NOT FOUND instead of searching the new document (no whole-file
+/// fallback, nothing selected).
 #[test]
 fn test_find_e2e_scope_selection_forgotten_after_an_edit() {
     let mut h = harness();
     find_setup(&mut h, "zz\nab ab\nend", "ab");
     h.state_mut().settings.search_scope = SearchScope::Selection;
-    h.state_mut()
-        .doc_mut()
-        .editor
-        .select_range(TextPosition::new(1, 0), TextPosition::new(1, 5));
+    user_select(&mut h, TextPosition::new(1, 0), TextPosition::new(1, 5));
     assert!(h.state_mut().find_next(false));
     assert_eq!(
         h.state().doc().editor.selection.start(),
@@ -11131,35 +11805,36 @@ fn test_find_e2e_scope_selection_forgotten_after_an_edit() {
     s.doc_mut().editor.set_text("new\nnew\nab ab\nend");
     s.doc_mut().version += 1;
     h.run_steps(2);
-    assert!(h.state_mut().find_next(false));
-    assert_eq!(
-        h.state().doc().editor.selection.start(),
-        TextPosition::new(2, 0),
-        "the first match in the whole new document, not the stale bounds"
+    let before = h.state().doc().editor.selection.clone();
+    assert!(
+        !h.state_mut().find_next(false),
+        "stale bounds dropped: not found, no whole-file search"
     );
+    assert_eq!(h.state().doc().editor.selection, before);
+    assert!(h.state().find.selection_scope.is_none());
+    h.run_steps(2);
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+    h.state_mut().confirm = None;
 }
 
 /// A block selection made after a remembered scope drops that scope: the next
-/// Find Next searches the whole file instead of staying in the remembered range.
+/// Find Next reports NOT FOUND (a block selection is no scope, and there is
+/// no whole-file fallback).
 #[test]
 fn test_find_e2e_scope_selection_block_selection_is_no_scope() {
     let mut h = harness();
     // Matches on lines 0, 1 and 3; the remembered scope below covers lines 0-1.
     find_setup(&mut h, "ab cd\nab\nzz\nab", "ab");
     h.state_mut().settings.search_scope = SearchScope::Selection;
-    h.state_mut()
-        .doc_mut()
-        .editor
-        .select_range(TextPosition::new(0, 0), TextPosition::new(1, 2));
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(1, 2));
     assert!(h.state_mut().find_next(false));
     assert_eq!(
         h.state().doc().editor.selection.start(),
         TextPosition::new(0, 0),
         "a scope is now remembered for lines 0-1"
     );
-    // Make a block selection over column 0 of lines 0-2 (line 2 has no match,
-    // so the caret sits past every match of the remembered lines 0-1 and the
-    // whole-file search can only land on line 3).
+    // Make a block selection over column 0 of lines 0-2 (a user action, so it
+    // consumes the flag; a block selection is still no usable scope).
     let s = h.state_mut();
     s.doc_mut()
         .editor
@@ -11167,17 +11842,154 @@ fn test_find_e2e_scope_selection_block_selection_is_no_scope() {
     s.doc_mut()
         .editor
         .update_block_selection(TextPosition::new(2, 0), 0);
+    s.tab_mut().view.user_selected = true;
     assert!(
         h.state().doc().editor.selection.is_block(),
         "precondition: the selection is a block"
     );
     h.state_mut().settings.search_wrap_around = true;
+    h.run_steps(2);
+    let before = h.state().doc().editor.selection.clone();
+    assert!(
+        !h.state_mut().find_next(false),
+        "the dropped scope is not replaced by a whole-file search"
+    );
+    assert_eq!(
+        h.state().doc().editor.selection,
+        before,
+        "the block selection is untouched"
+    );
+    assert!(h.state().find.selection_scope.is_none());
+    h.state_mut().confirm = None;
+}
+
+/// An Alt+Shift+Arrow block selection is keyboard input: alone it keeps the
+/// highlighted range (no user-selection flag), and the next search finishes
+/// the scope and does not re-arm it (a block selection is no scope).
+#[test]
+fn test_find_e2e_scope_block_selection_via_keyboard_keeps_the_range_until_the_next_search() {
+    let mut h = harness();
+    find_setup(&mut h, "ab cd\nab\nzz", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut().settings.search_wrap_around = false;
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 5));
+    h.run_steps(2);
+    h.get_by_label("下一個").click();
+    h.run_steps(2);
+    let r = (TextPosition::new(0, 0), TextPosition::new(0, 5));
+    assert_eq!(
+        h.state().tabs[h.state().active].view.find_scope,
+        Some(r),
+        "the yellow range is armed"
+    );
+    // Keyboard block selection: focus the editor without a click (a click
+    // would reset the range — that is the flag path, not the keyboard path).
+    let editor = crate::app::view::editor_id(h.state().doc().id);
+    h.ctx.memory_mut(|m| m.request_focus(editor));
+    h.run_steps(2);
+    let mods = egui::Modifiers {
+        alt: true,
+        shift: true,
+        ..egui::Modifiers::default()
+    };
+    h.key_press_modifiers(mods, Key::ArrowRight);
+    h.run_steps(2);
+    assert!(
+        h.state().doc().editor.selection.is_block(),
+        "precondition: the keyboard made a block selection"
+    );
+    assert!(
+        h.state().find.selection_scope.is_some(),
+        "a keyboard block selection does not reset the range"
+    );
+    assert_eq!(
+        h.state().tabs[h.state().active].view.find_scope,
+        Some(r),
+        "the yellow range is still shown"
+    );
+    // The next search finishes the scope (a block selection is no scope) and
+    // does not re-arm it: with no range left the press reports NOT FOUND.
+    let before = h.state().doc().editor.selection.clone();
+    assert!(!h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection,
+        before,
+        "the block selection is untouched by the not-found press"
+    );
+    assert!(h.state().find.selection_scope.is_none());
+    h.run_steps(2);
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+    h.state_mut().confirm = None;
+}
+
+// ── Group D2: view state driving the highlight painting ─────────────────────
+
+/// After Find Next inside a "Selected text" scope the view still remembers the
+/// user's original selection, so it stays painted.
+#[test]
+fn test_find_e2e_view_keeps_scope_selection_visible_after_find_next() {
+    let mut h = harness();
+    find_setup(&mut h, "x ab\nab\nab x", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    user_select(&mut h, TextPosition::new(1, 0), TextPosition::new(2, 4));
+    h.run_steps(2);
+    // Selecting alone arms nothing; the first Find Next arms the block.
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
     assert!(h.state_mut().find_next(false));
     assert_eq!(
         h.state().doc().editor.selection.start(),
-        TextPosition::new(3, 0),
-        "the dropped scope no longer confines the search to lines 0-1"
+        TextPosition::new(1, 0)
     );
+    h.run_steps(2);
+    assert_eq!(
+        h.state().tabs[h.state().active].view.find_scope,
+        Some((TextPosition::new(1, 0), TextPosition::new(2, 4)))
+    );
+    // Find Next selects the first match inside the scope; the remembered scope
+    // survives so the original selection stays painted.
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(2, 0)
+    );
+    h.run_steps(2);
+    assert_eq!(
+        h.state().tabs[h.state().active].view.find_scope,
+        Some((TextPosition::new(1, 0), TextPosition::new(2, 4)))
+    );
+}
+
+/// Closing the find window clears the scope view state.
+#[test]
+fn test_find_e2e_view_clears_scope_when_window_closed() {
+    let mut h = harness();
+    find_setup(&mut h, "x ab\nab\nab x", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    user_select(&mut h, TextPosition::new(1, 0), TextPosition::new(2, 4));
+    h.run_steps(2);
+    // The first Find Next arms the block (a bare selection arms nothing).
+    assert!(h.state_mut().find_next(false));
+    h.run_steps(2);
+    assert_eq!(
+        h.state().tabs[h.state().active].view.find_scope,
+        Some((TextPosition::new(1, 0), TextPosition::new(2, 4)))
+    );
+    h.state_mut().find.visible = false;
+    h.run_steps(2);
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+}
+
+/// The scope selection is only remembered under the "Selected text" scope.
+#[test]
+fn test_find_e2e_view_scope_absent_under_current_file_scope() {
+    let mut h = harness();
+    find_setup(&mut h, "ab\nab", "ab");
+    h.state_mut()
+        .doc_mut()
+        .editor
+        .select_range(TextPosition::new(0, 0), TextPosition::new(1, 2));
+    h.run_steps(2);
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
 }
 
 // ── Group E: replace once ────────────────────────────────────────────────────
@@ -11237,4 +12049,1391 @@ fn test_find_e2e_replace_once_does_nothing_on_read_only() {
         h.state().doc().editor.selection.end(),
         TextPosition::new(0, 2)
     );
+}
+
+// ── Group B3: "Selected text" scope — wrap-off movement and the scoped count ─
+
+/// The status bar text the app currently shows (empty when nothing is set).
+fn status_text(h: &mut Harness<'static, App>) -> String {
+    h.state().status.clone().map(|(s, _)| s).unwrap_or_default()
+}
+
+/// With wrap-around off, Previous from the whole selection lands on the
+/// scope's last match and Next on its first; focus stays in the query box.
+#[test]
+fn test_find_e2e_scope_selection_wrap_off_next_previous_work_from_whole_selection() {
+    let mut h = harness();
+    find_setup(&mut h, "ab\nab\nzz\nab\nab", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut().settings.search_wrap_around = false;
+    let (r0, r1) = (TextPosition::new(1, 0), TextPosition::new(4, 0));
+    user_select(&mut h, r0, r1);
+    h.run_steps(2);
+    // Matches on lines 1 and 3 are inside R=(1,0)-(4,0); lines 0 and 4 are outside.
+    // Selecting alone never arms the scope, so the scoped count appears only at
+    // the first press.
+    assert_eq!(h.state().find.live.scope_total, None);
+    let qid = h.state().find.query_edit_id.unwrap();
+    h.ctx.memory_mut(|m| m.request_focus(qid));
+    h.run_steps(2);
+    // Part A: Previous first, from the whole-selection state.
+    h.get_by_label("上一個").click();
+    h.run_steps(2);
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(3, 0),
+        "Previous lands on the scope's LAST match"
+    );
+    assert_eq!(
+        h.state().tabs[h.state().active].view.find_scope,
+        Some((r0, r1))
+    );
+    assert_eq!(
+        h.ctx.memory(|m| m.focused()),
+        Some(qid),
+        "focus stays in the query box after 上一個"
+    );
+    assert!(
+        !status_text(&mut h).contains("找不到"),
+        "Previous from the whole selection must find a match"
+    );
+    assert_eq!(
+        h.state().find.live.scope_current,
+        Some(2),
+        "(3,0) is the second scoped match"
+    );
+    // Part B: Next first, from a fresh whole-selection state (the previous
+    // press replaced the selection with the found match): the user re-selects
+    // R — the re-selection RESETS the old range and arms nothing by itself.
+    user_select(&mut h, r0, r1);
+    h.run_steps(2);
+    assert!(
+        h.state().tabs[h.state().active].view.find_scope.is_none(),
+        "a bare re-selection arms nothing"
+    );
+    h.get_by_label("下一個").click();
+    h.run_steps(2);
+    assert_eq!(
+        h.state().tabs[h.state().active].view.find_scope,
+        Some((r0, r1)),
+        "the Next press armed the re-selected R"
+    );
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(1, 0),
+        "Next lands on the scope's FIRST match"
+    );
+    assert_eq!(
+        h.state().find.live.scope_current,
+        Some(1),
+        "(1,0) is the first scoped match"
+    );
+    assert_eq!(
+        h.ctx.memory(|m| m.focused()),
+        Some(qid),
+        "focus stays in the query box after 下一個"
+    );
+}
+
+/// With wrap-around off there is no match before the scope's first one:
+/// Previous reports not found and leaves the selection alone.
+#[test]
+fn test_find_e2e_scope_selection_wrap_off_previous_before_first_match_finds_nothing() {
+    let mut h = harness();
+    find_setup(&mut h, "ab\nab\nzz\nab\nab", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut().settings.search_wrap_around = false;
+    let (r0, r1) = (TextPosition::new(1, 0), TextPosition::new(4, 0));
+    user_select(&mut h, r0, r1);
+    let qid = h.state().find.query_edit_id.unwrap();
+    h.ctx.memory_mut(|m| m.request_focus(qid));
+    h.run_steps(2);
+    h.get_by_label("下一個").click();
+    h.run_steps(2);
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(1, 0)
+    );
+    assert_eq!(
+        h.state().doc().editor.selection.end(),
+        TextPosition::new(1, 2)
+    );
+    h.get_by_label("上一個").click();
+    h.run_steps(2);
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(1, 0),
+        "no earlier match inside the scope: the selection is untouched"
+    );
+    assert_eq!(
+        h.state().doc().editor.selection.end(),
+        TextPosition::new(1, 2)
+    );
+    assert!(
+        status_text(&mut h).contains("找不到"),
+        "wrap off: Previous before the scope's first match reports not found"
+    );
+    // The not-found press has run through the whole range: the scope ends.
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "the not-found Previous ends the scope"
+    );
+    h.run_steps(2);
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+}
+
+/// The scope happens to be exactly one match: the first Next selects it
+/// (starting from the scope's start), the second Next fails instead of
+/// resting on the same match forever, and that not-found press ends the scope.
+#[test]
+fn test_find_e2e_scope_selection_scope_equal_to_one_match_moves_on() {
+    let mut h = harness();
+    find_setup(&mut h, "ab\nzz", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut().settings.search_wrap_around = false;
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 2));
+    h.run_steps(2);
+    assert!(h.state_mut().find_next(false), "first Next finds the match");
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 0)
+    );
+    assert_eq!(
+        h.state().doc().editor.selection.end(),
+        TextPosition::new(0, 2)
+    );
+    assert!(
+        !h.state_mut().find_next(false),
+        "wrap off: the scope must not rest on itself forever"
+    );
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "the not-found press ends the scope"
+    );
+    h.run_steps(2);
+    assert_eq!(h.state().find.live.scope_total, None);
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+}
+
+/// The live count under the "Selected text" scope covers only matches inside
+/// the selection; the whole-document total stays cached but is not shown.
+#[test]
+fn test_find_e2e_scope_selection_count_excludes_matches_outside_the_scope() {
+    let mut h = harness();
+    find_setup(&mut h, "ab\nab\nab", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    user_select(&mut h, TextPosition::new(1, 0), TextPosition::new(1, 2));
+    h.run_steps(3);
+    // Selecting alone arms nothing; the first Find Next arms the block (and
+    // lands on its only match, which is also the whole live selection).
+    assert!(h.state_mut().find_next(false));
+    h.run_steps(3);
+    assert_eq!(
+        h.state().find.live.total,
+        3,
+        "whole-document count is cached"
+    );
+    assert_eq!(h.state().find.live.scope_total, Some(1));
+    // The selection (1,0)-(1,2) exactly covers the one scoped match, so the label takes
+    // the "i / n" form: "1 / 1" (scoped), never a whole-document "共 3 個符合" or a
+    // "2 / 3"-style unscoped rank.
+    assert!(
+        h.query_by_label("1 / 1").is_some(),
+        "the label counts only matches inside the scope"
+    );
+    assert!(
+        h.query_by_label("共 3 個符合").is_none(),
+        "the whole-document count is not shown under the selection scope"
+    );
+    assert!(
+        h.query_by_label("2 / 3").is_none(),
+        "the unscoped rank is not shown under the selection scope"
+    );
+}
+
+/// Enter in the replacement box means Replace and keeps focus there: two presses replace
+/// two matches (regression: focus must not jump to the query box and turn Enter into
+/// Find Next).
+#[test]
+fn test_find_e2e_replace_box_enter_twice_replaces_twice_and_keeps_focus() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab ab", "ab");
+    h.state_mut().find.replacement = "X".into();
+    h.state_mut().find.replace = true;
+    h.run_steps(2);
+    // replace_once only replaces a selection that already covers a whole match,
+    // so park the caret on the first match the way the user would.
+    h.state_mut().pending.push(C::FindNext);
+    h.run_steps(2);
+    let rid = h.state().find.replace_edit_id.unwrap();
+    h.ctx.memory_mut(|m| m.request_focus(rid));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(
+        text(&mut h),
+        "X X ab",
+        "two Enter presses replace two matches"
+    );
+    assert_eq!(
+        h.ctx.memory(|m| m.focused()),
+        Some(rid),
+        "focus never left the replacement box"
+    );
+}
+
+/// With the query box focused (never the editor), Find Next scrolls a match
+/// deep inside the scope into view.
+#[test]
+fn test_find_e2e_scope_selection_scrolls_to_match_with_focus_in_find_window() {
+    let mut h = harness();
+    let mut doc = vec!["zz"; 400].join("\n");
+    doc.replace_range(250 * 3..250 * 3 + 2, "ab");
+    doc.replace_range(260 * 3..260 * 3 + 2, "ab");
+    find_setup(&mut h, &doc, "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut().settings.search_wrap_around = true;
+    user_select(&mut h, TextPosition::new(240, 0), TextPosition::new(270, 0));
+    let qid = h.state().find.query_edit_id.unwrap();
+    h.ctx.memory_mut(|m| m.request_focus(qid));
+    h.run_steps(2);
+    // Making the scope selection visible scrolled near its end; park the view back at
+    // the top so the match on line 250 is off screen before the first 下一個 press.
+    h.state_mut().tab_mut().view.top_row = 0;
+    h.run_steps(1);
+    let top_row_before = h.state().tabs[h.state().active].view.top_row;
+    h.get_by_label("下一個").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(250, 0)
+    );
+    assert!(
+        h.state().tabs[h.state().active].view.top_row > top_row_before,
+        "the editor scrolled to the match although it never had focus (before={:?} after={:?})",
+        top_row_before,
+        h.state().tabs[h.state().active].view.top_row
+    );
+}
+
+/// Wrap on: pressing 下一個 repeatedly walks the scoped matches in order, and
+/// the press that wraps inside the scope ends it (every match inside has been
+/// seen), with the real buttons clicked and frames between.
+#[test]
+fn test_find_e2e_scope_selection_wrap_on_finishes_on_the_press_that_wraps() {
+    let mut h = harness();
+    find_setup(&mut h, "x ab\nab\nab x", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut().settings.search_wrap_around = true;
+    let (r0, r1) = (TextPosition::new(1, 0), TextPosition::new(2, 4));
+    user_select(&mut h, r0, r1);
+    let qid = h.state().find.query_edit_id.unwrap();
+    h.ctx.memory_mut(|m| m.request_focus(qid));
+    for line in [1usize, 2] {
+        h.get_by_label("下一個").click();
+        h.run_steps(2);
+        assert_eq!(
+            h.state().doc().editor.selection.start(),
+            TextPosition::new(line, 0),
+            "Next advances inside the scope"
+        );
+        assert_eq!(
+            h.state().tabs[h.state().active].view.find_scope,
+            Some((r0, r1)),
+            "the yellow range is still shown at N/N"
+        );
+        assert!(h.state().find.selection_scope.is_some());
+    }
+    // Press 3 wraps inside the scope: it lands on the first match and ends
+    // the highlighted range.
+    h.get_by_label("下一個").click();
+    h.run_steps(2);
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(1, 0),
+        "the wrap press lands on the scope's first match"
+    );
+    assert_eq!(
+        h.state().find.info.as_deref(),
+        Some("已從另一端繼續搜尋"),
+        "the wrap press reports the wrap"
+    );
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "the wrap press ends the scope"
+    );
+    h.run_steps(2);
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+}
+
+// ── Group F: the scope ends when the search runs through it ─────────────────
+
+/// Wrap off: two Next presses walk the two matches inside the scope, the third
+/// reports not found — and that press ends the highlighted range.
+#[test]
+fn test_find_e2e_scope_wrap_off_finishes_when_not_found() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut().settings.search_wrap_around = false;
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 5));
+    assert!(h.state_mut().find_next(false));
+    assert!(h.state_mut().find_next(false));
+    assert!(h.state().find.selection_scope.is_some());
+    assert!(
+        !h.state_mut().find_next(false),
+        "wrap off: the third press is not found"
+    );
+    assert!(
+        status_text(&mut h).contains("找不到"),
+        "the third press reports not found"
+    );
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "the not-found press ends the scope"
+    );
+    h.run_steps(2);
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+}
+
+/// Previous finishes the scope symmetrically to Next: wrap off on the press
+/// that finds nothing before the first match, wrap on on the press that wraps.
+#[test]
+fn test_find_e2e_scope_previous_finishes_symmetrically() {
+    // Wrap off: the third Previous is not found and ends the scope.
+    let mut h = harness();
+    find_setup(&mut h, "ab\nab\nzz\nab\nab", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut().settings.search_wrap_around = false;
+    let (r0, r1) = (TextPosition::new(1, 0), TextPosition::new(4, 0));
+    user_select(&mut h, r0, r1);
+    assert!(h.state_mut().find_next(true));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(3, 0)
+    );
+    assert!(
+        h.state().find.selection_scope.is_some(),
+        "alive after the first Previous"
+    );
+    assert!(h.state_mut().find_next(true));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(1, 0)
+    );
+    assert!(
+        h.state().find.selection_scope.is_some(),
+        "alive after the second Previous"
+    );
+    assert!(!h.state_mut().find_next(true));
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "not-found Previous ends the scope"
+    );
+    h.run_steps(2);
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+
+    // Wrap on: the third Previous wraps inside the scope and ends it.
+    let mut h = harness();
+    find_setup(&mut h, "ab\nab\nzz\nab\nab", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut().settings.search_wrap_around = true;
+    user_select(&mut h, r0, r1);
+    assert!(h.state_mut().find_next(true));
+    assert!(h.state_mut().find_next(true));
+    assert!(h.state().find.selection_scope.is_some());
+    assert!(h.state_mut().find_next(true));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(3, 0),
+        "the wrap Previous lands on the scope's last match"
+    );
+    assert_eq!(
+        h.state().find.info.as_deref(),
+        Some("已從另一端繼續搜尋"),
+        "the wrap Previous reports the wrap"
+    );
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "the wrap Previous ends the scope"
+    );
+    h.run_steps(2);
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+}
+
+/// Replacing the last match inside the scope ends it: the Find Next that
+/// follows the second Replace finds nothing and drops the highlighted range —
+/// WITHOUT popping the not-found message box (the box is for the user's own
+/// presses; only the next Replace press, with no range left, opens it).
+#[test]
+fn test_find_e2e_scope_replace_last_match_finishes() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut().settings.search_wrap_around = false;
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 5));
+    h.state_mut().find.replacement = "X".into();
+    assert!(h.state_mut().find_next(false));
+    h.state_mut().replace_once();
+    h.run_steps(2);
+    assert!(
+        h.state().find.selection_scope.is_some(),
+        "alive while a match remains"
+    );
+    h.state_mut().replace_once();
+    assert_eq!(text(&mut h), "X X", "both matches replaced");
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "replacing the last match ends the scope"
+    );
+    h.run_steps(2);
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 3),
+        "the caret stays after the last replacement"
+    );
+    // The automatic not-found after the replace is status-only: no box.
+    assert!(
+        h.state().confirm.is_none(),
+        "replacing the last match must not pop the message box"
+    );
+    assert!(
+        h.state()
+            .find
+            .info
+            .as_deref()
+            .is_some_and(|i| i.contains("找不到")),
+        "the status reports the miss"
+    );
+    // The USER presses Replace once more: now there is no range, so the box
+    // opens.
+    h.state_mut().replace_once();
+    h.run_steps(2);
+    assert!(
+        matches!(h.state().confirm, Some(Confirm::Message { .. })),
+        "the user's Replace press with no range opens the message box"
+    );
+    h.state_mut().confirm = None;
+}
+
+/// Wrap-on variant: replacing the LAST in-range match makes the automatic
+/// Find Next run its wrap pass, find nothing and end the scope — WITHOUT a
+/// message box; only the user's further Replace press (no range) opens it.
+#[test]
+fn test_find_e2e_scope_wrap_on_replace_last_match_finishes_without_a_message_box() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut().settings.search_wrap_around = true;
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 5));
+    h.state_mut().find.replacement = "X".into();
+    assert!(h.state_mut().find_next(false));
+    // First replace: a match remains, the automatic Next lands on it normally
+    // (no wrap, no box).
+    h.state_mut().replace_once();
+    h.run_steps(2);
+    assert_eq!(text(&mut h), "X ab");
+    assert!(h.state().confirm.is_none());
+    assert!(h.state().find.selection_scope.is_some());
+    // Second replace: it was the last in-range match, so the automatic Next
+    // runs its wrap pass, finds nothing and ends the scope — no message box.
+    h.state_mut().replace_once();
+    assert_eq!(text(&mut h), "X X", "both matches replaced");
+    assert!(
+        h.state().confirm.is_none(),
+        "the wrap pass must not pop the box"
+    );
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "the wrap press ended the scope"
+    );
+    h.run_steps(2);
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+    assert!(
+        h.state()
+            .find
+            .info
+            .as_deref()
+            .is_some_and(|i| i.contains("找不到")),
+        "the status reports the miss"
+    );
+    // The USER presses Replace once more: no range, so the box opens.
+    h.state_mut().replace_once();
+    h.run_steps(2);
+    assert_eq!(text(&mut h), "X X", "nothing replaced without a range");
+    assert!(
+        matches!(h.state().confirm, Some(Confirm::Message { .. })),
+        "the user's Replace press with no range opens the message box"
+    );
+    h.state_mut().confirm = None;
+}
+
+/// A freshly selected block that contains no match is armed by the first
+/// search and then ends on that not-found press; selecting alone arms nothing.
+#[test]
+fn test_find_e2e_scope_fresh_block_without_matches_survives_until_searched() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab\nzz", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    user_select(&mut h, TextPosition::new(1, 0), TextPosition::new(1, 2));
+    h.run_steps(5);
+    // Selecting alone arms nothing: the block is just the live selection, and
+    // no scope memory exists yet.
+    assert_eq!(
+        h.state().find.selection_scope.map(|(_, _, s, e)| (s, e)),
+        None,
+        "a bare selection arms nothing"
+    );
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+    // The FIRST search arms the fresh block and searches it: no match inside,
+    // so that same not-found press ends the scope.
+    assert!(
+        !h.state_mut().find_next(false),
+        "searching it finds nothing"
+    );
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "the searched block ends the scope on not-found"
+    );
+    h.run_steps(2);
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+}
+
+/// A new user selection made in the middle of a search resets the old scope;
+/// the next Find Next arms the new block and searches inside it.
+#[test]
+fn test_find_e2e_scope_reselect_then_next_searches_the_new_block() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab\nab ab\nzz", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 5));
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 0)
+    );
+    // The user selects line 1 instead: the old range resets, nothing is armed.
+    user_select(&mut h, TextPosition::new(1, 0), TextPosition::new(1, 5));
+    h.run_steps(2);
+    assert!(h.state().find.selection_scope.is_none());
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+    // The next Find Next arms the new block and searches inside it.
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().find.selection_scope.map(|(_, _, s, e)| (s, e)),
+        Some((TextPosition::new(1, 0), TextPosition::new(1, 5))),
+        "the new selection is the new scope"
+    );
+    assert_eq!(
+        h.state().tabs[h.state().active].view.find_scope,
+        Some((TextPosition::new(1, 0), TextPosition::new(1, 5))),
+        "the yellow shows the new block only"
+    );
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(1, 0),
+        "the search runs inside the new block"
+    );
+    assert_eq!(
+        h.state().doc().editor.selection.end(),
+        TextPosition::new(1, 2)
+    );
+}
+
+/// The real reproduction of the user's report: dragging a new selection in the
+/// middle of a search resets the old range (no poisoned intermediate state),
+/// and the next Find Next arms the dragged block and searches inside it.
+#[test]
+fn test_find_e2e_scope_reselect_by_drag_makes_the_new_block_the_scope() {
+    use eframe::egui;
+    let mut h = harness();
+    // Fixed width BEFORE the document is laid out, so `widths.cell_w` matches
+    // the layout the coordinate recipe relies on.
+    h.state_mut().settings.fixed_width = true;
+    find_setup(&mut h, "ab ab\nab ab\nzz", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 5));
+    let qid = h.state().find.query_edit_id.unwrap();
+    h.ctx.memory_mut(|m| m.request_focus(qid));
+    h.get_by_label("下一個").click();
+    h.run_steps(2);
+    h.get_by_label("下一個").click();
+    h.run_steps(2);
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 3),
+        "precondition: two Next presses inside the old block"
+    );
+    let (rect, cell_w, row_h) = {
+        let s = h.state_mut();
+        let rect = s.tab_mut().view.text_rect;
+        let row_h = (s.widths.text_h * s.settings.line_spacing.clamp(100, 250) as f32 / 100.0)
+            .round()
+            .max(1.0);
+        (rect, s.widths.cell_w, row_h)
+    };
+    let y = |row: f32| rect.top() + row * row_h + 4.0;
+    let x = |col: f32| rect.left() + col * cell_w;
+    // Drag on line 1 from col 2 to col 5, with one intermediate hover: the live
+    // selection passes through ranges that contain no complete match.
+    h.drag_at(egui::pos2(x(2.0), y(1.0)));
+    h.run_steps(1);
+    h.hover_at(egui::pos2(x(3.0), y(1.0)));
+    h.run_steps(1);
+    h.hover_at(egui::pos2(x(5.0), y(1.0)));
+    h.run_steps(1);
+    h.drop_at(egui::pos2(x(5.0), y(1.0)));
+    h.run_steps(2);
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(1, 2),
+        "precondition: the drag started at line 1 col 2 (the space)"
+    );
+    assert_eq!(
+        h.state().doc().editor.selection.end(),
+        TextPosition::new(1, 5),
+        "precondition: the drag ended at line 1 col 5"
+    );
+    // The drag RESET the old range; a bare selection arms nothing.
+    assert!(h.state().find.selection_scope.is_none());
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+    // The next Find Next arms the dragged block and searches inside it.
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().find.selection_scope.map(|(_, _, s, e)| (s, e)),
+        Some((TextPosition::new(1, 2), TextPosition::new(1, 5))),
+        "the dragged block is the new scope"
+    );
+    assert_eq!(
+        h.state().tabs[h.state().active].view.find_scope,
+        Some((TextPosition::new(1, 2), TextPosition::new(1, 5))),
+        "the yellow shows the dragged block only"
+    );
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(1, 3),
+        "the search runs inside the dragged block"
+    );
+    assert_eq!(
+        h.state().doc().editor.selection.end(),
+        TextPosition::new(1, 5)
+    );
+}
+
+/// A programmatic selection that EQUALS the last find result must not re-arm
+/// the scope: it is the search's own selection, not a fresh user selection.
+/// With no range left, the next Find Next reports NOT FOUND — nothing is
+/// searched and nothing changes.
+#[test]
+fn test_find_e2e_scope_programmatic_selection_does_not_rearm() {
+    let mut h = harness();
+    find_setup(&mut h, "ab cd\nab\nzz", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 5));
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(0, 0)
+    );
+    // A programmatic re-selection of the same range (what a macro step or an
+    // undo-restored selection looks like to the find code: the range without
+    // the user-selection flag). It is EQUAL to the last find result. The armed
+    // block from the first search is still alive (no edit happened), so first
+    // run it through: with wrap off the second press finds nothing inside and
+    // ends the scope.
+    h.state_mut().settings.search_wrap_around = false;
+    assert!(
+        !h.state_mut().find_next(false),
+        "the rest of the block has no further match"
+    );
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "the searched block ended the scope on not-found"
+    );
+    h.state_mut()
+        .doc_mut()
+        .editor
+        .select_range(TextPosition::new(0, 0), TextPosition::new(0, 2));
+    h.run_steps(3);
+    // The bare re-selection arms nothing by itself; the next Find Next must
+    // refuse to arm from it: with no range left it reports NOT FOUND and
+    // never falls back to the whole file.
+    assert!(h.state().find.selection_scope.is_none());
+    let before = h.state().doc().editor.selection.clone();
+    assert!(
+        !h.state_mut().find_next(false),
+        "the programmatic selection cannot arm: not found, no fallback"
+    );
+    assert_eq!(h.state().doc().editor.selection, before);
+    h.run_steps(2);
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "the programmatic selection did not re-arm the scope"
+    );
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+    h.state_mut().confirm = None;
+}
+
+/// Select All is a user selection: alone it arms nothing; the next Find Next
+/// arms the whole document as the "Selected text" scope.
+#[test]
+fn test_find_e2e_scope_select_all_then_next_arms_the_whole_document() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab\nab", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut().pending.push(C::SelectAll);
+    h.run_steps(3);
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "Select All alone never arms the scope"
+    );
+    let end = {
+        let s = h.state();
+        let last = s.doc().editor.lines.len() - 1;
+        TextPosition::new(last, s.doc().editor.line_char_count(last))
+    };
+    assert!(h.state_mut().find_next(false));
+    assert_eq!(
+        h.state().find.selection_scope.map(|(_, _, s, e)| (s, e)),
+        Some((TextPosition::new(0, 0), end)),
+        "the Find Next armed the whole document as the scope"
+    );
+}
+
+/// Under the "Selected text" scope the whole-document count must never be shown:
+/// before a search arms the range (and after the search clears it) the count
+/// label stays empty, and the armed range's own count appears with the first
+/// Find Next.
+#[test]
+fn test_find_e2e_scope_label_shows_no_whole_document_count_without_a_range() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab\nab ab\nab", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 5));
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("共 3 個符合").is_none(),
+        "the whole-document count is not shown under the selection scope"
+    );
+    assert!(h.query_by_label("1 / 2").is_none());
+    h.get_by_label("下一個").click();
+    h.run_steps(2);
+    assert!(
+        h.query_by_label("1 / 2").is_some(),
+        "the armed range's own count shows after the first search"
+    );
+}
+
+/// While the yellow range is shown, a single click in the editor clears it (a
+/// click is the first step of an edit); keyboard selection changes — a
+/// Shift+Arrow extension — leave the range alone.
+#[test]
+fn test_find_e2e_scope_click_in_editor_clears_the_highlighted_range() {
+    use eframe::egui;
+    let mut h = harness();
+    find_setup(&mut h, "ab ab\nab ab\nzz", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 5));
+    h.run_steps(2);
+    h.get_by_label("下一個").click();
+    h.run_steps(2);
+    assert_eq!(
+        h.state().tabs[h.state().active].view.find_scope,
+        Some((TextPosition::new(0, 0), TextPosition::new(0, 5))),
+        "the yellow range is shown"
+    );
+    let (rect, cell_w, row_h) = {
+        let s = h.state_mut();
+        let rect = s.tab_mut().view.text_rect;
+        let row_h = (s.widths.text_h * s.settings.line_spacing.clamp(100, 250) as f32 / 100.0)
+            .round()
+            .max(1.0);
+        (rect, s.widths.cell_w, row_h)
+    };
+    // A plain single click on line 2 (col 1), which has no match.
+    let click = egui::pos2(rect.left() + 1.0 * cell_w, rect.top() + 2.0 * row_h + 4.0);
+    h.hover_at(click);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos: click,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::default(),
+        });
+    }
+    h.run_steps(2);
+    assert!(
+        h.state().doc().editor.selection.is_empty(),
+        "the click collapsed the selection to a caret"
+    );
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "the click cleared the highlighted range"
+    );
+    h.run_steps(2);
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+    // With the range cleared and the click's caret selection already consumed
+    // (an empty selection arms nothing), the press is NOT FOUND: no whole-file
+    // fallback, nothing is selected.
+    let before = h.state().doc().editor.selection.clone();
+    assert!(
+        !h.state_mut().find_next(false),
+        "no range after the click: not found, no whole-file fallback"
+    );
+    assert_eq!(h.state().doc().editor.selection, before);
+    assert!(h.state().find.selection_scope.is_none());
+    h.state_mut().confirm = None;
+
+    // The keyboard analogue: a click (above) gives the editor focus and reset
+    // the range; a keyboard selection plus the next search arms a fresh one,
+    // and further keyboard selection changes — an arrow key among them — leave
+    // the range alone.
+    let click2 = egui::pos2(rect.left() + 1.0 * cell_w, rect.top() + 1.0 * row_h + 4.0);
+    h.hover_at(click2);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos: click2,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::default(),
+        });
+    }
+    h.run_steps(2);
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(1, 1),
+        "the click parked the caret on line 1 (the editor now has focus)"
+    );
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    for _ in 0..4 {
+        h.key_press_modifiers(shift, Key::ArrowRight);
+    }
+    h.run_steps(2);
+    assert_eq!(
+        (
+            h.state().doc().editor.selection.start(),
+            h.state().doc().editor.selection.end()
+        ),
+        (TextPosition::new(1, 1), TextPosition::new(1, 5)),
+        "the keyboard selection is in place"
+    );
+    assert!(h.state_mut().find_next(false), "the search arms the block");
+    assert_eq!(
+        h.state().doc().editor.selection.start(),
+        TextPosition::new(1, 3),
+        "the search runs inside the keyboard-selected block"
+    );
+    h.run_steps(2);
+    assert_eq!(
+        h.state().tabs[h.state().active].view.find_scope,
+        Some((TextPosition::new(1, 1), TextPosition::new(1, 5))),
+        "the yellow range is armed"
+    );
+    // A Shift+ArrowLeft extension (a keyboard selection change) must not reset
+    // the range.
+    h.key_press_modifiers(shift, Key::ArrowLeft);
+    h.run_steps(2);
+    assert!(
+        h.state().find.selection_scope.is_some(),
+        "an arrow key does not clear the highlighted range"
+    );
+    assert_eq!(
+        h.state().tabs[h.state().active].view.find_scope,
+        Some((TextPosition::new(1, 1), TextPosition::new(1, 5))),
+        "the yellow range is still shown after an arrow key"
+    );
+}
+
+/// With scope = Selected text and only a caret (no selection, none pending),
+/// Next reports NOT FOUND in a message box: no whole-file fallback, and the
+/// live selection is untouched.
+#[test]
+fn test_find_e2e_scope_next_without_a_range_is_not_found_no_fallback() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab ab", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut().settings.search_wrap_around = false;
+    let before = h.state().doc().editor.selection.clone();
+    assert!(
+        !h.state_mut().find_next(false),
+        "caret only: not found, no whole-file fallback"
+    );
+    assert_eq!(
+        h.state().doc().editor.selection,
+        before,
+        "the caret is untouched"
+    );
+    assert!(h.state().find.selection_scope.is_none());
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+    assert!(
+        matches!(h.state().confirm, Some(Confirm::Message { .. })),
+        "the message box reports the miss"
+    );
+    h.state_mut().confirm = None;
+}
+
+/// A KEYBOARD-made selection after a search never arms the scope: it reaches
+/// the find code without the user-selection flag, so the next Find Next has no
+/// range and reports NOT FOUND — no whole-file fallback.
+#[test]
+fn test_find_e2e_scope_keyboard_selection_after_a_search_cannot_arm_the_scope() {
+    let mut h = harness();
+    find_setup(&mut h, "ab\nzz ab\nab", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    // The user makes a keyboard selection of line 1 (no user-selection flag,
+    // exactly as real keys do): keys alone arm nothing.
+    h.state_mut()
+        .doc_mut()
+        .editor
+        .select_range(TextPosition::new(1, 0), TextPosition::new(1, 5));
+    h.run_steps(2);
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "keys alone arm nothing"
+    );
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+    // The next Find Next has no range and the keyboard selection cannot arm
+    // one: not found, no whole-file fallback, the selection is untouched.
+    let before = h.state().doc().editor.selection.clone();
+    assert!(
+        !h.state_mut().find_next(false),
+        "keyboard selection cannot arm: not found, no fallback"
+    );
+    assert_eq!(h.state().doc().editor.selection, before);
+    assert!(h.state().find.selection_scope.is_none());
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+    assert!(
+        matches!(h.state().confirm, Some(Confirm::Message { .. })),
+        "the message box reports the miss"
+    );
+    h.state_mut().confirm = None;
+}
+
+/// The block Replace All left selected is programmatic: when the scope later
+/// ends (zero matches left), a Find Next must not re-arm the scope from that
+/// re-selected block — with no range left it reports NOT FOUND.
+#[test]
+fn test_find_e2e_scope_replace_block_does_not_arm_on_next() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab\nzz", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 5));
+    h.state_mut().find.replacement = "X".into();
+    h.state_mut().replace_all();
+    h.run_steps(3);
+    assert_eq!(text(&mut h), "X X\nzz", "both matches replaced");
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "zero matches left inside: the scope is finished"
+    );
+    // No range first: the press reports not-found and no scope was armed from
+    // the Replace block.
+    assert!(
+        !h.state_mut().find_next(false),
+        "no range: nothing left to find"
+    );
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "the Replace block must not arm the scope"
+    );
+    // With no range left (and none pending), even a query that WOULD match
+    // reports not found: the press never falls back to the whole file and no
+    // scope was armed from the Replace block.
+    h.state_mut().find.query = "X".into();
+    h.run_steps(2);
+    assert!(
+        !h.state_mut().find_next(false),
+        "no range: not found, no whole-file search"
+    );
+    assert!(h.state().find.selection_scope.is_none());
+    h.state_mut().confirm = None;
+    h.run_steps(2);
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "the Replace block did not arm the scope"
+    );
+}
+
+/// Pressing Replace while the live selection is a match OUTSIDE the armed
+/// scope must not replace that match, and the scope's end must not be
+/// re-computed from the out-of-range match end. The Replace press runs the
+/// scoped search with its start clamped into the range, so it lands on the
+/// range's FIRST match without reporting a wrap — the range survives.
+#[test]
+fn test_find_e2e_scope_replace_with_a_selection_outside_the_scope_replaces_nothing() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab\nab ab", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut().find.replacement = "X".into();
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 5));
+    assert!(h.state_mut().find_next(false), "the scope arms and finds");
+    // Keyboard-select a match outside the scope (no user-selection flag).
+    h.state_mut()
+        .doc_mut()
+        .editor
+        .select_range(TextPosition::new(1, 0), TextPosition::new(1, 2));
+    h.run_steps(2);
+    h.state_mut().replace_once();
+    h.run_steps(2);
+    assert_eq!(
+        text(&mut h),
+        "ab ab\nab ab",
+        "the out-of-scope match was not replaced"
+    );
+    // The scoped search clamped its start into the range: it landed on the
+    // range's first match, without a wrap, and the range survives.
+    assert_eq!(
+        (
+            h.state().doc().editor.selection.start(),
+            h.state().doc().editor.selection.end()
+        ),
+        (TextPosition::new(0, 0), TextPosition::new(0, 2)),
+        "the search landed on the range's first match"
+    );
+    assert!(
+        h.state().find.selection_scope.is_some(),
+        "the range survives: no wrap was reported"
+    );
+    assert_ne!(
+        h.state().find.info.as_deref(),
+        Some("已從另一端繼續搜尋"),
+        "the clamp must not report a wrap"
+    );
+    assert_eq!(
+        h.state().tabs[h.state().active].view.find_scope,
+        Some((TextPosition::new(0, 0), TextPosition::new(0, 5))),
+        "the yellow range is still shown"
+    );
+}
+
+/// Replace All under the "Selected text" scope with no range at all reports
+/// NOT FOUND in a message box: it never replaces the whole file.
+#[test]
+fn test_find_e2e_scope_replace_all_without_a_range_reports_not_found_in_a_message_box() {
+    let mut h = harness();
+    find_setup(&mut h, "ab ab\nab", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.state_mut().find.replacement = "X".into();
+    h.state_mut().replace_all();
+    assert_eq!(
+        text(&mut h),
+        "ab ab\nab",
+        "nothing replaced without a range"
+    );
+    assert!(
+        matches!(h.state().confirm, Some(Confirm::Message { .. })),
+        "the message box reports the miss"
+    );
+    h.state_mut().confirm = None;
+    assert!(h.state().find.selection_scope.is_none());
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+}
+
+/// The Selected-text not-found message box names the query string.
+#[test]
+fn test_find_e2e_scope_not_found_message_box_lists_the_query() {
+    let mut h = harness();
+    find_setup(&mut h, "zz zz", "needle");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    assert!(!h.state_mut().find_next(false));
+    match &h.state().confirm {
+        Some(Confirm::Message { title, text }) => {
+            assert_eq!(title, "尋找和取代", "the find window's title");
+            assert!(
+                text.contains("needle"),
+                "the message names the query: {text}"
+            );
+        }
+        _ => panic!("expected a message dialog"),
+    }
+    h.state_mut().confirm = None;
+}
+
+/// A left click on the line-number gutter (a line-selection action that gives
+/// the editor focus, like a text click) clears the highlighted range.
+#[test]
+fn test_find_e2e_scope_gutter_click_clears_the_highlighted_range() {
+    use eframe::egui;
+    let mut h = harness();
+    find_setup(&mut h, "ab ab\nzz\nab", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 5));
+    h.run_steps(2);
+    h.get_by_label("下一個").click();
+    h.run_steps(2);
+    assert_eq!(
+        h.state().tabs[h.state().active].view.find_scope,
+        Some((TextPosition::new(0, 0), TextPosition::new(0, 5))),
+        "the yellow range is shown"
+    );
+    let (rect, row_h) = {
+        let s = h.state_mut();
+        let rect = s.tab_mut().view.text_rect;
+        let row_h = (s.widths.text_h * s.settings.line_spacing.clamp(100, 250) as f32 / 100.0)
+            .round()
+            .max(1.0);
+        (rect, row_h)
+    };
+    // Left-click the line-number gutter of line 2 (index 1): just left of the
+    // text area, past the line numbers' right edge.
+    let gutter_click = egui::pos2(rect.left() - 12.0, rect.top() + row_h + 4.0);
+    h.hover_at(gutter_click);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos: gutter_click,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::default(),
+        });
+    }
+    h.run_steps(2);
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "the gutter click cleared the highlighted range"
+    );
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+}
+
+/// Clicking a fold arrow is a VIEW operation: it toggles the fold but must
+/// not clear (or re-arm) the highlighted "Selected text" range.
+#[test]
+fn test_find_e2e_scope_fold_arrow_click_keeps_the_highlighted_range() {
+    use eframe::egui;
+    let dir = std::env::temp_dir().join(format!("madedit-scope-fold-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("scope.nut");
+    std::fs::write(&file, "func a() {\n    let x = 1;\n}\nab ab\nzz\n").unwrap();
+    let mut h = harness();
+    h.state_mut().settings.code_folding = true;
+    h.state_mut().open_path(&file);
+    // Same document content through `find_setup`: keeps the file's syntax (so
+    // the foldable block exists) while resetting the find window's state.
+    find_setup(&mut h, "func a() {\n    let x = 1;\n}\nab ab\nzz\n", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    user_select(&mut h, TextPosition::new(3, 0), TextPosition::new(3, 5));
+    h.run_steps(2);
+    h.get_by_label("下一個").click();
+    h.run_steps(2);
+    let r = (TextPosition::new(3, 0), TextPosition::new(3, 5));
+    assert_eq!(
+        h.state().tabs[h.state().active].view.find_scope,
+        Some(r),
+        "the yellow range is shown"
+    );
+    let (rect, visible_rows) = {
+        let s = h.state();
+        (
+            s.tabs[s.active].view.text_rect,
+            s.tabs[s.active].view.visible_rows,
+        )
+    };
+    let row_h = rect.height() / visible_rows.max(1) as f32;
+    // Click the fold arrow of line 0 (the marker right of the line numbers,
+    // just left of the text area).
+    let fold_click = egui::pos2(rect.left() - 12.0, rect.top() + row_h * 0.5);
+    h.hover_at(fold_click);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos: fold_click,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.run_steps(3);
+    assert!(
+        h.state().tabs[h.state().active].view.has_folds(),
+        "the fold arrow toggled the block"
+    );
+    assert!(
+        h.state().find.selection_scope.is_some(),
+        "the fold arrow did not clear the scope"
+    );
+    assert_eq!(
+        h.state().tabs[h.state().active].view.find_scope,
+        Some(r),
+        "the yellow range survives the fold arrow click"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A block (column) selection is user input too: it must consume the
+/// user-selection flag while it is alive, so a later Find result (which is
+/// programmatic) can never re-arm the scope from itself.
+#[test]
+fn test_find_e2e_scope_block_selection_consumes_the_user_flag() {
+    let mut h = harness();
+    find_setup(&mut h, "ab cd\nab", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    // Make a block selection the way the user's input produces it: the block
+    // selection plus the user-selection flag (set by Alt+Shift+arrows and by
+    // Alt-drag in the input handler).
+    {
+        let s = h.state_mut();
+        s.doc_mut()
+            .editor
+            .select_range(TextPosition::new(0, 0), TextPosition::new(0, 0));
+        s.doc_mut()
+            .editor
+            .update_block_selection(TextPosition::new(0, 2), 2);
+        s.tab_mut().view.user_selected = true;
+    }
+    h.run_steps(3);
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "a block selection is no scope: the flag is consumed, nothing re-arms"
+    );
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+    // No range (a block selection is no scope, and none may be armed): Find
+    // Next reports NOT FOUND — no whole-file fallback, nothing selected.
+    let before = h.state().doc().editor.selection.clone();
+    assert!(
+        !h.state_mut().find_next(false),
+        "no range: not found, no whole-file fallback"
+    );
+    assert_eq!(h.state().doc().editor.selection, before);
+    h.run_steps(3);
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "the programmatic find result must not re-arm the scope"
+    );
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
+    h.state_mut().confirm = None;
+}
+
+/// A right-click acts on the current selection: it must not clear or re-arm
+/// the highlighted "Selected text" range (UltraEdit keeps the range too).
+#[test]
+fn test_find_e2e_scope_right_click_keeps_the_highlighted_range() {
+    use eframe::egui;
+    let mut h = harness();
+    find_setup(&mut h, "ab ab\nzz", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 5));
+    h.run_steps(2);
+    h.get_by_label("下一個").click();
+    h.run_steps(2);
+    let r = (TextPosition::new(0, 0), TextPosition::new(0, 5));
+    assert_eq!(
+        h.state().tabs[h.state().active].view.find_scope,
+        Some(r),
+        "the yellow range is shown"
+    );
+    // Right-click on line 1, outside the selection: the caret moves (no user
+    // flag), and the editor context menu opens.
+    let (rect, row_h) = {
+        let s = h.state_mut();
+        let rect = s.tab_mut().view.text_rect;
+        let row_h = (s.widths.text_h * s.settings.line_spacing.clamp(100, 250) as f32 / 100.0)
+            .round()
+            .max(1.0);
+        (rect, row_h)
+    };
+    let right_click = egui::pos2(rect.left() + 30.0, rect.top() + row_h + 10.0);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos: right_click,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.run_steps(2);
+    assert!(
+        h.query_all_by(|n| n.label().is_some_and(|l| l.contains("全選")))
+            .next()
+            .is_some(),
+        "the right click opened the editor context menu"
+    );
+    assert!(
+        h.state().find.selection_scope.is_some(),
+        "the right click did not clear the scope"
+    );
+    assert_eq!(
+        h.state().tabs[h.state().active].view.find_scope,
+        Some(r),
+        "the yellow range survives the right click"
+    );
+    // A further right-click dismisses the opened menu (a press outside the
+    // popup closes it) and still touches neither the scope nor the yellow.
+    // (Escape is no good here: with no dialog open it closes the find window
+    // itself, which is a different feature.)
+    let right_click2 = egui::pos2(rect.left() + 34.0, rect.top() + row_h + 10.0);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos: right_click2,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.run_steps(2);
+    assert!(
+        h.state().find.selection_scope.is_some(),
+        "dismissing the context menu keeps the scope"
+    );
+    assert_eq!(h.state().tabs[h.state().active].view.find_scope, Some(r));
+}
+
+/// A click made while the window was closed is applied when the scope is next
+/// active: the remembered range is cleared, as any selection would be.
+#[test]
+fn test_find_e2e_scope_click_while_window_closed_then_reopen_clears_the_range() {
+    use eframe::egui;
+    let mut h = harness();
+    find_setup(&mut h, "ab ab\nzz", "ab");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    user_select(&mut h, TextPosition::new(0, 0), TextPosition::new(0, 5));
+    h.run_steps(2);
+    h.get_by_label("下一個").click();
+    h.run_steps(2);
+    assert!(h.state().find.selection_scope.is_some());
+    // Close the window: the remembered range survives the close.
+    h.state_mut().find.visible = false;
+    h.run_steps(2);
+    assert!(h.state().find.selection_scope.is_some());
+    // A real left click in the editor while the window is closed collapses
+    // the selection and sets the user flag; the per-frame path consumes it
+    // (clearing the stale range and arming the next search) before any
+    // visibility check.
+    let (rect, row_h) = {
+        let s = h.state_mut();
+        let rect = s.tab_mut().view.text_rect;
+        let row_h = (s.widths.text_h * s.settings.line_spacing.clamp(100, 250) as f32 / 100.0)
+            .round()
+            .max(1.0);
+        (rect, row_h)
+    };
+    let click = egui::pos2(rect.left() + 30.0, rect.top() + row_h + 10.0);
+    h.hover_at(click);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos: click,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.run_steps(2);
+    // Reopen the window: the click made while it was closed is honoured — the
+    // stale range is cleared instead of coming back with the yellow.
+    h.state_mut().pending.push(C::Replace);
+    h.run_steps(3);
+    assert!(
+        h.state().find.selection_scope.is_none(),
+        "the click while closed cleared the remembered range on reopen"
+    );
+    assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
 }
