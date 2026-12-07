@@ -819,6 +819,10 @@ impl App {
                     }
                 } else {
                     self.doc_mut().editor.select_all();
+                    // Select All is a user selection action: the user-selection
+                    // flag flows through the same consumption as a click (it
+                    // clears the highlighted range and arms the next search).
+                    self.tab_mut().view.user_selected = true;
                 }
             }
             C::StartEndSelecting => {

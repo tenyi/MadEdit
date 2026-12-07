@@ -524,6 +524,11 @@ pub(super) fn interact(
                 ed.move_caret_to(pos, modifiers.shift || doc.selecting_mode);
                 view.drag = Some(Drag::Select);
             }
+            // The user pressed the LEFT button in the editor: this click (which a drag
+            // selection or a click-away begins with) resets the find window's
+            // "Selected text" highlighted range. Right/middle clicks never reach this
+            // branch (the condition filters the primary button).
+            view.user_selected = true;
             view.preferred_x = None;
             view.highlight_word = None;
         }
@@ -598,6 +603,11 @@ pub(super) fn interact(
                 }
             }
             // 在選取範圍外按右鍵時移動游標
+            // Only selection-changing pointer input carries the flag;
+            // right-click, the fold arrows and the bookmark strip act on the
+            // view or on the existing selection and do not (UltraEdit keeps
+            // the range for these too), so this caret move must never re-arm
+            // or clear the find window's "Selected text" scope.
             let sel = doc.editor.selection;
             if sel.is_empty() || pos < sel.start() || pos > sel.end() {
                 doc.editor.move_caret_to(pos, false);
@@ -628,6 +638,10 @@ pub(super) fn interact(
             let line = row_at(view, &doc.editor, p);
             if view.toggle_fold_at(line) == Some(true) {
                 // 游標若剛好落在折疊區內，移到折疊頭；否則下一幀會為了顯示游標而自動展開
+                // (The caret move here is a side effect of a VIEW operation and
+                // intentionally does NOT set the user-selection flag: a fold
+                // arrow must not clear the find window's "Selected text"
+                // range, like a right-click.)
                 if let Some(header) = view.fold_header_for_line(doc.editor.selection.head.line) {
                     doc.editor
                         .move_caret_to(TextPosition::new(header, 0), false);
@@ -640,12 +654,21 @@ pub(super) fn interact(
         {
             let line = row_at(view, &doc.editor, p);
             doc.editor.move_caret_to(TextPosition::new(line, 0), false);
+            // A bookmark toggle is a VIEW operation (even though it moves the
+            // caret): it intentionally does NOT set the user-selection flag,
+            // so the find window's "Selected text" range survives it.
             doc.editor.toggle_bookmark();
         } else if gutter_resp.drag_started() || gutter_resp.clicked() {
             // 起始行同樣取「按下」的位置，否則拖曳起點會落在拖曳開始時的指標位置
             let origin = pointer.press_origin().unwrap_or(p);
             let line = row_at(view, &doc.editor, origin);
             view.drag = Some(Drag::Lines { anchor_line: line });
+            // A gutter click takes the editor focus just like a text click and
+            // starts a line selection, so it counts as user selection input too:
+            // the find window's "Selected text" range resets here as well
+            // (UltraEdit clears the range on a gutter click). Set once per
+            // press — this branch runs once for the press, not per drag frame.
+            view.user_selected = true;
         }
         if let Some(Drag::Lines { anchor_line }) = view.drag {
             let line = row_at(view, &doc.editor, p);

@@ -152,6 +152,23 @@ pub struct ViewState {
     /// `find_cache_id`.
     find_cache: HashMap<u64, Vec<(usize, usize)>>,
     find_cache_id: u64,
+    /// While the "Selected text" scope is in use: the user's original selection, kept
+    /// painted in the scope colour (yellow) while a Selected-text search is in progress.
+    pub find_scope: Option<(TextPosition, TextPosition)>,
+    /// Set when the user presses the left mouse button in the editor. Selecting is the first
+    /// step of an edit, so a click resets the find window's highlighted "Selected text" range:
+    /// the click gives the editor focus and clears the yellow, after which the editor's normal
+    /// drag/selection flow takes over. Keyboard selection changes (arrow keys, Shift+extend,
+    /// Select All), right-click, Go To, bracket/bookmark jumps and scrolling leave the range
+    /// alone — focus is entered by a click, which already reset it. The range is armed from the
+    /// live selection when a search starts, never by the selection alone.
+    pub user_selected: bool,
+    /// Set when a user selection action happens (left-click in the text or gutter, or Select
+    /// All) while the 'Selected text' scope is in use; the first search after it arms the scope
+    /// from the live selection. Anything else that leaves a selection — Find/Replace results,
+    /// line commands, undo/redo, keyboard selection changes — never sets it, so such a
+    /// selection can never become the scope.
+    pub scope_arm_pending: bool,
     /// 可見列數（翻頁用）
     pub visible_rows: usize,
     /// 強制捲動到游標（例如搜尋後）
@@ -190,6 +207,9 @@ impl Default for ViewState {
             find_regex: None,
             find_cache: HashMap::new(),
             find_cache_id: 0,
+            find_scope: None,
+            user_selected: false,
+            scope_arm_pending: false,
             visible_rows: 30,
             ensure_visible: true,
             skip_caret_scroll: false,

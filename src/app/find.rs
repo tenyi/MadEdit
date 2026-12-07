@@ -49,13 +49,20 @@ pub struct FindBar {
     /// key 變化（含移動游標）即重算；關閉過濾／關閉視窗時還原該分頁的摺疊狀態。
     pub(crate) filter_applied: Option<(usize, u64, bool, usize)>,
     /// The selection the user made when "Selected text" scope began being used,
-    /// tagged with the document id and version it was made in: a new user
-    /// selection re-arms the scope, and any document change (an edit bumps the
-    /// version; another tab has another id) forgets it so a stale range is
-    /// never applied.
+    /// tagged with the document id and version it was made in: the first search
+    /// after a new user selection (a left-click selection in the text or
+    /// gutter, or Select All) re-arms the scope from the live selection, and
+    /// any document change (an edit bumps the version; another tab has another
+    /// id) forgets it so a stale range is never applied. A replacement inside
+    /// the scope resizes the remembered end so the range keeps covering the
+    /// remaining unreplaced matches; when no match remains inside it the scope
+    /// is dropped entirely.
     pub(crate) selection_scope: Option<(u64, u64, TextPosition, TextPosition)>,
-    /// The match last selected by a search in the "Selected text" scope, so a
-    /// selection equal to it does not count as a new user selection.
+    /// The match last selected by a search in the "Selected text" scope: the
+    /// `scope_itself` start rule needs it, so a scope that happens to equal
+    /// one match does not rest on that match forever. Written by
+    /// `select_found`, cleared when a scope is armed or finished; it no longer
+    /// takes part in arming (see `arm_scope_from_selection`).
     pub(crate) selection_scope_last_match: Option<(TextPosition, TextPosition)>,
     /// 搜尋／取代歷史下拉是否展開
     pub history_open: bool,
@@ -550,6 +557,16 @@ pub(crate) struct LiveSearch {
     pub(crate) joined: Option<(u64, search::JoinedText)>,
     /// Byte ranges of the cross-line matches in `joined`, in document order.
     pub(crate) spans: Vec<(usize, usize)>,
+    /// Key of the scoped count: changes with the pattern key and the remembered scope.
+    scope_key: u64,
+    /// Matches inside the remembered "Selected text" scope; `None` when no scope is remembered.
+    pub(crate) scope_total: Option<usize>,
+    /// Rank (1-based) of the current match among the scoped matches, when the selection covers
+    /// one exactly.
+    pub(crate) scope_current: Option<usize>,
+    /// Character-column spans (line, start col, end col) of the matches inside the remembered
+    /// scope, in document order.
+    scope_spans: Vec<(usize, usize, usize)>,
 }
 
 /// Identity of the search pattern: the query, the hex flag, the search options and the
@@ -677,44 +694,49 @@ impl App {
         }
     }
 
-    /// Bounds of the "Selected text" scope: remembers the user's selection when
-    /// the scope starts being used (`select_found` replaces the selection with
-    /// the found match, so the bounds must be kept separately). A new, different
-    /// user selection re-arms it. The memory is tagged with the document id and
-    /// version: after any edit or tab switch the scope is forgotten and the user
-    /// re-selects to search in a selection again. Returns `None` when no usable
-    /// scope is remembered (no selection, block selection, or a stale entry).
+    /// Bounds of the "Selected text" scope. The memory is tagged with the
+    /// document id and version: an entry from another document or an older
+    /// version is forgotten so a stale range is never applied. Any user input
+    /// that changed the selection (the user-selection flag) RESETS the range —
+    /// selecting is the first step of an edit — and a new range is armed from
+    /// the live selection only when the user starts a search (see
+    /// `arm_scope_from_selection`). A replacement resizes the remembered end
+    /// so the range follows the shrinking (or growing) unreplaced text.
+    /// Returns `None` when no usable scope is remembered (no scope, block
+    /// selection, or a stale entry).
     fn selection_scope_bounds(&mut self) -> Option<(TextPosition, TextPosition)> {
+        // Consume the user-selection flag first, on EVERY path: a block
+        // selection is user input too, and a flag left unconsumed here would
+        // leak into a later programmatic selection (a Find result, for
+        // example) and wrongly arm the scope from it.
+        let by_user = std::mem::take(&mut self.tab_mut().view.user_selected);
         let doc_id = self.doc().id;
         let doc_version = self.doc().version;
         // Staleness first: an entry from another document or an older version
-        // (any edit bumps the version) must never be applied.
-        if let Some((id, ver, _, _)) = self.find.selection_scope {
-            if (id, ver) != (doc_id, doc_version) {
-                self.find.selection_scope = None;
-                self.find.selection_scope_last_match = None;
-            }
+        // (any edit bumps the version) must never be applied. `last_match` is
+        // kept: it suppresses the `scope_itself` start rule and guards arming.
+        if let Some((id, ver, _, _)) = self.find.selection_scope
+            && (id, ver) != (doc_id, doc_version)
+        {
+            self.find.selection_scope = None;
         }
         let sel = self.doc().editor.selection;
         if sel.is_block() {
             // A block (column) selection is not a usable scope (replace_all
-            // rejects it too): drop the memory and search the whole file.
-            self.find.selection_scope = None;
+            // rejects it too): drop the memory and report not found later.
+            self.finish_selection_scope();
             self.find.selection_scope_last_match = None;
             return None;
         }
-        let current = if sel.is_empty() {
-            None
-        } else {
-            Some((sel.start(), sel.end()))
-        };
-        // A fresh, different user selection re-arms the remembered scope.
-        if let Some(c) = current {
-            let remembered = self.find.selection_scope.map(|(_, _, s, e)| (s, e));
-            if self.find.selection_scope_last_match != Some(c) && remembered != Some(c) {
-                self.find.selection_scope = Some((doc_id, doc_version, c.0, c.1));
-                self.find.selection_scope_last_match = None;
-            }
+        // Selecting is the first step of an edit: any user input that changes the
+        // selection resets the highlighted range. The flag also arms the next
+        // search: the FIRST search after a user selection action (left-click
+        // selection in the text or gutter, or Select All) takes the live
+        // selection as the new range — see `arm_scope_from_selection`.
+        if by_user {
+            self.finish_selection_scope();
+            self.find.selection_scope_last_match = None;
+            self.tab_mut().view.scope_arm_pending = true;
         }
         let mut bounds = self.find.selection_scope.map(|(_, _, s, e)| (s, e));
         if let Some((s, e)) = bounds {
@@ -729,21 +751,51 @@ impl App {
         bounds
     }
 
-    /// After a replacement made in Selection scope: forget the remembered
-    /// bounds. The replacement rewrote the text inside the range, and the live
-    /// selection now covers the program-selected replacement result; recording
-    /// it as "the last thing we selected" keeps the next Find Next from
-    /// re-arming the scope to it, so the search falls back to the whole file
-    /// until the user makes a new selection.
-    fn forget_selection_scope_after_replace(&mut self) {
-        let sel = self.doc().editor.selection;
-        if !sel.is_empty() && !sel.is_block() {
-            self.find.selection_scope_last_match = Some((sel.start(), sel.end()));
-        }
+    /// The search has run through the whole "Selected text" range: drop the highlighted
+    /// scope so the yellow goes away, until the user selects a new block.
+    fn finish_selection_scope(&mut self) {
         self.find.selection_scope = None;
     }
 
-    /// 「選定文字」範圍的查找：只接受完全落在選區內的匹配；`wrap` 只在選區內循環
+    /// Arm the "Selected text" scope from the live selection — but only when a
+    /// user selection action (a left-click selection in the text or gutter, or
+    /// Select All) happened since the last search: `scope_arm_pending` is set
+    /// exactly then, wherever the user-selection flag is consumed. Anything
+    /// else that leaves a selection — Find/Replace results, line commands,
+    /// undo/redo, keyboard selection changes — never sets the flag, so such a
+    /// selection can never become the scope. A stream selection only; a block
+    /// selection or no selection consumes the pending flag and arms nothing.
+    fn arm_scope_from_selection(&mut self) -> Option<(TextPosition, TextPosition)> {
+        if !self.tab_mut().view.scope_arm_pending {
+            return None;
+        }
+        self.tab_mut().view.scope_arm_pending = false;
+        let sel = self.doc().editor.selection;
+        if sel.is_empty() || sel.is_block() {
+            return None;
+        }
+        let (s, e) = (sel.start(), sel.end());
+        let (id, ver) = (self.doc().id, self.doc().version);
+        self.find.selection_scope = Some((id, ver, s, e));
+        self.find.selection_scope_last_match = None;
+        Some((s, e))
+    }
+
+    /// Read-only view of the remembered scope for painting: no flag
+    /// consumption, no mutation. The version tag makes an entry from another
+    /// document or after an edit stale, so it paints nothing then.
+    fn selection_scope_bounds_readonly(&self) -> Option<(TextPosition, TextPosition)> {
+        let (id, ver) = (self.doc().id, self.doc().version);
+        match self.find.selection_scope {
+            Some((id0, ver0, s, e)) if (id0, ver0) == (id, ver) => Some((s, e)),
+            _ => None,
+        }
+    }
+
+    /// "Selected text" scope search: only matches that fall completely inside the range
+    /// are accepted; `wrap` cycles within the range only. Returns the match plus whether
+    /// it came from the wrap pass (`true` means every match inside the range has now
+    /// been seen).
     fn find_next_in_selection(
         &self,
         re: &SearchRegex,
@@ -751,7 +803,7 @@ impl App {
         from: TextPosition,
         backward: bool,
         wrap: bool,
-    ) -> Option<(TextPosition, TextPosition)> {
+    ) -> Option<((TextPosition, TextPosition), bool)> {
         let inside = |m: (TextPosition, TextPosition)| m.0 >= s0 && m.1 <= e0;
         let run = |mut cur: TextPosition| -> Option<(TextPosition, TextPosition)> {
             loop {
@@ -768,11 +820,11 @@ impl App {
             }
         };
         if let Some(m) = run(from) {
-            return Some(m);
+            return Some((m, false));
         }
         if wrap {
             let start = if backward { e0 } else { s0 };
-            return run(start);
+            return run(start).map(|m| (m, true));
         }
         None
     }
@@ -974,6 +1026,14 @@ impl App {
     }
     /// 找下一個或上一個；回傳是否找到
     pub fn find_next(&mut self, backward: bool) -> bool {
+        self.find_next_impl(backward, false)
+    }
+
+    /// `after_replace` marks the automatic Find Next that a Replace runs at
+    /// its end: a not-found there only clears the yellow and reports in the
+    /// status — it must NOT pop the not-found message box. The box is for the
+    /// user's own presses (Next / Previous / Replace / Replace All).
+    fn find_next_impl(&mut self, backward: bool, after_replace: bool) -> bool {
         if self.find.query.is_empty() {
             self.find.visible = true;
             self.find.focus = true;
@@ -996,20 +1056,50 @@ impl App {
             self.macros.record(step);
         }
         let wrap = self.settings.search_wrap_around;
-        // Leaving the "Selected text" scope drops the remembered bounds.
+        // Leaving the "Selected text" scope drops the remembered bounds, and a
+        // pending arming from a click-selected block is superseded by the
+        // other scope's whole-file result.
         if self.effective_scope() != SearchScope::Selection {
             self.find.selection_scope = None;
             self.find.selection_scope_last_match = None;
+            self.tab_mut().view.scope_arm_pending = false;
+            self.tab_mut().view.find_scope = None;
         }
         if self.doc().mode == EditMode::Hex {
             return self.find_bytes(backward, wrap);
         }
         // "Selected text" scope: search only inside the remembered bounds (no
-        // cross-line matching or hex); with no usable scope remembered (no
-        // selection, a block selection, or the document changed) fall back to
-        // the whole file.
+        // cross-line matching or hex). With no usable scope remembered — and
+        // none that may be armed — the search reports NOT FOUND: it never
+        // falls back to the whole file, and the live selection is not armed
+        // as a scope unless the first search after a user selection action
+        // runs (see `arm_scope_from_selection`).
         if self.effective_scope() == SearchScope::Selection {
-            if let Some((s0, e0)) = self.selection_scope_bounds() {
+            // No remembered scope (or just reset by a user selection): arm it
+            // from the live selection — the block the user has just selected.
+            let bounds = match self.selection_scope_bounds() {
+                Some(b) => Some(b),
+                None => self.arm_scope_from_selection(),
+            };
+            let Some((s0, e0)) = bounds else {
+                // No range and none may be armed: not found, with a message
+                // box (UltraEdit does the same) in addition to the status.
+                self.find.info = Some(self.t("find.not_found", "找不到符合的文字").to_string());
+                let q = short_query(&self.find.query);
+                self.set_status(self.tf("find.not_found_q", "找不到「{q}」", None, Some(&q)));
+                self.message(
+                    self.t("find.window_title", "尋找和取代"),
+                    self.tf(
+                        "find.not_found_msg",
+                        "找不到搜尋字串「{q}」",
+                        None,
+                        Some(&q),
+                    ),
+                );
+                self.tab_mut().view.find_scope = None;
+                return false;
+            };
+            {
                 let re = match self.text_regex() {
                     Ok(r) => r,
                     Err(e) => {
@@ -1019,19 +1109,44 @@ impl App {
                         return false;
                     }
                 };
-                let caret = {
+                let (ss, se) = {
                     let sel = self.doc().editor.selection;
-                    if backward { sel.start() } else { sel.end() }
+                    (sel.start(), sel.end())
                 };
-                // 起點夾進選區內（游標可能已停在選區外）
-                let from = if backward {
-                    caret.min(e0)
+                // When the live selection is still the scope itself (the user has just selected
+                // it and not searched yet), start from the near edge of the scope so that, even
+                // with wrap-around off, Next lands on the scope's first match and Previous on
+                // its last. The `last_match` guard keeps a scope that happens to equal one
+                // match from resting on itself forever: the second press takes the normal path.
+                // A selection that lies OUTSIDE the range (the caret was moved or a
+                // keyboard selection was made elsewhere) also starts from the near
+                // edge: the search lands on the range's first/last match instead of
+                // reporting a wrap, so the range survives.
+                let scope_itself =
+                    (ss, se) == (s0, e0) && self.find.selection_scope_last_match != Some((s0, e0));
+                let outside = !(s0 <= ss && se <= e0);
+                let from = if scope_itself || outside {
+                    if backward { e0 } else { s0 }
                 } else {
-                    caret.max(s0)
+                    // 起點夾進選區內（游標可能已停在選區外）
+                    let caret = if backward { ss } else { se };
+                    if backward {
+                        caret.min(e0)
+                    } else {
+                        caret.max(s0)
+                    }
                 };
                 return match self.find_next_in_selection(&re, (s0, e0), from, backward, wrap) {
-                    Some(m) => {
+                    Some((m, wrapped)) => {
                         self.select_found(m, backward, from);
+                        if wrapped {
+                            // The press wrapped inside the range: the user has now seen
+                            // every match in it, so the highlighted scope is done.
+                            self.finish_selection_scope();
+                        }
+                        // Keep the painted yellow in step with the remembered scope even
+                        // when no frame runs between two searches.
+                        self.tab_mut().view.find_scope = self.selection_scope_bounds_readonly();
                         true
                     }
                     None => {
@@ -1044,6 +1159,24 @@ impl App {
                             None,
                             Some(&q),
                         ));
+                        // Not found inside the range (wrap off: the range is exhausted;
+                        // wrap on: it contains no match at all): the scope is done. A
+                        // message box reports it — but not for the automatic Find Next
+                        // that a Replace runs at its end (the box would pop after every
+                        // replacement of the last match).
+                        self.finish_selection_scope();
+                        self.tab_mut().view.find_scope = None;
+                        if !after_replace {
+                            self.message(
+                                self.t("find.window_title", "尋找和取代"),
+                                self.tf(
+                                    "find.not_found_msg",
+                                    "找不到搜尋字串「{q}」",
+                                    None,
+                                    Some(&q),
+                                ),
+                            );
+                        }
                         false
                     }
                 };
@@ -1110,12 +1243,6 @@ impl App {
                     doc.editor.select_range(s, e);
                 }
                 self.tab_mut().view.ensure_visible = true;
-                // This whole-file path does not go through `select_found`;
-                // record the match so the Selection scope recognizes it as the
-                // last selected match instead of a fresh user selection.
-                if self.effective_scope() == SearchScope::Selection {
-                    self.find.selection_scope_last_match = Some((s, e));
-                }
                 let wrapped = if backward { s > from } else { s < from };
                 self.find.info = Some(if wrapped {
                     self.t("find.wrapped", "已從另一端繼續搜尋").to_string()
@@ -1283,6 +1410,92 @@ impl App {
             self.find.live.current_key = Some(key);
             self.find.live.current = current;
         }
+        // Under the "Selected text" scope the live count must cover only the matches inside
+        // the remembered scope. The key contains just the pattern/doc key and the scope
+        // bounds, so caret movement and Find Next never trigger a rescan.
+        let scope = match self.find.selection_scope {
+            Some((id, ver, s0, e0))
+                if id == doc_id
+                    && ver == doc_version
+                    && self.effective_scope() == SearchScope::Selection =>
+            {
+                Some((s0, e0))
+            }
+            _ => None,
+        };
+        let scope_key = match scope {
+            Some((s0, e0)) => {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                (counts_key, s0.line, s0.col, e0.line, e0.col).hash(&mut h);
+                h.finish()
+            }
+            None => 0,
+        };
+        let need_recompute = match scope {
+            Some(_) => scope_key != self.find.live.scope_key,
+            None => self.find.live.scope_total.is_some(),
+        };
+        if need_recompute {
+            match (scope, self.find.live.regex.as_ref()) {
+                (Some((s0, e0)), Some(re)) => {
+                    let lines = &self.doc().editor.lines;
+                    let mut spans = Vec::new();
+                    for li in s0.line..=e0.line.min(lines.len().saturating_sub(1)) {
+                        for (a, b) in re.char_spans(&lines[li]) {
+                            if (li, a) >= (s0.line, s0.col) && (li, b) <= (e0.line, e0.col) {
+                                spans.push((li, a, b));
+                            }
+                        }
+                    }
+                    self.find.live.scope_total = Some(spans.len());
+                    self.find.live.scope_spans = spans;
+                }
+                (Some(_), None) => {
+                    // No compiled regex. An empty or an invalid query cannot
+                    // produce a scoped count: report "unknown" so the range
+                    // survives while the user is still typing. A valid query
+                    // with zero matches in the whole file also has none inside
+                    // the range: count zero, which drops the range.
+                    if self.find.query.is_empty() || self.find.live.error.is_some() {
+                        self.find.live.scope_total = None;
+                    } else {
+                        self.find.live.scope_total = Some(0);
+                    }
+                    self.find.live.scope_spans.clear();
+                }
+                (None, _) => {
+                    self.find.live.scope_total = None;
+                    self.find.live.scope_spans.clear();
+                }
+            }
+            self.find.live.scope_key = scope_key;
+        }
+        if self.find.live.scope_total == Some(0) {
+            // The regex compiled and nothing is left to find inside the
+            // range: the search is over, the highlighted range goes away
+            // (UltraEdit does the same). A scope only exists once a search
+            // has armed it, so this never drops a block the user has not
+            // searched yet.
+            self.finish_selection_scope();
+        }
+        // Rank the selection among the scoped spans: cheap, so it runs on every call
+        // instead of being folded into the key. `scope_spans` is built in document order
+        // (lines ascending, `char_spans` yields ranges in order), so binary search works.
+        self.find.live.scope_current = match (&scope, self.find.live.scope_spans.as_slice()) {
+            (Some(_), spans) => {
+                let sel = self.doc().editor.selection;
+                let (s, e) = (sel.start(), sel.end());
+                if s.line == e.line {
+                    spans
+                        .binary_search(&(s.line, s.col, e.col))
+                        .ok()
+                        .map(|i| i + 1)
+                } else {
+                    None
+                }
+            }
+            (None, _) => None,
+        };
         // 「過濾行」：依最新的每行匹配數套用／還原過濾摺疊
         self.update_filter_lines(counts_key);
     }
@@ -1389,24 +1602,88 @@ impl App {
             rep.clone(),
         );
         let opts = self.search_options();
+        // The remembered "Selected text" scope, if any, so it can be re-armed with the new
+        // end after the replacement shifts the text behind the match.
+        let in_sel_scope = self.effective_scope() == SearchScope::Selection;
+        let scope_bounds = if in_sel_scope {
+            // A replacement uses the scope: the first search after a user
+            // selection action arms it from the live selection.
+            self.selection_scope_bounds()
+                .or_else(|| self.arm_scope_from_selection())
+        } else {
+            None
+        };
+        if in_sel_scope && scope_bounds.is_none() {
+            // No range and none may be armed: not found — the replace never
+            // falls back to the whole file and does not touch the text.
+            self.find.info = Some(self.t("find.not_found", "找不到符合的文字").to_string());
+            let q = short_query(&self.find.query);
+            self.set_status(self.tf("find.not_found_q", "找不到「{q}」", None, Some(&q)));
+            self.message(
+                self.t("find.window_title", "尋找和取代"),
+                self.tf(
+                    "find.not_found_msg",
+                    "找不到搜尋字串「{q}」",
+                    None,
+                    Some(&q),
+                ),
+            );
+            self.tab_mut().view.find_scope = None;
+            return;
+        }
         let doc = self.doc_mut();
-        let selected = doc.editor.selected_text();
+        // The live selection's bounds: `ms`/`me` are the start and end of
+        // `doc.editor.selection`, the same selection `selected_text` reads.
+        let ms = doc.editor.selection.start();
+        let me = doc.editor.selection.end();
+        // The live selection is replaceable only when it lies fully inside the
+        // remembered scope: a keyboard selection made elsewhere (outside the
+        // armed range) must not be replaced, and the end-shift below must not
+        // be computed from its out-of-range end (which could even invert the
+        // scope). When it lies outside, nothing is replaced here and the
+        // `find_next` below selects the next match inside the scope instead.
+        let inside = match scope_bounds {
+            Some((s0, e0)) => (s0 <= ms) && (me <= e0),
+            None => true,
+        };
+        let selected = if inside {
+            doc.editor.selected_text()
+        } else {
+            String::new()
+        };
         let new_text = if !selected.is_empty() {
             re.replace_if_whole_match(&selected, &rep, &opts)
         } else {
             None
         };
+        let mut scope_rearm: Option<(u64, u64, TextPosition, TextPosition)> = None;
         if let Some(new_text) = new_text {
             let hint = doc.selection_hint();
             doc.edit(EditKind::Other, hint, |ed| ed.insert_text(&new_text));
-            // Selection scope: the selection now covers the replacement result,
-            // so forget the remembered scope and let the next search fall back
-            // to the whole file.
-            if self.effective_scope() == SearchScope::Selection {
-                self.forget_selection_scope_after_replace();
+            let end = doc.editor.selection.end();
+            let (id, ver) = (doc.id, doc.version);
+            if let Some((s0, e0)) = scope_bounds {
+                // The text between the match's end and the scope's end moved as a rigid
+                // block: `insert_text` leaves the caret exactly at the start of that
+                // tail, so the new end is the caret plus the old tail's (line, column)
+                // extent.
+                let tail_lines = e0.line.saturating_sub(me.line);
+                let new_end = if tail_lines == 0 {
+                    TextPosition::new(end.line, end.col + (e0.col.saturating_sub(me.col)))
+                } else {
+                    TextPosition::new(end.line + tail_lines, e0.col)
+                };
+                scope_rearm = Some((id, ver, s0, new_end));
             }
         }
-        self.find_next(false);
+        if let Some((id, ver, s0, e)) = scope_rearm {
+            self.find.selection_scope = Some((id, ver, s0, e));
+            // The live selection after the replace is an empty caret, so
+            // nothing re-arms from it; leave the last-match record to the
+            // Find Next that follows this replace.
+            self.find.selection_scope_last_match = None;
+        }
+        self.find_next_impl(false, true);
     }
 
     /// 全部取代（在選取範圍內或整份文件）
@@ -1427,16 +1704,41 @@ impl App {
             rep.clone(),
         );
         let scope = self.effective_scope();
-        // Leaving the "Selected text" scope drops the remembered bounds; inside
+        // Leaving the "Selected text" scope drops the remembered bounds (and a
+        // pending arming is superseded by the whole-file replacement); inside
         // the scope, take the remembered bounds (an earlier search may have
         // replaced the selection with a match).
         let sel_bounds = if scope == SearchScope::Selection {
+            // A replacement uses the scope (see `replace_once`): the first
+            // search after a user selection action arms it from the live
+            // selection.
             self.selection_scope_bounds()
+                .or_else(|| self.arm_scope_from_selection())
         } else {
             self.find.selection_scope = None;
             self.find.selection_scope_last_match = None;
+            self.tab_mut().view.scope_arm_pending = false;
+            self.tab_mut().view.find_scope = None;
             None
         };
+        if scope == SearchScope::Selection && sel_bounds.is_none() {
+            // No range and none may be armed: not found — the replace never
+            // falls back to the whole file (macros replay through here too).
+            self.find.info = Some(self.t("find.not_found", "找不到符合的文字").to_string());
+            let q = short_query(&self.find.query);
+            self.set_status(self.tf("find.not_found_q", "找不到「{q}」", None, Some(&q)));
+            self.message(
+                self.t("find.window_title", "尋找和取代"),
+                self.tf(
+                    "find.not_found_msg",
+                    "找不到搜尋字串「{q}」",
+                    None,
+                    Some(&q),
+                ),
+            );
+            self.tab_mut().view.find_scope = None;
+            return;
+        }
         if self.macros.recording {
             // 巨集只記錄「選定文字」；「所有打開文件」重播時退回當前文件
             self.macros.record(super::macros::MacroStep::ReplaceAll {
@@ -1452,17 +1754,6 @@ impl App {
         let multiline = self.cross_line() || rep.contains('\n');
         let opts = self.search_options();
         let doc = self.doc_mut();
-        let sel = doc.editor.selection;
-        if scope == SearchScope::Selection && (sel.is_empty() || sel.is_block()) {
-            // 「選定文字」而沒有一般選取範圍時不取代任何文字：落到整份文件會改寫
-            // 使用者沒有選擇的內容（巨集重播也走這裡）。
-            let msg = self
-                .t("find.in_selection_need_range", NEED_RANGE)
-                .to_string();
-            self.find.info = Some(msg.clone());
-            self.set_status(msg);
-            return;
-        }
         let in_sel = scope == SearchScope::Selection;
         let count = if scope == SearchScope::AllOpenFiles {
             // 所有打開文件：逐個文字模式文件整份取代（唯讀與十六進位略過）
@@ -1528,10 +1819,26 @@ impl App {
                 search::replace_all_lines(ed, &re, &rep, &opts, all)
             })
         };
-        // After a Selection-scope replacement forget the remembered bounds
-        // (whether or not anything was replaced).
+        // After a Selection-scope replacement keep the remembered bounds: the
+        // selection left behind is the resized block (Replace All rewrote the
+        // whole remembered range), so the scope survives and stays yellow.
         if in_sel {
-            self.forget_selection_scope_after_replace();
+            if let Some((s0, _)) = sel_bounds {
+                // Replace All rewrote the whole block: the selection it left behind is the
+                // new block, so the scope becomes exactly that.
+                let end = doc.editor.selection.end();
+                let (id, ver) = (doc.id, doc.version);
+                self.find.selection_scope = Some((id, ver, s0, end));
+                // No user-selection flag is set here: the replacement's
+                // selection is programmatic, so only the remembered bounds
+                // keep the scope alive. If nothing is left inside, the scoped
+                // zero-count drop ends it; if matches remain, the live
+                // selection still counts as the scope itself so Find Next
+                // (wrap off included) starts from the block's first match.
+                self.find.selection_scope_last_match = None;
+                // Keep the painted yellow in step without waiting for a frame.
+                self.tab_mut().view.find_scope = self.selection_scope_bounds_readonly();
+            }
         }
         let msg = self.tf("find.replaced", "已取代 {n} 處", Some(count), None);
         self.find.info = Some(msg.clone());
@@ -1854,6 +2161,28 @@ impl App {
             None
         };
         self.tab_mut().view.find_regex = highlight;
+        // A user selection or click made since the last frame resets the
+        // highlighted range even when no search runs this frame (O(1), no
+        // rescan). It also arms the FIRST search that follows: the pending
+        // flag set here is what lets `arm_scope_from_selection` take the
+        // live selection as the new range when the user presses Next /
+        // Previous / Replace. The paint path itself never arms the scope.
+        if std::mem::take(&mut self.tab_mut().view.user_selected) {
+            self.finish_selection_scope();
+            // The click or drag that set the flag replaced the live selection
+            // with the user's own one: an old find result no longer describes
+            // it, so a later search may arm from it again.
+            self.find.selection_scope_last_match = None;
+            self.tab_mut().view.scope_arm_pending = true;
+        }
+        // While the "Selected text" scope is in use, feed the view the user's
+        // remembered selection so the painting keeps it visible (read-only).
+        self.tab_mut().view.find_scope =
+            if self.find.visible && self.effective_scope() == SearchScope::Selection {
+                self.selection_scope_bounds_readonly()
+            } else {
+                None
+            };
         // 上一幀點選的產生器插入：在繪製輸入框之前套用（繪製後不插文本）
         if let Some((replace, text)) = self.find.pending_generator.take() {
             let id = if replace {
@@ -1883,6 +2212,9 @@ impl App {
         }
         let mut close = false;
         let mut do_next = None;
+        // Whether an action-row BUTTON was clicked this frame (the Enter paths in the
+        // boxes never set it).
+        let mut button_clicked = false;
         let mut do_replace = false;
         let mut do_replace_all = false;
         // 繪製前的彈層狀態：egui 的 Popup 在自己的 show() 內處理 Esc 並回寫旗標，
@@ -1942,19 +2274,35 @@ impl App {
         let live = &self.find.live;
         // The failure's title stands in the status row; the engine's reason is its hover text.
         let error = live.error.as_ref().map(|e| self.search_error(e));
-        let failed =
-            !self.find.query.is_empty() && !hex_doc && (live.error.is_some() || live.total == 0);
+        // Under the "Selected text" scope the status shows the scoped count while a range
+        // is armed. Without one — before the first search, or after the search ran through
+        // and cleared the range — whole-document numbers would be misleading here, so no
+        // count is shown at all until a search arms the range again.
+        let scoped = self.effective_scope() == SearchScope::Selection;
+        let (cur, total, have_count) = match (live.scope_total, live.scope_current) {
+            (Some(n), c) => (c, n, true),
+            (None, _) if scoped => (None, 0, false),
+            (None, _) => (live.current, live.total, true),
+        };
+        // The same number the label shows: a remembered scope with zero matches inside
+        // marks the query box red even though the whole-document total is nonzero.
+        let failed = !self.find.query.is_empty()
+            && !hex_doc
+            && (live.error.is_some() || have_count && total == 0);
         let status = if self.find.query.is_empty() || hex_doc {
             None
         } else if let Some(e) = &error {
             Some((e.title.clone(), true))
-        } else if live.total == 0 {
+        } else if !have_count {
+            // "Selected text" scope without an armed range: no count to show.
+            None
+        } else if total == 0 {
             Some((self.t("find.no_results", "無結果").to_string(), true))
-        } else if let Some(i) = live.current {
-            Some((format!("{i} / {}", live.total), false))
+        } else if let Some(i) = cur {
+            Some((format!("{i} / {}", total), false))
         } else {
             Some((
-                self.tf("find.count_n", "共 {n} 個符合", Some(live.total), None),
+                self.tf("find.count_n", "共 {n} 個符合", Some(total), None),
                 false,
             ))
         };
@@ -2284,6 +2632,7 @@ impl App {
                             options_gear_bottom(ui, lbl_options, &mut self.find.options_open);
                         },
                     );
+                    button_clicked |= pressed != FindAction::None;
                     match pressed {
                         FindAction::Next => do_next = Some(false),
                         FindAction::Replace => do_replace = true,
@@ -2323,6 +2672,7 @@ impl App {
                             options_gear_bottom(ui, lbl_options, &mut self.find.options_open);
                         },
                     );
+                    button_clicked |= pressed != FindAction::None;
                     match pressed {
                         FindAction::Next => do_next = Some(false),
                         FindAction::Previous => do_next = Some(true),
@@ -2382,9 +2732,14 @@ impl App {
                         );
                     });
                 }
-                // While a dialog is open, Esc belongs to the dialog. A history dropdown showing
-                // over the window takes this press as well: the window closes on the next one.
-                if self.dialog.is_none() && ui.input(|i| i.key_pressed(Key::Escape)) {
+                // While a dialog or a confirmation box is open, Esc belongs to it
+                // first: one press closes the box, the next closes the window. A
+                // history dropdown showing over the window takes this press as
+                // well: the window closes on the next one.
+                if self.dialog.is_none()
+                    && self.confirm.is_none()
+                    && ui.input(|i| i.key_pressed(Key::Escape))
+                {
                     if dropdown_open {
                         self.find.history_open = false;
                         self.find.replace_history_open = false;
@@ -2418,9 +2773,17 @@ impl App {
         if do_replace_all {
             self.replace_all();
         }
+        // A button took the click (egui then drops the TextEdit focus); hand focus back to
+        // the query box so the user can keep typing. The Enter paths never come through
+        // here, so Enter in the replacement box keeps its focus there and still means
+        // Replace (Esc still returns focus to the editor via `close`).
+        if button_clicked && let Some(id) = self.find.query_edit_id {
+            ui.ctx().memory_mut(|m| m.request_focus(id));
+        }
         if close {
             self.find.visible = false;
             self.tab_mut().view.find_regex = None;
+            self.tab_mut().view.find_scope = None;
             self.focus_editor = true;
         }
     }
@@ -2526,7 +2889,9 @@ impl App {
                     })
                     .inner;
                 if x.clicked()
-                    || (self.dialog.is_none() && ui.input(|i| i.key_pressed(Key::Escape)))
+                    || (self.dialog.is_none()
+                        && self.confirm.is_none()
+                        && ui.input(|i| i.key_pressed(Key::Escape)))
                 {
                     close = true;
                 }

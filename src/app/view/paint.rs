@@ -181,6 +181,14 @@ pub(super) fn text(
     } else {
         Color32::from_rgba_unmultiplied(255, 190, 0, 110)
     };
+    // The "Selected text" search range while a find is in progress (UltraEdit paints it
+    // yellow too). Saturated enough to stand apart from the cream selection colour of the
+    // default light theme and from the grey-blue selection of the dark theme.
+    let scope_color = if env.is_dark {
+        Color32::from_rgba_unmultiplied(230, 190, 0, 90)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 215, 0, 120)
+    };
     let mut match_ranges: Vec<(usize, usize)> = Vec::new();
 
     let mut max_w = 0.0f32;
@@ -299,22 +307,11 @@ pub(super) fn text(
                 }
             }
 
-            // 選取範圍
-            if let Some(b) = block_bounds {
-                if line >= b.min_line && line <= b.max_line {
-                    let a = sx(
-                        b.min_vcol as f32 * widths.cell_w,
-                        (b.max_vcol - b.min_vcol) as f32 * widths.cell_w,
-                    );
-                    let w = ((b.max_vcol - b.min_vcol) as f32 * widths.cell_w).max(1.5);
-                    text_painter.rect_filled(
-                        Rect::from_min_size(Pos2::new(a, y), Vec2::new(w, lay.row_h)),
-                        CornerRadius::ZERO,
-                        sel_color,
-                    );
-                }
-            } else if !sel.is_empty() {
-                let (s, e) = (sel.start(), sel.end());
+            // Stream selection fill for one row, shared by the remembered scope
+            // selection and the live selection (same geometry; the colour is a parameter).
+            let paint_stream_range = |s: crate::core::editor::TextPosition,
+                                      e: crate::core::editor::TextPosition,
+                                      color: Color32| {
                 if line >= s.line && line <= e.line {
                     let a = if line == s.line {
                         s.col.max(start)
@@ -333,10 +330,37 @@ pub(super) fn text(
                         text_painter.rect_filled(
                             Rect::from_min_size(Pos2::new(left, y), Vec2::new(xb - xa, lay.row_h)),
                             CornerRadius::ZERO,
-                            sel_color,
+                            color,
                         );
                     }
                 }
+            };
+            // Scope selection first: the user's original "Selected text" range, still
+            // painted under the live selection while Find Next walks the matches.
+            if let Some((s, e)) = view.find_scope
+                && !sel.is_block()
+                && (s, e) != (sel.start(), sel.end())
+            {
+                paint_stream_range(s, e, scope_color);
+            }
+
+            // 選取範圍
+            if let Some(b) = block_bounds {
+                if line >= b.min_line && line <= b.max_line {
+                    let a = sx(
+                        b.min_vcol as f32 * widths.cell_w,
+                        (b.max_vcol - b.min_vcol) as f32 * widths.cell_w,
+                    );
+                    let w = ((b.max_vcol - b.min_vcol) as f32 * widths.cell_w).max(1.5);
+                    text_painter.rect_filled(
+                        Rect::from_min_size(Pos2::new(a, y), Vec2::new(w, lay.row_h)),
+                        CornerRadius::ZERO,
+                        sel_color,
+                    );
+                }
+            } else if !sel.is_empty() {
+                let (s, e) = (sel.start(), sel.end());
+                paint_stream_range(s, e, sel_color);
             }
 
             // 雙擊標示的相同字詞
