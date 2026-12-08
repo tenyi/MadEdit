@@ -32,17 +32,15 @@ const RECENT_ITEM_INDENT: f32 = 18.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FileViewTab {
     List,
-    Open,
     Explorer,
 }
 
 impl FileViewTab {
-    const ALL: [FileViewTab; 3] = [FileViewTab::List, FileViewTab::Open, FileViewTab::Explorer];
+    const ALL: [FileViewTab; 2] = [FileViewTab::List, FileViewTab::Explorer];
 
     fn label(self, app: &App) -> &'static str {
         match self {
             FileViewTab::List => app.t("view.tab_list", "歷史檔案"),
-            FileViewTab::Open => app.t("view.tab_open", "開啟"),
             FileViewTab::Explorer => app.t("view.tab_explorer", "資源管理器"),
         }
     }
@@ -79,9 +77,6 @@ enum FavAction {
     OpenRecent(PathBuf),
     /// Remove a file from the recent list (the file itself is untouched).
     RemoveRecent(PathBuf),
-    /// Close an editor tab (or its Markdown preview page) listed in the 「開啟」 view.
-    CloseView(usize, bool),
-    ActivateView(usize, bool),
     NewGroup,
     RenameGroup(usize),
     DeleteGroup(usize),
@@ -170,7 +165,6 @@ impl App {
         );
         match self.file_view_tab {
             FileViewTab::List => self.file_view_list(&mut list_ui, &mut action),
-            FileViewTab::Open => self.file_view_open_tabs(&mut list_ui, &mut action),
             FileViewTab::Explorer => self.explorer_panel(&mut list_ui),
         }
         ui.advance_cursor_after_rect(full);
@@ -192,12 +186,15 @@ impl App {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         }
         let mut drop: Option<FavAction> = None;
-        egui::ScrollArea::vertical().id_salt("file-view-list").auto_shrink([false, false]).show(ui, |ui| {
+        // 兩個方向都可捲動：內容以自然寬度排版，面板壓窄時長名稱撐開並出現橫向捲軸
+        //（捲軸用 egui 預設 floating 樣式：滑鼠靠近區域才現形，靠上捲軸才加粗）。
+        egui::ScrollArea::both().id_salt("file-view-list").auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
 
             // 一級節點「收藏」；群組是它的子節點。
             let root = self.t("fav.title", "快速開啟");
-            let resp = group_row(ui, root, 0, root_open, false, 0.0, &RowIcon::Folder, None, false, false);
+            let root_w = group_row_natural_width(ui, &root, 0, 0.0, &RowIcon::Folder);
+            let resp = group_row(ui, root, 0, root_open, false, 0.0, &RowIcon::Folder, Some(root_w), false, false);
             // 展開／收起只認行首箭頭區（MFC 樹控件分區語義）；行主體不切換。
             if clicked_arrow(ui, &resp, 0.0) {
                 *action = Some(FavAction::ToggleRoot);
@@ -224,7 +221,8 @@ impl App {
                         let group = &self.settings.favorites[gi];
                         (group.name.clone(), group.expanded, group.items.len())
                     };
-                    let resp = group_row(ui, &name, count, expanded, selected == Some(gi), GROUP_INDENT, &RowIcon::Folder, None, true, false);
+                    let group_w = group_row_natural_width(ui, &name, count, GROUP_INDENT, &RowIcon::Folder);
+                    let resp = group_row(ui, &name, count, expanded, selected == Some(gi), GROUP_INDENT, &RowIcon::Folder, Some(group_w), true, false);
                     let rect = resp.rect;
                     // MFC 樹控件分區語義（與 MTT sidebar_panel/list.rs 一致）：雙擊整行只批量
                     // 開啟（獨立動作，不伴隨展開切換、不閃）；箭頭區單擊展開／收起；其餘單擊慣性。
@@ -287,7 +285,8 @@ impl App {
                                 (item.label(names_only), item.path.clone())
                             };
                             let remove_label = self.t("fav.remove_favorite", "移除此收藏");
-                            let (resp, remove) = item_row(ui, &label, ITEM_INDENT, false, true, &remove_label, &RowIcon::File, None, true);
+                            let item_w = item_row_natural_width(ui, &label, ITEM_INDENT, true, &RowIcon::File);
+                            let (resp, remove) = item_row(ui, &label, ITEM_INDENT, false, true, &remove_label, &RowIcon::File, Some(item_w), true);
                             let rect = resp.rect;
                             if resp.drag_started() {
                                 *action = Some(FavAction::SetDrag(Some(FavDrag::Item { group: gi, index: ii })));
@@ -346,7 +345,8 @@ impl App {
             // 最近開啟的檔案是與「收藏」並列的另一個一級節點。
             ui.add_space(10.0);
             let recent_len = self.settings.recent_files.len();
-            let resp = group_row(ui, self.t("fav.recent", "最近存取"), recent_len, recent_open, false, 0.0, &RowIcon::Folder, None, false, false);
+            let recent_w = group_row_natural_width(ui, self.t("fav.recent", "最近存取"), recent_len, 0.0, &RowIcon::Folder);
+            let resp = group_row(ui, self.t("fav.recent", "最近存取"), recent_len, recent_open, false, 0.0, &RowIcon::Folder, Some(recent_w), false, false);
             // 展開／收起只認行首箭頭區（與快速開啟根、群組一致）。
             if clicked_arrow(ui, &resp, 0.0) {
                 *action = Some(FavAction::ToggleRecent);
@@ -366,7 +366,8 @@ impl App {
                         path.display().to_string()
                     };
                     let remove_label = self.t("fav.remove_recent", "從最近清單移除");
-                    let (resp, remove) = item_row(ui, &label, RECENT_ITEM_INDENT, false, true, &remove_label, &RowIcon::File, None, true);
+                    let recent_item_w = item_row_natural_width(ui, &label, RECENT_ITEM_INDENT, true, &RowIcon::File);
+                    let (resp, remove) = item_row(ui, &label, RECENT_ITEM_INDENT, false, true, &remove_label, &RowIcon::File, Some(recent_item_w), true);
                     let rect = resp.rect;
                     if resp.drag_started() {
                         *action = Some(FavAction::SetDrag(Some(FavDrag::Recent(path.clone()))));
@@ -399,71 +400,7 @@ impl App {
         }
     }
 
-    /// 「開啟」頁籤：目前開啟的所有編輯器分頁（含 Markdown 預覽分頁），點一下切換。
-    fn file_view_open_tabs(&mut self, ui: &mut egui::Ui, action: &mut Option<FavAction>) {
-        let rows = self.tab_pages();
-        let active = self.active;
-        let preview_active = self.is_preview_tab();
-        let unsaved = self.t("st.unsaved", "尚未儲存").to_string();
-        let preview_title = self.t("md.title", "Markdown 預覽").to_string();
-        let no_files = self.t("st.no_document", "沒有開啟的檔案");
-        let close_label = self.t("fav.close_tab", "關閉此分頁").to_string();
-        egui::ScrollArea::vertical()
-            .id_salt("file-view-open-tabs")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                if rows.is_empty() {
-                    ui.add_space(8.0);
-                    ui.add(egui::Label::new(RichText::new(no_files).weak()).wrap());
-                }
-                for (i, preview) in rows {
-                    let tab = &self.tabs[i];
-                    let mut label = if preview {
-                        format!("{} — {preview_title}", tab.doc.display_name())
-                    } else {
-                        tab.doc.display_name()
-                    };
-                    if !preview {
-                        if tab.doc.is_modified() {
-                            label.push_str(" *");
-                        }
-                        if tab.doc.read_only {
-                            label.push_str(" 🔒");
-                        }
-                    }
-                    let tooltip = tab
-                        .doc
-                        .path
-                        .as_ref()
-                        .map(|p| crate::core::display_path(p))
-                        .unwrap_or_else(|| unsaved.clone());
-                    let selected = i == active && preview == preview_active;
-                    let (resp, close) = item_row(
-                        ui,
-                        &label,
-                        6.0,
-                        selected,
-                        true,
-                        &close_label,
-                        &RowIcon::None,
-                        None,
-                        false,
-                    );
-                    let resp = resp.on_hover_text(tooltip);
-                    if resp.clicked() {
-                        *action = Some(FavAction::ActivateView(i, preview));
-                    }
-                    // 雙擊等同於雙擊編輯器分頁標題：關閉該分頁（預覽列則關閉預覽）。
-                    if resp.double_clicked() {
-                        *action = Some(FavAction::CloseView(i, preview));
-                    }
-                    if close.map_or(false, |c| c.clicked()) {
-                        *action = Some(FavAction::CloseView(i, preview));
-                    }
-                }
-            });
-    }
+    /// 「開啟」頁籤已移除：目前開啟的分頁清單由頁籤列右端的「頁籤管理」按鈕提供。
 
     fn apply_favorites_action(&mut self, action: FavAction) {
         match action {
@@ -495,22 +432,6 @@ impl App {
                 self.settings.recent_files.retain(|p| p != &path);
                 self.save_settings();
             }
-            FavAction::CloseView(i, preview) => {
-                if i < self.tabs.len() {
-                    if preview {
-                        let was_active = self.active == i && self.is_preview_tab();
-                        self.tabs[i].md_preview = None;
-                        if was_active {
-                            self.preview_tab_active = false;
-                            self.focus_editor = true;
-                        }
-                    } else {
-                        let id = self.tabs[i].doc.id;
-                        self.request_close(vec![id], false);
-                    }
-                }
-            }
-            FavAction::ActivateView(i, preview) => self.activate_view(i, preview),
             FavAction::NewGroup => self.open_favorite_name_dialog(FavTarget::NewGroup),
             FavAction::RenameGroup(gi) => self.open_favorite_name_dialog(FavTarget::Group(gi)),
             FavAction::RenameItem(gi, ii) => {
@@ -993,6 +914,59 @@ pub(crate) fn paint_row_icon(ui: &mut egui::Ui, center: egui::Pos2, kind: &RowIc
     SLOT + 2.0
 }
 
+/// Measure a string's natural (untruncated) width in the current style, in pixels.
+pub(crate) fn text_width(ui: &egui::Ui, text: &str) -> f32 {
+    ui.painter()
+        .layout_no_wrap(
+            text.to_owned(),
+            egui::TextStyle::Body.resolve(ui.style()),
+            ui.visuals().text_color(),
+        )
+        .size()
+        .x
+}
+
+/// Horizontal slot a row reserves for `kind` (0 when `None`).
+fn row_icon_slot(kind: &RowIcon<'_>) -> f32 {
+    match kind {
+        RowIcon::None => 0.0,
+        _ => 20.0,
+    }
+}
+
+/// Natural content width of a `group_row` (arrow zone, icon, name, child count),
+/// for horizontally scrolling lists that pass it as the row's minimum width.
+pub(crate) fn group_row_natural_width(
+    ui: &egui::Ui,
+    name: &str,
+    count: usize,
+    indent: f32,
+    icon: &RowIcon<'_>,
+) -> f32 {
+    // Text starts at indent + arrow glyph (14) + icon center offset (16) + half slot (10) + gap (4).
+    let mut w = indent + 44.0 + row_icon_slot(icon) + text_width(ui, name);
+    if count > 0 {
+        // Count galley + 8 px gap + right margin 6.
+        w += 14.0 + text_width(ui, &count.to_string());
+    } else {
+        w += 6.0;
+    }
+    w
+}
+
+/// Natural content width of an `item_row` (indent, icon, label, optional close slot),
+/// for horizontally scrolling lists that pass it as the row's minimum width.
+pub(crate) fn item_row_natural_width(
+    ui: &egui::Ui,
+    label: &str,
+    indent: f32,
+    closable: bool,
+    icon: &RowIcon<'_>,
+) -> f32 {
+    let close = if closable { 30.0 } else { 14.0 };
+    indent + 6.0 + row_icon_slot(icon) + text_width(ui, label) + close
+}
+
 /// A tree heading: fold arrow, name, and the number of children dimmed at the right.
 /// Reused by the Explorer tab for its directory rows.
 /// MFC 樹控件分區語義：展開／收起只認行首箭頭區（`clicked_arrow`），行主體的單擊是慣性的；
@@ -1102,9 +1076,12 @@ pub(crate) fn group_row(
         let count_galley = (count > 0).then(|| {
             painter.layout_no_wrap(count.to_string(), egui::FontId::proportional(11.0), weak)
         });
-        let right = count_galley.as_ref().map_or(rect.right() - 6.0, |g| {
-            rect.right() - 6.0 - g.size().x - 8.0
-        });
+        // The count badge pins to the visible right edge (not the row's own end), so
+        // counts stay aligned in a horizontally scrolling list no matter the row length.
+        let pin_right = rect.right().min(ui.clip_rect().right());
+        let right = count_galley
+            .as_ref()
+            .map_or(pin_right - 6.0, |g| pin_right - 6.0 - g.size().x - 8.0);
         let body = egui::TextStyle::Body.resolve(ui.style());
         let mut job = egui::text::LayoutJob {
             wrap: egui::text::TextWrapping::truncate_at_width((right - x).max(0.0)),
@@ -1115,10 +1092,7 @@ pub(crate) fn group_row(
         painter.galley(egui::pos2(x, y - galley.size().y / 2.0), galley, strong);
         if let Some(count) = count_galley {
             painter.galley(
-                egui::pos2(
-                    rect.right() - 6.0 - count.size().x,
-                    y - count.size().y / 2.0,
-                ),
+                egui::pos2(pin_right - 6.0 - count.size().x, y - count.size().y / 2.0),
                 count,
                 weak,
             );
@@ -1241,10 +1215,15 @@ pub(crate) fn item_row(
             icon,
         );
         let x = rect.left() + indent + 6.0 + icon_w;
+        // The close slot pins to the visible right edge (not the row's own end): in a
+        // horizontally scrolling list every × stays aligned and clickable without
+        // scrolling, and the label truncates just left of the pinned slot.
+        let pin_right = rect.right().min(ui.clip_rect().right());
+        let close_left = pin_right - 4.0 - x_w;
         let mut layout = egui::text::LayoutJob {
-            wrap: egui::text::TextWrapping::truncate_at_width(
-                (rect.right() - 6.0 - x_w - x).max(0.0),
-            ),
+            // truncate_at_width already appends the "…" overflow character; keep a
+            // 2 px gap so the elided text never touches the pinned × slot.
+            wrap: egui::text::TextWrapping::truncate_at_width((close_left - 2.0 - x).max(0.0)),
             ..Default::default()
         };
         layout.append(label, 0.0, egui::TextFormat::simple(body, color));
@@ -1255,9 +1234,9 @@ pub(crate) fn item_row(
             color,
         );
         if show_close {
-            // Independent interact rect at the right end; Id derived from the row Id.
+            // Independent interact rect at the pinned right end; Id derived from the row Id.
             let x_rect = egui::Rect::from_min_size(
-                egui::pos2(rect.right() - 4.0 - CLOSE_WIDTH, rect.top()),
+                egui::pos2(close_left, rect.top()),
                 egui::vec2(CLOSE_WIDTH, ROW_HEIGHT),
             );
             let resp = ui.interact(x_rect, response.id.with("close"), egui::Sense::click());

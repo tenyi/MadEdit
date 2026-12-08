@@ -37,6 +37,8 @@ fontique = "0.11.1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 regex = "1.11"
+# Perl 正規表達式方言：環視 (?=)、反向引用 \1 等特性（regex crate 不支援）
+fancy-regex = "0.14"
 rfd = "0.17.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

@@ -6,6 +6,16 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::favorites::FavoriteGroup;
+use super::search::RegexFlavor;
+
+/// 查找／取代的範圍（仿 UltraEdit：當前文件、選定文字、所有打開文件）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SearchScope {
+    #[default]
+    CurrentFile,
+    Selection,
+    AllOpenFiles,
+}
 
 /// 自動換行模式
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -622,8 +632,15 @@ pub struct Settings {
     pub search_match_case: bool,
     pub search_whole_word: bool,
     pub search_regex: bool,
+    /// 正規表達式方言（Unix / Perl / UltraEdit）；只在 search_regex 開啟時有意義
+    pub search_regex_flavor: RegexFlavor,
+    /// 查找／取代範圍：當前文件、選定文字、所有打開文件
+    pub search_scope: SearchScope,
+    /// 查找「過濾行」：把不匹配（Show）或匹配（Hide）的行摺疊隱藏
+    pub find_filter_lines: bool,
+    /// 過濾方向：true＝只顯示匹配行（Hide 不匹配行），false＝只隱藏匹配行
+    pub find_filter_show: bool,
     pub search_wrap_around: bool,
-    pub search_in_selection: bool,
     /// 查找／取代浮窗上次的位置（右上角錨點）；拖動結束或關閉時更新
     pub find_window_pos: Option<(f32, f32)>,
 
@@ -741,7 +758,10 @@ impl Default for Settings {
             search_whole_word: false,
             search_regex: false,
             search_wrap_around: true,
-            search_in_selection: false,
+            search_scope: SearchScope::default(),
+            find_filter_lines: false,
+            find_filter_show: true,
+            search_regex_flavor: RegexFlavor::default(),
             find_window_pos: None,
 
             recent_files: Vec::new(),
@@ -891,6 +911,7 @@ impl Settings {
                 if let Ok(raw) = serde_json::from_str(&text) {
                     s.migrate_encodings(&raw);
                     s.migrate_theme_preset(&raw);
+                    s.migrate_search_scope(&raw);
                 }
                 if let Some(keys) = s.key_bindings.remove("menuHighlighting") {
                     s.key_bindings.entry("menuEditTheme".into()).or_insert(keys);
@@ -913,6 +934,20 @@ impl Settings {
         }
         if self.default_encoding != "UTF-8" {
             self.fallback_encoding = std::mem::replace(&mut self.default_encoding, "UTF-8".into());
+        }
+    }
+
+    /// 舊版的「只在選取範圍內」開關遷移為三選一的查找範圍
+    fn migrate_search_scope(&mut self, raw: &serde_json::Value) {
+        if raw.get("search_scope").is_some() {
+            return;
+        }
+        if raw
+            .get("search_in_selection")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+        {
+            self.search_scope = SearchScope::Selection;
         }
     }
 
@@ -1031,6 +1066,20 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_search_scope_migrates_from_in_selection() {
+        // 舊設定只有「只在選取範圍內」開關：true 遷移為 Selection，缺省為 CurrentFile
+        let mut s: Settings = serde_json::from_str("{}").unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_str(r#"{"search_in_selection": true}"#).unwrap();
+        s.migrate_search_scope(&raw);
+        assert_eq!(s.search_scope, SearchScope::Selection);
+        let mut s: Settings = serde_json::from_str("{}").unwrap();
+        let raw: serde_json::Value = serde_json::from_str("{}").unwrap();
+        s.migrate_search_scope(&raw);
+        assert_eq!(s.search_scope, SearchScope::CurrentFile);
+    }
 
     fn temp_dir(name: &str) -> PathBuf {
         let d =

@@ -3,18 +3,28 @@
 use std::hash::{Hash, Hasher};
 
 use eframe::egui::{self, Key, RichText, Role, WidgetInfo};
-use regex::Regex;
 
 use super::commands::{C, plain_label};
 use super::{App, Confirm, form};
 use crate::core::document::EditKind;
 use crate::core::editor::TextPosition;
 use crate::core::encoding;
+use crate::core::fold::FoldRange;
 use crate::core::model::EditMode;
-use crate::core::search::{self, SearchError, SearchOptions};
+use crate::core::search::{self, RegexFlavor, SearchError, SearchOptions, SearchRegex};
+use crate::core::settings::SearchScope;
 
 /// 「只在選取範圍內」缺少一般選取範圍時的提示（繁體中文原文；譯文鍵 `find.in_selection_need_range`）
 const NEED_RANGE: &str = "「只在選取範圍內」需要先選取文字（不支援欄位選取）";
+
+/// The regex flavor combo's items: proper nouns, so they are not translated.
+fn flavor_label(f: RegexFlavor) -> &'static str {
+    match f {
+        RegexFlavor::UltraEdit => "UltraEdit",
+        RegexFlavor::Perl => "Perl",
+        RegexFlavor::Unix => "Unix",
+    }
+}
 
 #[derive(Default)]
 pub struct FindBar {
@@ -26,6 +36,34 @@ pub struct FindBar {
     pub hex: bool,
     pub focus: bool,
     pub info: Option<String>,
+    /// 「正則產生器」彈層是否展開（查找框／取代框各一）
+    pub find_generator_open: bool,
+    pub replace_generator_open: bool,
+    /// 下一幀套用的產生器插入：(true＝插入取代框, 插入的文字)。
+    /// 產生器列被點擊時記下，於下一幀繪製輸入框「之前」插到游標處（繪製後不插文本）。
+    pub(crate) pending_generator: Option<(bool, String)>,
+    /// 兩個輸入框上一幀的 id（套用插入與定位游標用）
+    pub(crate) query_edit_id: Option<egui::Id>,
+    pub(crate) replace_edit_id: Option<egui::Id>,
+    /// 「過濾行」已套用的狀態：(分頁索引, counts_key, Show 方向, 光標行)。
+    /// key 變化（含移動游標）即重算；關閉過濾／關閉視窗時還原該分頁的摺疊狀態。
+    pub(crate) filter_applied: Option<(usize, u64, bool, usize)>,
+    /// The selection the user made when "Selected text" scope began being used,
+    /// tagged with the document id and version it was made in: the first search
+    /// after a new user selection (a left-click selection in the text or
+    /// gutter, or Select All) re-arms the scope from the live selection, and
+    /// any document change (an edit bumps the version; another tab has another
+    /// id) forgets it so a stale range is never applied. A replacement inside
+    /// the scope resizes the remembered end so the range keeps covering the
+    /// remaining unreplaced matches; when no match remains inside it the scope
+    /// is dropped entirely.
+    pub(crate) selection_scope: Option<(u64, u64, TextPosition, TextPosition)>,
+    /// The match last selected by a search in the "Selected text" scope: the
+    /// `scope_itself` start rule needs it, so a scope that happens to equal
+    /// one match does not rest on that match forever. Written by
+    /// `select_found`, cleared when a scope is armed or finished; it no longer
+    /// takes part in arming (see `arm_scope_from_selection`).
+    pub(crate) selection_scope_last_match: Option<(TextPosition, TextPosition)>,
     /// 搜尋／取代歷史下拉是否展開
     pub history_open: bool,
     pub replace_history_open: bool,
@@ -418,6 +456,16 @@ fn options_gear(ui: &mut egui::Ui, label: &str, options_open: &mut bool) {
     });
 }
 
+/// 齒輪固定在操作排底緣上方 5px（兩個頁籤一致，不受左欄高度差影響）
+fn options_gear_bottom(ui: &mut egui::Ui, label: &str, options_open: &mut bool) {
+    const GEAR_H: f32 = 13.0;
+    let rest = ui.max_rect().bottom() - 5.0 - GEAR_H - ui.cursor().top();
+    if rest > 0.0 {
+        ui.add_space(rest);
+    }
+    options_gear(ui, label, options_open);
+}
+
 /// The row under the boxes: a column of stacked buttons at the right edge of the content and
 /// the area to its left for `left` to fill. The column gets an explicit rectangle: a
 /// right-to-left child layout would not see the remaining width and squeeze next to `left`.
@@ -426,10 +474,12 @@ fn action_row(
     salt: &'static str,
     full: egui::Rect,
     buttons: &[ActionButton<'_>],
+    left_height: f32,
     left: impl FnOnce(&mut egui::Ui),
 ) -> FindAction {
     let (w, h) = BUTTON_SIZE;
-    let height = h * buttons.len() as f32 + BUTTON_GAP * buttons.len().saturating_sub(1) as f32;
+    let height = (h * buttons.len() as f32 + BUTTON_GAP * buttons.len().saturating_sub(1) as f32)
+        .max(left_height);
     let row = egui::Rect::from_min_size(
         egui::pos2(full.left(), ui.cursor().top()),
         egui::vec2(full.width(), height),
@@ -500,18 +550,28 @@ pub(crate) struct LiveSearch {
     pub(crate) current: Option<usize>,
     /// The selection the cached `current` was computed for.
     pub(crate) current_key: Option<u64>,
-    pub(crate) regex: Option<Regex>,
+    pub(crate) regex: Option<SearchRegex>,
     pub(crate) error: Option<SearchError>,
     /// The document joined into one text, for a pattern that crosses line breaks, with the key
     /// of the document version it was built for. It outlives query and option changes.
     pub(crate) joined: Option<(u64, search::JoinedText)>,
     /// Byte ranges of the cross-line matches in `joined`, in document order.
     pub(crate) spans: Vec<(usize, usize)>,
+    /// Key of the scoped count: changes with the pattern key and the remembered scope.
+    scope_key: u64,
+    /// Matches inside the remembered "Selected text" scope; `None` when no scope is remembered.
+    pub(crate) scope_total: Option<usize>,
+    /// Rank (1-based) of the current match among the scoped matches, when the selection covers
+    /// one exactly.
+    pub(crate) scope_current: Option<usize>,
+    /// Character-column spans (line, start col, end col) of the matches inside the remembered
+    /// scope, in document order.
+    scope_spans: Vec<(usize, usize, usize)>,
 }
 
-/// Identity of the search pattern: the query, the hex flag, the three search options and the
+/// Identity of the search pattern: the query, the hex flag, the search options and the
 /// document encoding (hex queries are decoded through it).
-fn pattern_key(query: &str, hex: bool, opts: (bool, bool, bool), encoding: &str) -> u64 {
+fn pattern_key(query: &str, hex: bool, opts: SearchOptions, encoding: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (query, hex, opts, encoding).hash(&mut h);
     h.finish()
@@ -625,16 +685,279 @@ fn reason_line(msg: &str) -> String {
 }
 
 impl App {
+    /// 有效的查找範圍：十六進位文件只有當前文件（選定文字與所有打開文件僅適用文字模式）
+    fn effective_scope(&self) -> SearchScope {
+        if self.doc().mode == EditMode::Hex {
+            SearchScope::CurrentFile
+        } else {
+            self.settings.search_scope
+        }
+    }
+
+    /// Bounds of the "Selected text" scope. The memory is tagged with the
+    /// document id and version: an entry from another document or an older
+    /// version is forgotten so a stale range is never applied. Any user input
+    /// that changed the selection (the user-selection flag) RESETS the range —
+    /// selecting is the first step of an edit — and a new range is armed from
+    /// the live selection only when the user starts a search (see
+    /// `arm_scope_from_selection`). A replacement resizes the remembered end
+    /// so the range follows the shrinking (or growing) unreplaced text.
+    /// Returns `None` when no usable scope is remembered (no scope, block
+    /// selection, or a stale entry).
+    fn selection_scope_bounds(&mut self) -> Option<(TextPosition, TextPosition)> {
+        // Consume the user-selection flag first, on EVERY path: a block
+        // selection is user input too, and a flag left unconsumed here would
+        // leak into a later programmatic selection (a Find result, for
+        // example) and wrongly arm the scope from it.
+        let by_user = std::mem::take(&mut self.tab_mut().view.user_selected);
+        let doc_id = self.doc().id;
+        let doc_version = self.doc().version;
+        // Staleness first: an entry from another document or an older version
+        // (any edit bumps the version) must never be applied. `last_match` is
+        // kept: it suppresses the `scope_itself` start rule and guards arming.
+        if let Some((id, ver, _, _)) = self.find.selection_scope
+            && (id, ver) != (doc_id, doc_version)
+        {
+            self.find.selection_scope = None;
+        }
+        let sel = self.doc().editor.selection;
+        if sel.is_block() {
+            // A block (column) selection is not a usable scope (replace_all
+            // rejects it too): drop the memory and report not found later.
+            self.finish_selection_scope();
+            self.find.selection_scope_last_match = None;
+            return None;
+        }
+        // Selecting is the first step of an edit: any user input that changes the
+        // selection resets the highlighted range. The flag also arms the next
+        // search: the FIRST search after a user selection action (left-click
+        // selection in the text or gutter, or Select All) takes the live
+        // selection as the new range — see `arm_scope_from_selection`.
+        if by_user {
+            self.finish_selection_scope();
+            self.find.selection_scope_last_match = None;
+            self.tab_mut().view.scope_arm_pending = true;
+        }
+        let mut bounds = self.find.selection_scope.map(|(_, _, s, e)| (s, e));
+        if let Some((s, e)) = bounds {
+            // Second guard: the entry fits the current line count.
+            let line_count = self.doc().editor.lines.len();
+            if s.line >= line_count || e.line >= line_count {
+                self.find.selection_scope = None;
+                self.find.selection_scope_last_match = None;
+                bounds = None;
+            }
+        }
+        bounds
+    }
+
+    /// The search has run through the whole "Selected text" range: drop the highlighted
+    /// scope so the yellow goes away, until the user selects a new block.
+    fn finish_selection_scope(&mut self) {
+        self.find.selection_scope = None;
+    }
+
+    /// Arm the "Selected text" scope from the live selection — but only when a
+    /// user selection action (a left-click selection in the text or gutter, or
+    /// Select All) happened since the last search: `scope_arm_pending` is set
+    /// exactly then, wherever the user-selection flag is consumed. Anything
+    /// else that leaves a selection — Find/Replace results, line commands,
+    /// undo/redo, keyboard selection changes — never sets the flag, so such a
+    /// selection can never become the scope. A stream selection only; a block
+    /// selection or no selection consumes the pending flag and arms nothing.
+    fn arm_scope_from_selection(&mut self) -> Option<(TextPosition, TextPosition)> {
+        if !self.tab_mut().view.scope_arm_pending {
+            return None;
+        }
+        self.tab_mut().view.scope_arm_pending = false;
+        let sel = self.doc().editor.selection;
+        if sel.is_empty() || sel.is_block() {
+            return None;
+        }
+        let (s, e) = (sel.start(), sel.end());
+        let (id, ver) = (self.doc().id, self.doc().version);
+        self.find.selection_scope = Some((id, ver, s, e));
+        self.find.selection_scope_last_match = None;
+        Some((s, e))
+    }
+
+    /// Read-only view of the remembered scope for painting: no flag
+    /// consumption, no mutation. The version tag makes an entry from another
+    /// document or after an edit stale, so it paints nothing then.
+    fn selection_scope_bounds_readonly(&self) -> Option<(TextPosition, TextPosition)> {
+        let (id, ver) = (self.doc().id, self.doc().version);
+        match self.find.selection_scope {
+            Some((id0, ver0, s, e)) if (id0, ver0) == (id, ver) => Some((s, e)),
+            _ => None,
+        }
+    }
+
+    /// "Selected text" scope search: only matches that fall completely inside the range
+    /// are accepted; `wrap` cycles within the range only. Returns the match plus whether
+    /// it came from the wrap pass (`true` means every match inside the range has now
+    /// been seen).
+    fn find_next_in_selection(
+        &self,
+        re: &SearchRegex,
+        (s0, e0): (TextPosition, TextPosition),
+        from: TextPosition,
+        backward: bool,
+        wrap: bool,
+    ) -> Option<((TextPosition, TextPosition), bool)> {
+        let inside = |m: (TextPosition, TextPosition)| m.0 >= s0 && m.1 <= e0;
+        let run = |mut cur: TextPosition| -> Option<(TextPosition, TextPosition)> {
+            loop {
+                let m = search::find_in_lines(&self.doc().editor, re, cur, backward, false)?;
+                if inside(m) {
+                    return Some(m);
+                }
+                cur = if backward { m.0 } else { m.1 };
+                // 已越過選區邊界：這一輪沒有結果
+                let exhausted = if backward { m.0 < s0 } else { m.1 > e0 };
+                if exhausted {
+                    return None;
+                }
+            }
+        };
+        if let Some(m) = run(from) {
+            return Some((m, false));
+        }
+        if wrap {
+            let start = if backward { e0 } else { s0 };
+            return run(start).map(|m| (m, true));
+        }
+        None
+    }
+
+    /// Scan the other text-mode tabs in tab order (no wrap). Forward starts at
+    /// each tab's own caret with `from_caret`, or at the document start
+    /// otherwise; backward always starts at the end of the tab's document (a
+    /// never-visited tab's caret sits at (0,0), so searching backward from the
+    /// caret would miss every match in it). On a hit: activate the tab, select
+    /// the match, report it in the status bar and return the tab index.
+    fn find_in_other_tabs(
+        &mut self,
+        re: &SearchRegex,
+        backward: bool,
+        from_caret: bool,
+    ) -> Option<usize> {
+        let active = self.active;
+        let n = self.tabs.len();
+        // 依分頁順序找其他文字模式文件（不回繞）；找到即切換過去
+        let mut order: Vec<usize> = (0..n).collect();
+        if backward {
+            order.reverse();
+        }
+        let start_i = order.iter().position(|&i| i == active).unwrap_or(0);
+        let others: Vec<usize> = (1..n)
+            .filter_map(|k| order.get((start_i + k) % n).copied())
+            .collect();
+        for ti in others {
+            let found = {
+                let tab = &self.tabs[ti];
+                (tab.doc.mode == EditMode::Text).then(|| {
+                    let start = if backward {
+                        TextPosition::new(usize::MAX, usize::MAX)
+                    } else if from_caret {
+                        tab.doc.editor.selection.start()
+                    } else {
+                        TextPosition::default()
+                    };
+                    search::find_in_lines(&tab.doc.editor, re, start, backward, false)
+                })
+            };
+            if let Some(Some(m)) = found {
+                self.activate(ti);
+                self.select_found(m, backward, m.0);
+                let q = self.tabs[ti].doc.display_name();
+                self.set_status(self.tf("find.found_in_file", "在「{q}」找到", None, Some(&q)));
+                return Some(ti);
+            }
+        }
+        None
+    }
+
+    /// "All open files" scope search: start at the current file, then walk the
+    /// tab order through the text-mode tabs; with `wrap` the current file is
+    /// rescanned from its other end and, for forward search only, the other
+    /// tabs are rescanned from their starts too (backward already scanned every
+    /// other tab from its end above). A hit in another file switches to that tab.
+    fn find_next_in_open_files(&mut self, re: &SearchRegex, backward: bool, wrap: bool) -> bool {
+        let from = {
+            let sel = self.doc().editor.selection;
+            if backward { sel.start() } else { sel.end() }
+        };
+        // 當前文件先找（不回繞）
+        if let Some(m) = search::find_in_lines(&self.doc().editor, re, from, backward, false) {
+            self.select_found(m, backward, from);
+            return true;
+        }
+        // Scan the other text-mode tabs in tab order (no wrap here); switch to
+        // the first hit.
+        if self.find_in_other_tabs(re, backward, true).is_some() {
+            return true;
+        }
+        // wrap: rescan the current file from its other end; forward also
+        // rescans the other tabs from their starts (backward skips this pass).
+        if wrap {
+            let start = if backward {
+                TextPosition::new(usize::MAX, usize::MAX)
+            } else {
+                TextPosition::default()
+            };
+            if let Some(m) = search::find_in_lines(&self.doc().editor, re, start, backward, false) {
+                self.select_found(m, backward, start);
+                return true;
+            }
+            // Backward already scanned every other tab from its end above, so
+            // the edge pass only adds anything for forward search.
+            if !backward && self.find_in_other_tabs(re, backward, false).is_some() {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 套用找到的匹配：選取並跳到可見（`from` 供回繞判定）
+    fn select_found(
+        &mut self,
+        m: (TextPosition, TextPosition),
+        backward: bool,
+        from: TextPosition,
+    ) {
+        let (s, e) = m;
+        let doc = self.doc_mut();
+        let head = doc.editor.selection.head;
+        doc.record_jump(head);
+        if backward {
+            doc.editor.select_range(e, s);
+        } else {
+            doc.editor.select_range(s, e);
+        }
+        self.tab_mut().view.ensure_visible = true;
+        // Only the "Selected text" scope needs to remember the last selected match.
+        if self.effective_scope() == SearchScope::Selection {
+            self.find.selection_scope_last_match = Some(m);
+        }
+        let wrapped = if backward { s > from } else { s < from };
+        self.find.info = Some(if wrapped {
+            self.t("find.wrapped", "已從另一端繼續搜尋").to_string()
+        } else {
+            String::new()
+        });
+    }
     pub fn search_options(&self) -> SearchOptions {
-        SearchOptions::new(
+        let mut opts = SearchOptions::new(
             self.settings.search_match_case,
             self.settings.search_whole_word,
             self.settings.search_regex,
-        )
+        );
+        opts.flavor = self.settings.search_regex_flavor;
+        opts
     }
 
     /// 建立文字搜尋用的 Regex（十六進位查詢先依文件編碼解碼成文字）
-    fn text_regex(&self) -> Result<Regex, SearchError> {
+    fn text_regex(&self) -> Result<SearchRegex, SearchError> {
         let q = &self.find.query;
         if self.find.hex {
             let bytes = search::parse_hex_query(q)?;
@@ -648,7 +971,11 @@ impl App {
     /// Whether the query is matched on the joined document instead of line by line.
     fn cross_line(&self) -> bool {
         !self.find.hex
-            && search::pattern_may_span_lines(&self.find.query, self.settings.search_regex)
+            && search::pattern_may_span_lines(
+                &self.find.query,
+                self.settings.search_regex,
+                self.settings.search_regex_flavor,
+            )
     }
 
     /// A search failure for display. `core::search` reports only the kind of failure; the
@@ -684,8 +1011,29 @@ impl App {
         }
     }
 
+    /// UE「In:」三選一：當前文件／選定文字／所有打開文件（第三個另起一行，避免窄欄截斷）
+    fn scope_radios(ui: &mut egui::Ui, scope: &mut SearchScope, labels: &(String, String, String)) {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.horizontal(|ui| {
+                ui.radio_value(scope, SearchScope::CurrentFile, &labels.0);
+                ui.radio_value(scope, SearchScope::Selection, &labels.1);
+            });
+            ui.horizontal(|ui| {
+                ui.radio_value(scope, SearchScope::AllOpenFiles, &labels.2);
+            });
+        });
+    }
     /// 找下一個或上一個；回傳是否找到
     pub fn find_next(&mut self, backward: bool) -> bool {
+        self.find_next_impl(backward, false)
+    }
+
+    /// `after_replace` marks the automatic Find Next that a Replace runs at
+    /// its end: a not-found there only clears the yellow and reports in the
+    /// status — it must NOT pop the not-found message box. The box is for the
+    /// user's own presses (Next / Previous / Replace / Replace All).
+    fn find_next_impl(&mut self, backward: bool, after_replace: bool) -> bool {
         if self.find.query.is_empty() {
             self.find.visible = true;
             self.find.focus = true;
@@ -702,13 +1050,156 @@ impl App {
                 match_case: self.settings.search_match_case,
                 whole_word: self.settings.search_whole_word,
                 regex: self.settings.search_regex,
+                flavor: self.settings.search_regex_flavor,
                 backward,
             };
             self.macros.record(step);
         }
         let wrap = self.settings.search_wrap_around;
+        // Leaving the "Selected text" scope drops the remembered bounds, and a
+        // pending arming from a click-selected block is superseded by the
+        // other scope's whole-file result.
+        if self.effective_scope() != SearchScope::Selection {
+            self.find.selection_scope = None;
+            self.find.selection_scope_last_match = None;
+            self.tab_mut().view.scope_arm_pending = false;
+            self.tab_mut().view.find_scope = None;
+        }
         if self.doc().mode == EditMode::Hex {
             return self.find_bytes(backward, wrap);
+        }
+        // "Selected text" scope: search only inside the remembered bounds (no
+        // cross-line matching or hex). With no usable scope remembered — and
+        // none that may be armed — the search reports NOT FOUND: it never
+        // falls back to the whole file, and the live selection is not armed
+        // as a scope unless the first search after a user selection action
+        // runs (see `arm_scope_from_selection`).
+        if self.effective_scope() == SearchScope::Selection {
+            // No remembered scope (or just reset by a user selection): arm it
+            // from the live selection — the block the user has just selected.
+            let bounds = match self.selection_scope_bounds() {
+                Some(b) => Some(b),
+                None => self.arm_scope_from_selection(),
+            };
+            let Some((s0, e0)) = bounds else {
+                // No range and none may be armed: not found, with a message
+                // box (UltraEdit does the same) in addition to the status.
+                self.find.info = Some(self.t("find.not_found", "找不到符合的文字").to_string());
+                let q = short_query(&self.find.query);
+                self.set_status(self.tf("find.not_found_q", "找不到「{q}」", None, Some(&q)));
+                self.message(
+                    self.t("find.window_title", "尋找和取代"),
+                    self.tf(
+                        "find.not_found_msg",
+                        "找不到搜尋字串「{q}」",
+                        None,
+                        Some(&q),
+                    ),
+                );
+                self.tab_mut().view.find_scope = None;
+                return false;
+            };
+            {
+                let re = match self.text_regex() {
+                    Ok(r) => r,
+                    Err(e) => {
+                        let msg = self.search_error_line(&e);
+                        self.find.info = Some(msg.clone());
+                        self.set_status(msg);
+                        return false;
+                    }
+                };
+                let (ss, se) = {
+                    let sel = self.doc().editor.selection;
+                    (sel.start(), sel.end())
+                };
+                // When the live selection is still the scope itself (the user has just selected
+                // it and not searched yet), start from the near edge of the scope so that, even
+                // with wrap-around off, Next lands on the scope's first match and Previous on
+                // its last. The `last_match` guard keeps a scope that happens to equal one
+                // match from resting on itself forever: the second press takes the normal path.
+                // A selection that lies OUTSIDE the range (the caret was moved or a
+                // keyboard selection was made elsewhere) also starts from the near
+                // edge: the search lands on the range's first/last match instead of
+                // reporting a wrap, so the range survives.
+                let scope_itself =
+                    (ss, se) == (s0, e0) && self.find.selection_scope_last_match != Some((s0, e0));
+                let outside = !(s0 <= ss && se <= e0);
+                let from = if scope_itself || outside {
+                    if backward { e0 } else { s0 }
+                } else {
+                    // 起點夾進選區內（游標可能已停在選區外）
+                    let caret = if backward { ss } else { se };
+                    if backward {
+                        caret.min(e0)
+                    } else {
+                        caret.max(s0)
+                    }
+                };
+                return match self.find_next_in_selection(&re, (s0, e0), from, backward, wrap) {
+                    Some((m, wrapped)) => {
+                        self.select_found(m, backward, from);
+                        if wrapped {
+                            // The press wrapped inside the range: the user has now seen
+                            // every match in it, so the highlighted scope is done.
+                            self.finish_selection_scope();
+                        }
+                        // Keep the painted yellow in step with the remembered scope even
+                        // when no frame runs between two searches.
+                        self.tab_mut().view.find_scope = self.selection_scope_bounds_readonly();
+                        true
+                    }
+                    None => {
+                        self.find.info =
+                            Some(self.t("find.not_found", "找不到符合的文字").to_string());
+                        let q = short_query(&self.find.query);
+                        self.set_status(self.tf(
+                            "find.not_found_q",
+                            "找不到「{q}」",
+                            None,
+                            Some(&q),
+                        ));
+                        // Not found inside the range (wrap off: the range is exhausted;
+                        // wrap on: it contains no match at all): the scope is done. A
+                        // message box reports it — but not for the automatic Find Next
+                        // that a Replace runs at its end (the box would pop after every
+                        // replacement of the last match).
+                        self.finish_selection_scope();
+                        self.tab_mut().view.find_scope = None;
+                        if !after_replace {
+                            self.message(
+                                self.t("find.window_title", "尋找和取代"),
+                                self.tf(
+                                    "find.not_found_msg",
+                                    "找不到搜尋字串「{q}」",
+                                    None,
+                                    Some(&q),
+                                ),
+                            );
+                        }
+                        false
+                    }
+                };
+            }
+        }
+        // 「所有打開文件」範圍：當前文件找完依分頁順序找其他文字文件
+        if self.effective_scope() == SearchScope::AllOpenFiles {
+            let re = match self.text_regex() {
+                Ok(r) => r,
+                Err(e) => {
+                    let msg = self.search_error_line(&e);
+                    self.find.info = Some(msg.clone());
+                    self.set_status(msg);
+                    return false;
+                }
+            };
+            if self.find_next_in_open_files(&re, backward, wrap) {
+                return true;
+            }
+            self.find.info = Some(self.t("find.not_found", "找不到符合的文字").to_string());
+            let q = short_query(&self.find.query);
+            self.set_status(self.tf("find.not_found_q", "找不到「{q}」", None, Some(&q)));
+            return false;
         }
         let from = {
             let sel = self.doc().editor.selection;
@@ -845,11 +1336,7 @@ impl App {
             let doc = self.doc();
             (doc.id, doc.version, doc.mode == EditMode::Hex)
         };
-        let opts = (
-            self.settings.search_match_case,
-            self.settings.search_whole_word,
-            self.settings.search_regex,
-        );
+        let opts = self.search_options();
         let pattern_id = pattern_key(
             &self.find.query,
             self.find.hex,
@@ -923,6 +1410,178 @@ impl App {
             self.find.live.current_key = Some(key);
             self.find.live.current = current;
         }
+        // Under the "Selected text" scope the live count must cover only the matches inside
+        // the remembered scope. The key contains just the pattern/doc key and the scope
+        // bounds, so caret movement and Find Next never trigger a rescan.
+        let scope = match self.find.selection_scope {
+            Some((id, ver, s0, e0))
+                if id == doc_id
+                    && ver == doc_version
+                    && self.effective_scope() == SearchScope::Selection =>
+            {
+                Some((s0, e0))
+            }
+            _ => None,
+        };
+        let scope_key = match scope {
+            Some((s0, e0)) => {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                (counts_key, s0.line, s0.col, e0.line, e0.col).hash(&mut h);
+                h.finish()
+            }
+            None => 0,
+        };
+        let need_recompute = match scope {
+            Some(_) => scope_key != self.find.live.scope_key,
+            None => self.find.live.scope_total.is_some(),
+        };
+        if need_recompute {
+            match (scope, self.find.live.regex.as_ref()) {
+                (Some((s0, e0)), Some(re)) => {
+                    let lines = &self.doc().editor.lines;
+                    let mut spans = Vec::new();
+                    for li in s0.line..=e0.line.min(lines.len().saturating_sub(1)) {
+                        for (a, b) in re.char_spans(&lines[li]) {
+                            if (li, a) >= (s0.line, s0.col) && (li, b) <= (e0.line, e0.col) {
+                                spans.push((li, a, b));
+                            }
+                        }
+                    }
+                    self.find.live.scope_total = Some(spans.len());
+                    self.find.live.scope_spans = spans;
+                }
+                (Some(_), None) => {
+                    // No compiled regex. An empty or an invalid query cannot
+                    // produce a scoped count: report "unknown" so the range
+                    // survives while the user is still typing. A valid query
+                    // with zero matches in the whole file also has none inside
+                    // the range: count zero, which drops the range.
+                    if self.find.query.is_empty() || self.find.live.error.is_some() {
+                        self.find.live.scope_total = None;
+                    } else {
+                        self.find.live.scope_total = Some(0);
+                    }
+                    self.find.live.scope_spans.clear();
+                }
+                (None, _) => {
+                    self.find.live.scope_total = None;
+                    self.find.live.scope_spans.clear();
+                }
+            }
+            self.find.live.scope_key = scope_key;
+        }
+        if self.find.live.scope_total == Some(0) {
+            // The regex compiled and nothing is left to find inside the
+            // range: the search is over, the highlighted range goes away
+            // (UltraEdit does the same). A scope only exists once a search
+            // has armed it, so this never drops a block the user has not
+            // searched yet.
+            self.finish_selection_scope();
+        }
+        // Rank the selection among the scoped spans: cheap, so it runs on every call
+        // instead of being folded into the key. `scope_spans` is built in document order
+        // (lines ascending, `char_spans` yields ranges in order), so binary search works.
+        self.find.live.scope_current = match (&scope, self.find.live.scope_spans.as_slice()) {
+            (Some(_), spans) => {
+                let sel = self.doc().editor.selection;
+                let (s, e) = (sel.start(), sel.end());
+                if s.line == e.line {
+                    spans
+                        .binary_search(&(s.line, s.col, e.col))
+                        .ok()
+                        .map(|i| i + 1)
+                } else {
+                    None
+                }
+            }
+            (None, _) => None,
+        };
+        // 「過濾行」：依最新的每行匹配數套用／還原過濾摺疊
+        self.update_filter_lines(counts_key);
+    }
+
+    /// 「過濾行」Show／Hide 的隱藏區間：連續隱藏行合成一個摺疊區間
+    /// （首行與游標所在行豁免，避免視圖頂端與游標被藏掉）。
+    fn filter_runs(counts: &[usize], show: bool, caret_line: usize) -> Vec<FoldRange> {
+        let hide = |c: usize| if show { c == 0 } else { c > 0 };
+        let mut runs = Vec::new();
+        let mut start: Option<usize> = None;
+        for (li, c) in counts.iter().enumerate() {
+            let h = hide(*c) && li != 0 && li != caret_line;
+            match (start, h) {
+                (None, true) => start = Some(li),
+                (Some(s), false) => {
+                    runs.push(FoldRange::new(s - 1, li - 1));
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+        if let Some(s) = start {
+            runs.push(FoldRange::new(s - 1, counts.len() - 1));
+        }
+        runs
+    }
+
+    /// 套用／還原「過濾行」摺疊：查詢、文件或光標行變化時重算，換分頁時還原舊分頁
+    fn update_filter_lines(&mut self, counts_key: u64) {
+        let tab = self.active;
+        let show = self.settings.find_filter_show;
+        let caret_line = self.doc().editor.selection.head.line;
+        let want = self.settings.find_filter_lines
+            && self.find.visible
+            && !self.find.hex
+            && !self.find.query.is_empty()
+            && self.find.live.error.is_none()
+            && !self.find.live.counts.is_empty();
+        let applied = self.find.filter_applied;
+        if !want {
+            if let Some((old_tab, _, _, _)) = applied {
+                let (view, editor) = {
+                    let t = &mut self.tabs[old_tab];
+                    (&mut t.view, &t.doc.editor)
+                };
+                view.apply_filter(None, editor);
+                self.find.filter_applied = None;
+            }
+            return;
+        }
+        let changed = match applied {
+            Some((t, k, s, c)) => t != tab || k != counts_key || s != show || c != caret_line,
+            None => true,
+        };
+        if !changed {
+            return;
+        }
+        // 換分頁：先還原舊分頁的摺疊狀態
+        let mut restore_old: Option<usize> = None;
+        if let Some((old_tab, _, _, _)) = applied {
+            if old_tab != tab {
+                restore_old = Some(old_tab);
+            }
+        }
+        let runs = Self::filter_runs(&self.find.live.counts, show, caret_line);
+        match restore_old {
+            Some(old_tab) => {
+                let (lo, hi) = (old_tab.min(tab), old_tab.max(tab));
+                let (a, b) = self.tabs.split_at_mut(hi);
+                let (t_old, t_new) = if old_tab < tab {
+                    (&mut a[lo], &mut b[0])
+                } else {
+                    (&mut b[0], &mut a[lo])
+                };
+                t_old.view.apply_filter(None, &t_old.doc.editor);
+                t_new.view.apply_filter(Some(runs), &t_new.doc.editor);
+            }
+            None => {
+                let (view, editor) = {
+                    let t = &mut self.tabs[tab];
+                    (&mut t.view, &t.doc.editor)
+                };
+                view.apply_filter(Some(runs), editor);
+            }
+        }
+        self.find.filter_applied = Some((tab, counts_key, show, caret_line));
     }
 
     /// 取代目前選取的符合文字，並找下一個
@@ -937,27 +1596,94 @@ impl App {
                 return;
             }
         };
-        let use_regex = self.settings.search_regex && !self.find.hex;
         let rep = self.find.replacement.clone();
         crate::core::settings::Settings::push_history(
             &mut self.settings.recent_replaces,
             rep.clone(),
         );
+        let opts = self.search_options();
+        // The remembered "Selected text" scope, if any, so it can be re-armed with the new
+        // end after the replacement shifts the text behind the match.
+        let in_sel_scope = self.effective_scope() == SearchScope::Selection;
+        let scope_bounds = if in_sel_scope {
+            // A replacement uses the scope: the first search after a user
+            // selection action arms it from the live selection.
+            self.selection_scope_bounds()
+                .or_else(|| self.arm_scope_from_selection())
+        } else {
+            None
+        };
+        if in_sel_scope && scope_bounds.is_none() {
+            // No range and none may be armed: not found — the replace never
+            // falls back to the whole file and does not touch the text.
+            self.find.info = Some(self.t("find.not_found", "找不到符合的文字").to_string());
+            let q = short_query(&self.find.query);
+            self.set_status(self.tf("find.not_found_q", "找不到「{q}」", None, Some(&q)));
+            self.message(
+                self.t("find.window_title", "尋找和取代"),
+                self.tf(
+                    "find.not_found_msg",
+                    "找不到搜尋字串「{q}」",
+                    None,
+                    Some(&q),
+                ),
+            );
+            self.tab_mut().view.find_scope = None;
+            return;
+        }
         let doc = self.doc_mut();
-        let selected = doc.editor.selected_text();
-        let whole = re
-            .find(&selected)
-            .is_some_and(|m| m.start() == 0 && m.end() == selected.len());
-        if whole && !selected.is_empty() {
-            let new_text = if use_regex {
-                re.replace(&selected, rep.as_str()).into_owned()
-            } else {
-                rep
-            };
+        // The live selection's bounds: `ms`/`me` are the start and end of
+        // `doc.editor.selection`, the same selection `selected_text` reads.
+        let ms = doc.editor.selection.start();
+        let me = doc.editor.selection.end();
+        // The live selection is replaceable only when it lies fully inside the
+        // remembered scope: a keyboard selection made elsewhere (outside the
+        // armed range) must not be replaced, and the end-shift below must not
+        // be computed from its out-of-range end (which could even invert the
+        // scope). When it lies outside, nothing is replaced here and the
+        // `find_next` below selects the next match inside the scope instead.
+        let inside = match scope_bounds {
+            Some((s0, e0)) => (s0 <= ms) && (me <= e0),
+            None => true,
+        };
+        let selected = if inside {
+            doc.editor.selected_text()
+        } else {
+            String::new()
+        };
+        let new_text = if !selected.is_empty() {
+            re.replace_if_whole_match(&selected, &rep, &opts)
+        } else {
+            None
+        };
+        let mut scope_rearm: Option<(u64, u64, TextPosition, TextPosition)> = None;
+        if let Some(new_text) = new_text {
             let hint = doc.selection_hint();
             doc.edit(EditKind::Other, hint, |ed| ed.insert_text(&new_text));
+            let end = doc.editor.selection.end();
+            let (id, ver) = (doc.id, doc.version);
+            if let Some((s0, e0)) = scope_bounds {
+                // The text between the match's end and the scope's end moved as a rigid
+                // block: `insert_text` leaves the caret exactly at the start of that
+                // tail, so the new end is the caret plus the old tail's (line, column)
+                // extent.
+                let tail_lines = e0.line.saturating_sub(me.line);
+                let new_end = if tail_lines == 0 {
+                    TextPosition::new(end.line, end.col + (e0.col.saturating_sub(me.col)))
+                } else {
+                    TextPosition::new(end.line + tail_lines, e0.col)
+                };
+                scope_rearm = Some((id, ver, s0, new_end));
+            }
         }
-        self.find_next(false);
+        if let Some((id, ver, s0, e)) = scope_rearm {
+            self.find.selection_scope = Some((id, ver, s0, e));
+            // The live selection after the replace is an empty caret, so
+            // nothing re-arms from it; leave the last-match record to the
+            // Find Next that follows this replace.
+            self.find.selection_scope_last_match = None;
+        }
+        self.find_next_impl(false, true);
     }
 
     /// 全部取代（在選取範圍內或整份文件）
@@ -972,46 +1698,115 @@ impl App {
                 return;
             }
         };
-        let use_regex = self.settings.search_regex && !self.find.hex;
         let rep = self.find.replacement.clone();
         crate::core::settings::Settings::push_history(
             &mut self.settings.recent_replaces,
             rep.clone(),
         );
-        let in_sel = self.settings.search_in_selection;
+        let scope = self.effective_scope();
+        // Leaving the "Selected text" scope drops the remembered bounds (and a
+        // pending arming is superseded by the whole-file replacement); inside
+        // the scope, take the remembered bounds (an earlier search may have
+        // replaced the selection with a match).
+        let sel_bounds = if scope == SearchScope::Selection {
+            // A replacement uses the scope (see `replace_once`): the first
+            // search after a user selection action arms it from the live
+            // selection.
+            self.selection_scope_bounds()
+                .or_else(|| self.arm_scope_from_selection())
+        } else {
+            self.find.selection_scope = None;
+            self.find.selection_scope_last_match = None;
+            self.tab_mut().view.scope_arm_pending = false;
+            self.tab_mut().view.find_scope = None;
+            None
+        };
+        if scope == SearchScope::Selection && sel_bounds.is_none() {
+            // No range and none may be armed: not found — the replace never
+            // falls back to the whole file (macros replay through here too).
+            self.find.info = Some(self.t("find.not_found", "找不到符合的文字").to_string());
+            let q = short_query(&self.find.query);
+            self.set_status(self.tf("find.not_found_q", "找不到「{q}」", None, Some(&q)));
+            self.message(
+                self.t("find.window_title", "尋找和取代"),
+                self.tf(
+                    "find.not_found_msg",
+                    "找不到搜尋字串「{q}」",
+                    None,
+                    Some(&q),
+                ),
+            );
+            self.tab_mut().view.find_scope = None;
+            return;
+        }
         if self.macros.recording {
+            // 巨集只記錄「選定文字」；「所有打開文件」重播時退回當前文件
             self.macros.record(super::macros::MacroStep::ReplaceAll {
                 query: self.find.query.clone(),
                 replacement: rep.clone(),
                 match_case: self.settings.search_match_case,
                 whole_word: self.settings.search_whole_word,
                 regex: self.settings.search_regex,
-                in_selection: in_sel,
+                in_selection: scope == SearchScope::Selection,
+                flavor: self.settings.search_regex_flavor,
             });
         }
         let multiline = self.cross_line() || rep.contains('\n');
+        let opts = self.search_options();
         let doc = self.doc_mut();
-        let sel = doc.editor.selection;
-        if in_sel && (sel.is_empty() || sel.is_block()) {
-            // 「只在選取範圍內」而沒有一般選取範圍時不取代任何文字：落到整份文件會改寫
-            // 使用者沒有選擇的內容（巨集重播也走這裡）。
-            let msg = self
-                .t("find.in_selection_need_range", NEED_RANGE)
-                .to_string();
-            self.find.info = Some(msg.clone());
-            self.set_status(msg);
+        let in_sel = scope == SearchScope::Selection;
+        let count = if scope == SearchScope::AllOpenFiles {
+            // 所有打開文件：逐個文字模式文件整份取代（唯讀與十六進位略過）
+            let mut total = 0usize;
+            let mut files = 0usize;
+            for ti in 0..self.tabs.len() {
+                let doc = &mut self.tabs[ti].doc;
+                if doc.read_only || doc.mode != EditMode::Text {
+                    continue;
+                }
+                let hint = doc.whole_hint();
+                let c = if multiline {
+                    doc.edit(EditKind::Other, hint, |ed| {
+                        search::replace_all_multiline(ed, &re, &rep, &opts)
+                    })
+                } else {
+                    let all = 0..doc.editor.lines.len();
+                    doc.edit(EditKind::Other, hint, |ed| {
+                        search::replace_all_lines(ed, &re, &rep, &opts, all)
+                    })
+                };
+                if c > 0 {
+                    files += 1;
+                }
+                total += c;
+            }
+            self.find.info = Some(
+                self.tf(
+                    "find.replaced_files",
+                    "已取代 {n} 處（{q} 個檔案）",
+                    Some(total),
+                    Some(&files.to_string()),
+                )
+                .to_string(),
+            );
+            self.set_status(self.find.info.clone().unwrap_or_default());
             return;
-        }
-        let count = if multiline && !in_sel {
+        } else if multiline && !in_sel {
             // 跨行取代：整份文字一次取代，書籤依淨行數位移
             let hint = doc.whole_hint();
             doc.edit(EditKind::Other, hint, |ed| {
-                search::replace_all_multiline(ed, &re, &rep, use_regex)
+                search::replace_all_multiline(ed, &re, &rep, &opts)
             })
         } else if in_sel {
-            // 只取代選取範圍：對選取文字整段處理，以 insert_text 維護書籤
+            // Replace only inside the selection: process the selected text as a
+            // whole, using insert_text to keep the bookmarks;
+            // Re-select the remembered range first (simple and correct: keeps
+            // the existing selected_text limits).
+            if let Some((s0, e0)) = sel_bounds {
+                doc.editor.select_range(s0, e0);
+            }
             let text = doc.editor.selected_text();
-            let (new_text, n) = search::replace_in_text(&text, &re, &rep, use_regex);
+            let (new_text, n) = search::replace_in_text(&text, &re, &rep, &opts);
             if n > 0 {
                 let hint = doc.selection_hint();
                 doc.edit(EditKind::Other, hint, |ed| ed.replace_selection(&new_text));
@@ -1021,12 +1816,334 @@ impl App {
             let hint = doc.whole_hint();
             let all = 0..doc.editor.lines.len();
             doc.edit(EditKind::Other, hint, |ed| {
-                search::replace_all_lines(ed, &re, &rep, use_regex, all)
+                search::replace_all_lines(ed, &re, &rep, &opts, all)
             })
         };
+        // After a Selection-scope replacement keep the remembered bounds: the
+        // selection left behind is the resized block (Replace All rewrote the
+        // whole remembered range), so the scope survives and stays yellow.
+        if in_sel {
+            if let Some((s0, _)) = sel_bounds {
+                // Replace All rewrote the whole block: the selection it left behind is the
+                // new block, so the scope becomes exactly that.
+                let end = doc.editor.selection.end();
+                let (id, ver) = (doc.id, doc.version);
+                self.find.selection_scope = Some((id, ver, s0, end));
+                // No user-selection flag is set here: the replacement's
+                // selection is programmatic, so only the remembered bounds
+                // keep the scope alive. If nothing is left inside, the scoped
+                // zero-count drop ends it; if matches remain, the live
+                // selection still counts as the scope itself so Find Next
+                // (wrap off included) starts from the block's first match.
+                self.find.selection_scope_last_match = None;
+                // Keep the painted yellow in step without waiting for a frame.
+                self.tab_mut().view.find_scope = self.selection_scope_bounds_readonly();
+            }
+        }
         let msg = self.tf("find.replaced", "已取代 {n} 處", Some(count), None);
         self.find.info = Some(msg.clone());
         self.set_status(msg);
+    }
+
+    /// 「正則產生器」的一列：插入碼與其說明（說明的 i18n 鍵與繁中原文）
+    fn generator_items(
+        flavor: RegexFlavor,
+        replace: bool,
+    ) -> Vec<(&'static str, &'static str, &'static str)> {
+        let mut v: Vec<(&'static str, &'static str, &'static str)> = Vec::new();
+        if replace {
+            // 取代框：標記引用＋換行／定位碼（依方言）
+            for n in 1..=9 {
+                let code: &'static str = match flavor {
+                    RegexFlavor::UltraEdit => match n {
+                        1 => "^1",
+                        2 => "^2",
+                        3 => "^3",
+                        4 => "^4",
+                        5 => "^5",
+                        6 => "^6",
+                        7 => "^7",
+                        8 => "^8",
+                        _ => "^9",
+                    },
+                    RegexFlavor::Unix => match n {
+                        1 => "\\1",
+                        2 => "\\2",
+                        3 => "\\3",
+                        4 => "\\4",
+                        5 => "\\5",
+                        6 => "\\6",
+                        7 => "\\7",
+                        8 => "\\8",
+                        _ => "\\9",
+                    },
+                    RegexFlavor::Perl => match n {
+                        1 => "$1",
+                        2 => "$2",
+                        3 => "$3",
+                        4 => "$4",
+                        5 => "$5",
+                        6 => "$6",
+                        7 => "$7",
+                        8 => "$8",
+                        _ => "$9",
+                    },
+                };
+                v.push((code, "find.gen.ref", "標記引用"));
+            }
+            let codes: &[(&str, &str, &str)] = match flavor {
+                RegexFlavor::UltraEdit => &[
+                    ("^t", "find.gen.tab", "定位點"),
+                    ("^p", "find.gen.crlf", "換行（CR/LF）"),
+                    ("^r", "find.gen.cr", "回車（CR）"),
+                    ("^n", "find.gen.lf", "換行（LF）"),
+                    ("^^", "find.gen.caret", "字面 ^"),
+                ],
+                _ => &[
+                    ("\\t", "find.gen.tab", "定位點"),
+                    ("\\r\\n", "find.gen.crlf", "換行（CR/LF）"),
+                    ("\\r", "find.gen.cr", "回車（CR）"),
+                    ("\\n", "find.gen.lf", "換行（LF）"),
+                ],
+            };
+            v.extend_from_slice(codes);
+            return v;
+        }
+        match flavor {
+            RegexFlavor::UltraEdit => v.extend_from_slice(&[
+                ("%", "find.gen.line_start", "行首"),
+                ("$", "find.gen.line_end", "行尾"),
+                ("?", "find.gen.any", "任一字元"),
+                ("*", "find.gen.atom_any", "前一項＋任意多字元"),
+                ("+", "find.gen.one_or_more", "前一項一或多次"),
+                ("++", "find.gen.zero_or_more", "前一項零或多次"),
+                ("[ ]", "find.gen.char_set", "字元集"),
+                ("[~ ]", "find.gen.neg_set", "補集字元集"),
+                ("^{A^}^{B^}", "find.gen.either", "A 或 B"),
+                ("^( )^", "find.gen.tagged", "標記群組（取代用 ^1–^9）"),
+                ("^t", "find.gen.tab", "定位點"),
+                ("^n", "find.gen.lf", "換行（LF）"),
+                ("^r", "find.gen.cr", "回車（CR）"),
+                ("^p", "find.gen.crlf", "換行（CR/LF）"),
+                ("^b", "find.gen.pagebreak", "換頁符"),
+                ("^1", "find.gen.backref", "反向引用"),
+                ("^^", "find.gen.escape_next", "逸出下一字元"),
+            ]),
+            RegexFlavor::Unix => v.extend_from_slice(&[
+                ("^", "find.gen.line_start", "行首"),
+                ("$", "find.gen.line_end", "行尾"),
+                (".", "find.gen.any", "任一字元"),
+                ("*", "find.gen.zero_or_more", "零或多次"),
+                ("+", "find.gen.one_or_more", "一或多次"),
+                ("[ ]", "find.gen.char_set", "字元集"),
+                ("[^ ]", "find.gen.neg_set", "補集字元集"),
+                ("( )", "find.gen.tagged", "標記群組（取代用 \\1–\\9）"),
+                ("|", "find.gen.either", "或"),
+                ("\\d", "find.gen.digit", "數字"),
+                ("\\D", "find.gen.nondigit", "非數字"),
+                ("\\w", "find.gen.word_char", "文字字元"),
+                ("\\W", "find.gen.nonword", "非文字字元"),
+                ("\\s", "find.gen.space", "空白（不含換行）"),
+                ("\\S", "find.gen.nonspace", "非空白"),
+                ("\\t", "find.gen.tab", "定位點"),
+                ("\\n", "find.gen.lf", "換行（LF）"),
+                ("\\r", "find.gen.cr", "回車（CR）"),
+                ("\\f", "find.gen.pagebreak", "換頁符"),
+                ("\\v", "find.gen.vtab", "垂直定位"),
+                ("\\p", "find.gen.crlf", "換行（CR/LF）"),
+            ]),
+            RegexFlavor::Perl => v.extend_from_slice(&[
+                ("^", "find.gen.line_start", "行首"),
+                ("$", "find.gen.line_end", "行尾"),
+                (".", "find.gen.any", "任一字元"),
+                ("*", "find.gen.zero_or_more", "零或多次"),
+                ("*?", "find.gen.lazy_zero", "零或多次（惰性）"),
+                ("+", "find.gen.one_or_more", "一或多次"),
+                ("+?", "find.gen.lazy_one", "一或多次（惰性）"),
+                ("?", "find.gen.zero_or_one", "零或一次"),
+                ("??", "find.gen.lazy_zero_one", "零或一次（惰性）"),
+                ("{n}", "find.gen.exactly_n", "重複 n 次"),
+                ("{n,}", "find.gen.n_or_more", "重複 n 次以上"),
+                ("{n,m}", "find.gen.n_to_m", "重複 n 到 m 次"),
+                ("[ ]", "find.gen.char_set", "字元集"),
+                ("[^ ]", "find.gen.neg_set", "補集字元集"),
+                ("( )", "find.gen.group", "群組（取代用 $1–$9）"),
+                ("(?: )", "find.gen.noncap", "非捕捉群組"),
+                ("|", "find.gen.either", "或"),
+                ("\\b", "find.gen.word_boundary", "字詞邊界"),
+                ("\\B", "find.gen.non_boundary", "非字詞邊界"),
+                ("(?= )", "find.gen.lookahead", "正向環視"),
+                ("(?! )", "find.gen.neg_lookahead", "負向環視"),
+                ("(?<= )", "find.gen.lookbehind", "正向後顧"),
+                ("(?<! )", "find.gen.neg_lookbehind", "負向後顧"),
+                ("\\d", "find.gen.digit", "數字"),
+                ("\\D", "find.gen.nondigit", "非數字"),
+                ("\\w", "find.gen.word_char", "文字字元"),
+                ("\\W", "find.gen.nonword", "非文字字元"),
+                ("\\s", "find.gen.space", "空白"),
+                ("\\S", "find.gen.nonspace", "非空白"),
+                ("\\t", "find.gen.tab", "定位點"),
+                ("\\n", "find.gen.lf", "換行（LF）"),
+                ("\\r", "find.gen.cr", "回車（CR）"),
+            ]),
+        }
+        v
+    }
+
+    /// 套用擱置的產生器插入：把文字插到目標輸入框的游標處（於繪製輸入框之前執行）。
+    fn apply_generator_insert(
+        ctx: &egui::Context,
+        edit_id: Option<egui::Id>,
+        target: &mut String,
+        text: &str,
+    ) {
+        let Some(id) = edit_id else {
+            target.push_str(text);
+            return;
+        };
+        let Some(mut st) = egui::TextEdit::load_state(ctx, id) else {
+            target.push_str(text);
+            return;
+        };
+        let caret = st
+            .cursor
+            .char_range()
+            .map(|r| r.primary.index.0)
+            .unwrap_or_else(|| target.chars().count());
+        let caret = caret.min(target.chars().count());
+        let byte = target
+            .char_indices()
+            .nth(caret)
+            .map(|(i, _)| i)
+            .unwrap_or(target.len());
+        target.insert_str(byte, text);
+        let new_caret = caret + text.chars().count();
+        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(
+            egui::text::CCursor::new(new_caret),
+        )));
+        st.store(ctx, id);
+    }
+
+    /// 正則產生器彈層：兩列對齊（固定寬的等寬插入碼＋說明），整行可點、整行 hover；
+    /// 回傳被點選的插入碼。
+    fn generator_popup(
+        ui: &egui::Ui,
+        trigger: &egui::Response,
+        open: &mut bool,
+        items: &[(String, String)],
+    ) -> Option<String> {
+        if !*open || items.is_empty() {
+            return None;
+        }
+        const ROW_H: f32 = 24.0;
+        const ROW_PAD: f32 = 10.0;
+        const CODE_GAP: f32 = 8.0;
+        const MAX_LIST_W: f32 = 480.0;
+        let mono = egui::TextStyle::Monospace.resolve(ui.style());
+        let body = egui::TextStyle::Body.resolve(ui.style());
+        let mut picked: Option<String> = None;
+        egui::Popup::from_toggle_button_response(trigger)
+            .open_bool(open)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                // 量出最寬的插入碼與說明，彈層寬度剛好容納（封頂 MAX_LIST_W）
+                let mut code_w = 0.0f32;
+                let mut desc_w = 0.0f32;
+                for (insert, desc) in items {
+                    code_w = code_w
+                        .max(
+                            ui.painter()
+                                .layout_no_wrap(
+                                    insert.clone(),
+                                    mono.clone(),
+                                    ui.visuals().text_color(),
+                                )
+                                .size()
+                                .x,
+                        )
+                        .min(118.0);
+                    desc_w = desc_w.max(
+                        ui.painter()
+                            .layout_no_wrap(desc.clone(), body.clone(), ui.visuals().text_color())
+                            .size()
+                            .x,
+                    );
+                }
+                let list_w = (ROW_PAD * 2.0 + code_w + CODE_GAP + desc_w).clamp(240.0, MAX_LIST_W);
+                ui.set_min_width(list_w);
+                ui.set_max_width(list_w);
+                egui::ScrollArea::vertical()
+                    .max_height(624.0)
+                    .show(ui, |ui| {
+                        // 行寬填滿彈層內框：捲動軸才會貼著彈層右緣
+                        let list_w = ui.available_width();
+                        for (insert, desc) in items {
+                            let (rect, resp) = ui.allocate_exact_size(
+                                egui::vec2(list_w, ROW_H),
+                                egui::Sense::click(),
+                            );
+                            resp.widget_info(|| {
+                                WidgetInfo::labeled(Role::Button, true, &format!("{insert} {desc}"))
+                            });
+                            let hovered = ui.rect_contains_pointer(rect);
+                            if hovered {
+                                ui.painter().rect_filled(
+                                    rect,
+                                    4.0,
+                                    ui.visuals().widgets.hovered.weak_bg_fill,
+                                );
+                            }
+                            // 插入碼欄寬＝實測最寬插入碼，說明列緊隨其後；說明過長截斷（自動加 …）並以 tooltip 補全文
+                            let code_col = code_w.min(rect.width() - ROW_PAD * 2.0);
+                            let mut code_job = egui::text::LayoutJob {
+                                wrap: egui::text::TextWrapping::truncate_at_width(code_col),
+                                ..Default::default()
+                            };
+                            code_job.append(
+                                insert,
+                                0.0,
+                                egui::TextFormat::simple(mono.clone(), ui.visuals().text_color()),
+                            );
+                            let code_galley = ui.painter().layout_job(code_job);
+                            ui.painter().galley(
+                                egui::pos2(
+                                    rect.left() + ROW_PAD,
+                                    rect.center().y - code_galley.size().y / 2.0,
+                                ),
+                                code_galley,
+                                ui.visuals().text_color(),
+                            );
+                            let desc_x = rect.left() + ROW_PAD + code_col + CODE_GAP;
+                            let mut desc_job = egui::text::LayoutJob {
+                                wrap: egui::text::TextWrapping::truncate_at_width(
+                                    (rect.right() - desc_x - ROW_PAD).max(0.0),
+                                ),
+                                ..Default::default()
+                            };
+                            desc_job.append(
+                                desc,
+                                0.0,
+                                egui::TextFormat::simple(body.clone(), ui.visuals().text_color()),
+                            );
+                            let desc_galley = ui.painter().layout_job(desc_job);
+                            ui.painter().galley(
+                                egui::pos2(desc_x, rect.center().y - desc_galley.size().y / 2.0),
+                                desc_galley,
+                                ui.visuals().text_color(),
+                            );
+                            if resp.clicked() {
+                                picked = Some(insert.clone());
+                            }
+                            if hovered {
+                                resp.on_hover_text(desc);
+                            }
+                        }
+                    });
+            });
+        if picked.is_some() {
+            *open = false;
+        }
+        picked
     }
 
     pub fn find_bar(&mut self, ui: &mut egui::Ui) {
@@ -1044,30 +2161,87 @@ impl App {
             None
         };
         self.tab_mut().view.find_regex = highlight;
+        // A user selection or click made since the last frame resets the
+        // highlighted range even when no search runs this frame (O(1), no
+        // rescan). It also arms the FIRST search that follows: the pending
+        // flag set here is what lets `arm_scope_from_selection` take the
+        // live selection as the new range when the user presses Next /
+        // Previous / Replace. The paint path itself never arms the scope.
+        if std::mem::take(&mut self.tab_mut().view.user_selected) {
+            self.finish_selection_scope();
+            // The click or drag that set the flag replaced the live selection
+            // with the user's own one: an old find result no longer describes
+            // it, so a later search may arm from it again.
+            self.find.selection_scope_last_match = None;
+            self.tab_mut().view.scope_arm_pending = true;
+        }
+        // While the "Selected text" scope is in use, feed the view the user's
+        // remembered selection so the painting keeps it visible (read-only).
+        self.tab_mut().view.find_scope =
+            if self.find.visible && self.effective_scope() == SearchScope::Selection {
+                self.selection_scope_bounds_readonly()
+            } else {
+                None
+            };
+        // 上一幀點選的產生器插入：在繪製輸入框之前套用（繪製後不插文本）
+        if let Some((replace, text)) = self.find.pending_generator.take() {
+            let id = if replace {
+                self.find.replace_edit_id
+            } else {
+                self.find.query_edit_id
+            };
+            let target = if replace {
+                &mut self.find.replacement
+            } else {
+                &mut self.find.query
+            };
+            Self::apply_generator_insert(ui.ctx(), id, target, &text);
+        }
         if !self.find.visible {
+            // 視窗關閉：還原「過濾行」接管前的摺疊狀態
+            if let Some((old_tab, _, _, _)) = self.find.filter_applied.take() {
+                let (view, editor) = {
+                    let t = &mut self.tabs[old_tab];
+                    (&mut t.view, &t.doc.editor)
+                };
+                view.apply_filter(None, editor);
+            }
             // 關閉後重開時重新應用一次記憶位置
             self.find.pos_applied = false;
             return;
         }
         let mut close = false;
         let mut do_next = None;
+        // Whether an action-row BUTTON was clicked this frame (the Enter paths in the
+        // boxes never set it).
+        let mut button_clicked = false;
         let mut do_replace = false;
         let mut do_replace_all = false;
         // 繪製前的彈層狀態：egui 的 Popup 在自己的 show() 內處理 Esc 並回寫旗標，
         // 幀末檢查時旗標已是 false，必須以繪製前的狀態判斷這一下 Esc 是否歸彈層。
         let dropdown_open = self.find.history_open
             || self.find.replace_history_open
-            || self.find.quick_history_open;
+            || self.find.quick_history_open
+            || self.find.find_generator_open
+            || self.find.replace_generator_open;
         let hex_doc = self.doc().mode == EditMode::Hex;
         let can_replace = !hex_doc && !self.doc().read_only;
-        // 「只在選取範圍內」需要一般選取範圍；沒有（或為欄位選取）時停用「全部取代」
-        let can_replace_all = !self.settings.search_in_selection || {
+        // 「選定文字」範圍需要一般選取範圍；沒有（或為欄位選取）時停用「全部取代」
+        let can_replace_all = self.effective_scope() != SearchScope::Selection || {
             let s = self.doc().editor.selection;
             !s.is_empty() && !s.is_block()
         };
         let lbl_need_range = self
             .t("find.in_selection_need_range", NEED_RANGE)
             .to_string();
+        let lbl_scope_current = self.t("find.scope_current", "當前文件");
+        let lbl_scope_selection = self.t("find.scope_selection", "選定文字");
+        let lbl_scope_all = self.t("find.scope_all", "所有打開文件");
+        let scope_labels = (
+            lbl_scope_current.to_string(),
+            lbl_scope_selection.to_string(),
+            lbl_scope_all.to_string(),
+        );
         // 先取出譯文，避免與下方對欄位的可變借用重疊
         let lbl_find = form::bare(self.t("find.find", "尋找：")).to_string();
         let lbl_hex_hint = self
@@ -1086,7 +2260,7 @@ impl App {
         let lbl_next_tip = with_keys(plain_label(&self.cmd_text(C::FindNext)), C::FindNext);
         let lbl_case = self.t("fif.case", "區分大小寫");
         let lbl_word = self.t("fif.whole_word", "全字比對");
-        let lbl_regex = self.t("fif.regex", "使用正規表示式（Regex）");
+        let lbl_regex = self.t("find.regex_toggle", "使用正則");
         let lbl_hex = self.t("find.hex_hint", "十六進位，例如 4D 61 64");
         let lbl_wrap = self.t("find.wrap", "循環");
         let lbl_find_tip = self.t("find.history", "尋找歷史");
@@ -1095,25 +2269,40 @@ impl App {
         let lbl_replace = form::bare(self.t("find.replace", "取代：")).to_string();
         let lbl_replace_btn = self.t("find.replace_btn", "取代");
         let lbl_replace_all = self.t("find.replace_all", "全部取代");
-        let lbl_in_sel = self.t("find.in_selection", "只在選取範圍內");
         let lbl_not_found = self.t("find.not_found", "找不到符合的文字");
         // The live result: "3 / 12", "12 matches", "No results" or why the query is invalid.
         let live = &self.find.live;
         // The failure's title stands in the status row; the engine's reason is its hover text.
         let error = live.error.as_ref().map(|e| self.search_error(e));
-        let failed =
-            !self.find.query.is_empty() && !hex_doc && (live.error.is_some() || live.total == 0);
+        // Under the "Selected text" scope the status shows the scoped count while a range
+        // is armed. Without one — before the first search, or after the search ran through
+        // and cleared the range — whole-document numbers would be misleading here, so no
+        // count is shown at all until a search arms the range again.
+        let scoped = self.effective_scope() == SearchScope::Selection;
+        let (cur, total, have_count) = match (live.scope_total, live.scope_current) {
+            (Some(n), c) => (c, n, true),
+            (None, _) if scoped => (None, 0, false),
+            (None, _) => (live.current, live.total, true),
+        };
+        // The same number the label shows: a remembered scope with zero matches inside
+        // marks the query box red even though the whole-document total is nonzero.
+        let failed = !self.find.query.is_empty()
+            && !hex_doc
+            && (live.error.is_some() || have_count && total == 0);
         let status = if self.find.query.is_empty() || hex_doc {
             None
         } else if let Some(e) = &error {
             Some((e.title.clone(), true))
-        } else if live.total == 0 {
+        } else if !have_count {
+            // "Selected text" scope without an armed range: no count to show.
+            None
+        } else if total == 0 {
             Some((self.t("find.no_results", "無結果").to_string(), true))
-        } else if let Some(i) = live.current {
-            Some((format!("{i} / {}", live.total), false))
+        } else if let Some(i) = cur {
+            Some((format!("{i} / {}", total), false))
         } else {
             Some((
-                self.tf("find.count_n", "共 {n} 個符合", Some(live.total), None),
+                self.tf("find.count_n", "共 {n} 個符合", Some(total), None),
                 false,
             ))
         };
@@ -1204,9 +2393,21 @@ impl App {
                 // 表頭列：「查找：」標籤＋右側歷史時鐘鈕（仿 UE，框外右上）
                 let mut hist_clicked = false;
                 let hist_btn = std::cell::RefCell::new(None::<egui::Response>);
+                let mut gen_clicked = false;
+                let gen_btn = std::cell::RefCell::new(None::<egui::Response>);
+                let lbl_generator = self.t("find.generator", "正規產生器");
                 ui.horizontal(|ui| {
                     ui.label(form::row_label(ui, &lbl_find));
+                    // UE 同構：最右是「.*」正則產生器，其次是歷史時鐘
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let g = form::icon_button(
+                            ui,
+                            egui::Button::new(".*").frame(false),
+                            &lbl_generator,
+                            &lbl_generator,
+                        );
+                        gen_clicked = g.clicked();
+                        gen_btn.borrow_mut().replace(g);
                         let b = form::icon_button(
                             ui,
                             egui::Button::new("🕘").frame(false),
@@ -1217,6 +2418,26 @@ impl App {
                         hist_btn.borrow_mut().replace(b);
                     });
                 });
+                if gen_clicked {
+                    self.find.find_generator_open = !self.find.find_generator_open;
+                }
+                if self.find.find_generator_open {
+                    if let Some(trigger) = gen_btn.borrow().as_ref() {
+                        let items: Vec<(String, String)> =
+                            Self::generator_items(self.settings.search_regex_flavor, false)
+                                .into_iter()
+                                .map(|(c, k, z)| (c.to_string(), self.t(k, z).to_string()))
+                                .collect();
+                        if let Some(text) = Self::generator_popup(
+                            ui,
+                            trigger,
+                            &mut self.find.find_generator_open,
+                            &items,
+                        ) {
+                            self.find.pending_generator = Some((false, text));
+                        }
+                    }
+                }
                 if hist_clicked {
                     self.find.history_open = !self.find.history_open;
                 }
@@ -1249,6 +2470,7 @@ impl App {
                     hint
                 };
                 let field = multiline_field(ui, "find-query", &mut self.find.query, &hint, failed);
+                self.find.query_edit_id = Some(field.response.id);
                 if let Some(shift) = field.enter {
                     do_next = Some(shift);
                 }
@@ -1289,9 +2511,19 @@ impl App {
                     let lbl_rep_hist_tip = self.t("find.replace_history_tip", "取代歷史");
                     let mut rep_hist_clicked = false;
                     let rep_hist_btn = std::cell::RefCell::new(None::<egui::Response>);
+                    let mut rep_gen_clicked = false;
+                    let rep_gen_btn = std::cell::RefCell::new(None::<egui::Response>);
                     ui.horizontal(|ui| {
                         ui.label(form::row_label(ui, &lbl_replace));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let g = form::icon_button(
+                                ui,
+                                egui::Button::new(".*").frame(false),
+                                &lbl_generator,
+                                &lbl_generator,
+                            );
+                            rep_gen_clicked = g.clicked();
+                            rep_gen_btn.borrow_mut().replace(g);
                             let b = form::icon_button(
                                 ui,
                                 egui::Button::new("🕘").frame(false),
@@ -1302,6 +2534,26 @@ impl App {
                             rep_hist_btn.borrow_mut().replace(b);
                         });
                     });
+                    if rep_gen_clicked {
+                        self.find.replace_generator_open = !self.find.replace_generator_open;
+                    }
+                    if self.find.replace_generator_open {
+                        if let Some(trigger) = rep_gen_btn.borrow().as_ref() {
+                            let items: Vec<(String, String)> =
+                                Self::generator_items(self.settings.search_regex_flavor, true)
+                                    .into_iter()
+                                    .map(|(c, k, z)| (c.to_string(), self.t(k, z).to_string()))
+                                    .collect();
+                            if let Some(text) = Self::generator_popup(
+                                ui,
+                                trigger,
+                                &mut self.find.replace_generator_open,
+                                &items,
+                            ) {
+                                self.find.pending_generator = Some((true, text));
+                            }
+                        }
+                    }
                     if rep_hist_clicked {
                         self.find.replace_history_open = !self.find.replace_history_open;
                     }
@@ -1331,6 +2583,7 @@ impl App {
                         &lbl_replace,
                         false,
                     );
+                    self.find.replace_edit_id = Some(field.response.id);
                     // 純 Enter＝替換（與「替換」鈕相同）；唯讀或十六進位文件不回應
                     if field.enter.is_some() && can_replace {
                         do_replace = true;
@@ -1371,16 +2624,15 @@ impl App {
                                 primary: false,
                             },
                         ],
+                        // 三顆按鈕縱排的高度已足夠容納左欄三行
+                        0.0,
                         |ui| {
-                            form::switch_label(
-                                ui,
-                                &mut self.settings.search_in_selection,
-                                lbl_in_sel,
-                            );
-                            ui.add_space(BUTTON_SIZE.1);
-                            options_gear(ui, lbl_options, &mut self.find.options_open);
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            Self::scope_radios(ui, &mut self.settings.search_scope, &scope_labels);
+                            options_gear_bottom(ui, lbl_options, &mut self.find.options_open);
                         },
                     );
+                    button_clicked |= pressed != FindAction::None;
                     match pressed {
                         FindAction::Next => do_next = Some(false),
                         FindAction::Replace => do_replace = true,
@@ -1411,37 +2663,89 @@ impl App {
                                 primary: true,
                             },
                         ],
-                        // 左欄高度＝右欄（2×26＋4＝56）：齒輪與按鈕底部對齊
+                        // 左欄三行（範圍兩行＋齒輪）比兩顆按鈕更高：抬高整排避免出界
+                        74.0,
+                        // 左欄＝查找範圍三選一（仿 UE「In:」：第 3 個另起一行，齒輪貼排底上 5px）
                         |ui| {
-                            ui.add_space(BUTTON_SIZE.1);
-                            options_gear(ui, lbl_options, &mut self.find.options_open);
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            Self::scope_radios(ui, &mut self.settings.search_scope, &scope_labels);
+                            options_gear_bottom(ui, lbl_options, &mut self.find.options_open);
                         },
                     );
+                    button_clicked |= pressed != FindAction::None;
                     match pressed {
                         FindAction::Next => do_next = Some(false),
                         FindAction::Previous => do_next = Some(true),
                         FindAction::None | FindAction::Replace | FindAction::ReplaceAll => {}
                     }
                 }
-
                 // The options the gear folds out: one switch row each, in the same card as the
                 // "Match" options of Find in Files.
                 if self.find.options_open {
                     form::section(ui, "", |s| {
                         s.toggle(lbl_word, &mut self.settings.search_whole_word);
                         s.toggle(lbl_case, &mut self.settings.search_match_case);
-                        s.toggle(lbl_regex, &mut self.settings.search_regex);
+                        // UE 式方言選擇併入正則同一行：平時收起，未勾正則時隨行停用置灰，
+                        // 讓使用者一眼看出正則有多種方言可選、目前選的是哪一種。
+                        s.toggle_with_right(lbl_regex, &mut self.settings.search_regex, |ui| {
+                            egui::ComboBox::from_id_salt("find-regex-flavor")
+                                .selected_text(flavor_label(self.settings.search_regex_flavor))
+                                .width(110.0)
+                                .show_ui(ui, |ui| {
+                                    // 與 UltraEdit 相同的選項順序
+                                    for f in [
+                                        RegexFlavor::UltraEdit,
+                                        RegexFlavor::Perl,
+                                        RegexFlavor::Unix,
+                                    ] {
+                                        ui.selectable_value(
+                                            &mut self.settings.search_regex_flavor,
+                                            f,
+                                            flavor_label(f),
+                                        );
+                                    }
+                                })
+                                .response
+                        });
                         s.toggle(lbl_hex, &mut self.find.hex);
                         s.toggle(lbl_wrap, &mut self.settings.search_wrap_around);
+                        // 「過濾行」：顯示／隱藏兩個單選併入同一行（未勾過濾時停用）
+                        let lbl_filter = self.t("find.filter_lines", "過濾行");
+                        let lbl_show = self.t("find.filter_show", "顯示");
+                        let lbl_hide = self.t("find.filter_hide", "隱藏");
+                        s.toggle_with_right(
+                            lbl_filter,
+                            &mut self.settings.find_filter_lines,
+                            |ui| {
+                                let show = ui.radio_value(
+                                    &mut self.settings.find_filter_show,
+                                    true,
+                                    lbl_show,
+                                );
+                                let hide = ui.radio_value(
+                                    &mut self.settings.find_filter_show,
+                                    false,
+                                    lbl_hide,
+                                );
+                                show | hide
+                            },
+                        );
                     });
                 }
-                // While a dialog is open, Esc belongs to the dialog. A history dropdown showing
-                // over the window takes this press as well: the window closes on the next one.
-                if self.dialog.is_none() && ui.input(|i| i.key_pressed(Key::Escape)) {
+                // While a dialog or a confirmation box is open, Esc belongs to it
+                // first: one press closes the box, the next closes the window. A
+                // history dropdown showing over the window takes this press as
+                // well: the window closes on the next one.
+                if self.dialog.is_none()
+                    && self.confirm.is_none()
+                    && ui.input(|i| i.key_pressed(Key::Escape))
+                {
                     if dropdown_open {
                         self.find.history_open = false;
                         self.find.replace_history_open = false;
                         self.find.quick_history_open = false;
+                        self.find.find_generator_open = false;
+                        self.find.replace_generator_open = false;
                     } else {
                         close = true;
                     }
@@ -1469,9 +2773,17 @@ impl App {
         if do_replace_all {
             self.replace_all();
         }
+        // A button took the click (egui then drops the TextEdit focus); hand focus back to
+        // the query box so the user can keep typing. The Enter paths never come through
+        // here, so Enter in the replacement box keeps its focus there and still means
+        // Replace (Esc still returns focus to the editor via `close`).
+        if button_clicked && let Some(id) = self.find.query_edit_id {
+            ui.ctx().memory_mut(|m| m.request_focus(id));
+        }
         if close {
             self.find.visible = false;
             self.tab_mut().view.find_regex = None;
+            self.tab_mut().view.find_scope = None;
             self.focus_editor = true;
         }
     }
@@ -1577,7 +2889,9 @@ impl App {
                     })
                     .inner;
                 if x.clicked()
-                    || (self.dialog.is_none() && ui.input(|i| i.key_pressed(Key::Escape)))
+                    || (self.dialog.is_none()
+                        && self.confirm.is_none()
+                        && ui.input(|i| i.key_pressed(Key::Escape)))
                 {
                     close = true;
                 }
@@ -1712,7 +3026,7 @@ mod tests {
 
     #[test]
     fn test_live_counts_and_keys_only_invalidate_what_changed() {
-        let opts = (false, false, false);
+        let opts = SearchOptions::new(false, false, false);
         let p = pattern_key("ab", false, opts, "UTF-8");
         assert_ne!(
             selection_key(TextPosition::new(0, 0), TextPosition::new(0, 1)),
@@ -1731,8 +3045,21 @@ mod tests {
         );
         assert_ne!(
             p,
-            pattern_key("ab", false, (true, false, false), "UTF-8"),
+            pattern_key("ab", false, SearchOptions::new(true, false, false), "UTF-8"),
             "an option change must invalidate the pattern"
+        );
+        assert_ne!(
+            p,
+            pattern_key(
+                "ab",
+                false,
+                SearchOptions {
+                    flavor: RegexFlavor::Perl,
+                    ..opts
+                },
+                "UTF-8"
+            ),
+            "a flavor change must invalidate the pattern"
         );
         assert_ne!(
             p,

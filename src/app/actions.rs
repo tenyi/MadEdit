@@ -819,6 +819,10 @@ impl App {
                     }
                 } else {
                     self.doc_mut().editor.select_all();
+                    // Select All is a user selection action: the user-selection
+                    // flag flows through the same consumption as a click (it
+                    // clears the highlighted range and arms the next search).
+                    self.tab_mut().view.user_selected = true;
                 }
             }
             C::StartEndSelecting => {
@@ -1099,6 +1103,10 @@ impl App {
                     for tab in &mut self.tabs {
                         tab.view.clear_folds();
                     }
+                    // clear_folds also dropped the filter runs; reset the find
+                    // bar's filter state so the filter is re-applied next frame
+                    // instead of silently disappearing.
+                    self.find.filter_applied = None;
                 }
             }
             C::FoldToggle => self.fold_toggle(),

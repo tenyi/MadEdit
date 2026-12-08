@@ -1911,6 +1911,21 @@ mod tests {
     }
 
     #[test]
+    fn test_insert_text_leaves_the_caret_after_the_inserted_text() {
+        // The "Selected text" scope resizing relies on `insert_text` leaving an
+        // empty selection right at the end of the inserted text.
+        let mut editor = EditorState::from_text("ab cd");
+        editor.select_range(TextPosition::new(0, 0), TextPosition::new(0, 2));
+        editor.insert_text("XYZW");
+        assert!(editor.selection.is_empty());
+        assert_eq!(editor.selection.end(), TextPosition::new(0, 4));
+
+        let mut editor = EditorState::from_text("x\ny");
+        editor.insert_text("p\nq");
+        assert_eq!(editor.selection.end(), TextPosition::new(1, 1));
+    }
+
+    #[test]
     fn test_word_navigation_and_delete() {
         let mut editor = EditorState::from_text("foo bar_baz, 中文");
         editor.set_caret(0, 0);

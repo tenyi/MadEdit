@@ -118,6 +118,17 @@ pub struct FoldModel {
     /// Every foldable brace range in the document, sorted by header.
     candidates: Vec<FoldRange>,
     detected: Option<DetectKey>,
+    /// 查找「過濾行」接管狀態：接管時 `active` 由過濾區間組成，
+    /// 原（語法／手動）折疊存入 `saved_active`，退出過濾時還原。
+    pub filter: Option<FilterState>,
+}
+
+/// 過濾行接管狀態
+#[derive(Default)]
+pub struct FilterState {
+    pub saved_active: Vec<FoldRange>,
+    /// 過濾折疊區間（header 為可見行，header+1..=end 被隱藏）
+    pub runs: Vec<FoldRange>,
 }
 
 impl FoldModel {
@@ -201,7 +212,12 @@ impl FoldModel {
             None => Vec::new(),
         };
         // Keep active folds that still correspond to a detected range.
-        self.active.retain(|a| candidates.iter().any(|c| *c == *a));
+        if self.filter.is_some() {
+            // 過濾接管中：摺疊狀態由過濾層全權管理（runs 由查找端即時重算）
+            self.active = self.filter.as_ref().unwrap().runs.clone();
+        } else {
+            self.active.retain(|a| candidates.iter().any(|c| *c == *a));
+        }
         self.candidates = candidates;
         self.detected = Some(key);
         self.clamp(lines.len());
@@ -212,6 +228,29 @@ impl FoldModel {
         self.active.clear();
         self.candidates.clear();
         self.detected = None;
+        self.filter = None;
+    }
+
+    // ── 查找「過濾行」接管 ──────────────────────────────────────────────────
+
+    /// 以過濾區間接管摺疊（首次接管時保存原摺疊狀態）
+    pub fn set_filter(&mut self, runs: Vec<FoldRange>) {
+        let saved = match &mut self.filter {
+            Some(f) => std::mem::take(&mut f.saved_active),
+            None => self.active.clone(),
+        };
+        self.active = runs.clone();
+        self.filter = Some(FilterState {
+            saved_active: saved,
+            runs,
+        });
+    }
+
+    /// 退出過濾：還原接管的摺疊狀態
+    pub fn clear_filter(&mut self) {
+        if let Some(f) = self.filter.take() {
+            self.active = f.saved_active;
+        }
     }
 
     // ── Toggling ────────────────────────────────────────────────────────────
@@ -287,6 +326,11 @@ impl FoldModel {
         };
         self.active.retain_mut(shift);
         self.candidates.retain_mut(shift);
+        if let Some(f) = &mut self.filter {
+            f.runs.retain_mut(|r| shift(r));
+            f.saved_active.retain_mut(shift);
+            self.active = f.runs.clone();
+        }
         self.detected = None;
     }
 
@@ -296,6 +340,10 @@ impl FoldModel {
             .retain(|r| r.header + 1 < line_count && r.end < line_count && r.end > r.header);
         self.candidates
             .retain(|r| r.header + 1 < line_count && r.end < line_count && r.end > r.header);
+        if let Some(f) = &mut self.filter {
+            f.runs
+                .retain(|r| r.header + 1 < line_count && r.end < line_count && r.end > r.header);
+        }
     }
 }
 
@@ -1004,6 +1052,41 @@ mod tests {
         assert_eq!(model.toggle(0), Some(false), "outer block expands");
         assert!(model.active().is_empty());
         assert_eq!(model.toggle(9), None, "no fold starts there");
+    }
+
+    #[test]
+    fn test_filter_lines_take_over_and_restore() {
+        let src = lines("a {\n    b {\n    }\n}");
+        let mut model = FoldModel::default();
+        model.refresh(&src, "Squirrel", 1);
+        // 使用者先手動折疊語法塊
+        assert_eq!(model.toggle(0), Some(true));
+        assert_eq!(model.active(), &[FoldRange::new(0, 3)]);
+        // 過濾接管：原摺疊被保存，active 全部換成過濾區間
+        model.set_filter(vec![FoldRange::new(1, 2)]);
+        assert_eq!(model.active(), &[FoldRange::new(1, 2)]);
+        // refresh（同一版本）不得把過濾區間當「無候選」丟掉
+        model.refresh(&src, "Squirrel", 1);
+        assert_eq!(model.active(), &[FoldRange::new(1, 2)]);
+        // 編輯位移：在行 0 之前插入兩行，過濾區間與接管前的手動摺疊同步移動
+        model.on_line_delta(0, 2);
+        assert_eq!(model.active(), &[FoldRange::new(3, 4)]);
+        // 退出過濾：還原接管前的語法／手動摺疊
+        model.clear_filter();
+        assert_eq!(model.active(), &[FoldRange::new(2, 5)]);
+    }
+
+    #[test]
+    fn test_filter_runs_survive_edit_and_clamp() {
+        let src = lines("x\ny");
+        let mut model = FoldModel::default();
+        model.refresh(&src, "PlainText", 1);
+        model.set_filter(vec![FoldRange::new(0, 3)]);
+        // 刪行使區間越界：位移後 clamp 丟掉無效區間，active 同步
+        model.on_line_delta(1, -3);
+        assert!(model.active().is_empty());
+        model.clear_filter();
+        assert!(model.active().is_empty());
     }
 
     #[test]
