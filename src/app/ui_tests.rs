@@ -12084,9 +12084,13 @@ fn test_find_e2e_scope_block_selection_via_keyboard_keeps_the_range_until_the_ne
     let editor = crate::app::view::editor_id(h.state().doc().id);
     h.ctx.memory_mut(|m| m.request_focus(editor));
     h.run_steps(2);
+    // macOS block selection also needs ⌘ (see `view::input::key_to_action`).
+    let mac = cfg!(target_os = "macos");
     let mods = egui::Modifiers {
         alt: true,
         shift: true,
+        command: mac,
+        mac_cmd: mac,
         ..egui::Modifiers::default()
     };
     h.key_press_modifiers(mods, Key::ArrowRight);
