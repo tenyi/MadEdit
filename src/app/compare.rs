@@ -1060,6 +1060,13 @@ impl CompareView {
 
         let painter = ui.painter_at(full);
         let visuals = ui.visuals().clone();
+        let surface_text = form::view_text(ui);
+        let view_text = surface_text.unwrap_or_else(|| visuals.text_color());
+        let strong_text = surface_text.unwrap_or_else(|| visuals.strong_text_color());
+        let weak_text = surface_text.map_or_else(
+            || visuals.weak_text_color(),
+            |text| text.gamma_multiply(0.8),
+        );
         let current = self.hunk.map(|h| diff.hunks[h].clone());
         let pointer = ui
             .input(|i| i.pointer.hover_pos())
@@ -1101,7 +1108,7 @@ impl CompareView {
                     egui::Align2::RIGHT_CENTER,
                     (k + 1).to_string(),
                     font.clone(),
-                    visuals.weak_text_color(),
+                    weak_text,
                 );
                 let words = inline.get(&ri).map_or(&[][..], |w| &w[p][..]);
                 let mut job = line_job(
@@ -1113,8 +1120,8 @@ impl CompareView {
                         CHANGED_WORDS
                     },
                     &font,
-                    visuals.text_color(),
-                    visuals.strong_text_color(),
+                    view_text,
+                    strong_text,
                 );
                 // When newline styles count, a changed line whose terminator differs shows it.
                 if !options.ignore_eol
@@ -1126,8 +1133,8 @@ impl CompareView {
                 {
                     let format = egui::TextFormat {
                         background: CHANGED_WORDS,
-                        color: visuals.strong_text_color(),
-                        ..egui::TextFormat::simple(font.clone(), visuals.text_color())
+                        color: strong_text,
+                        ..egui::TextFormat::simple(font.clone(), view_text)
                     };
                     job.append(mark, cw * 0.5, format);
                 }
@@ -1137,7 +1144,7 @@ impl CompareView {
                 text_painter.galley(
                     pos2(x, row_rect.center().y - galley.size().y / 2.0),
                     galley,
-                    visuals.text_color(),
+                    view_text,
                 );
                 if let (Some(to), Some(at)) = (moved, pointer)
                     && row_rect.contains(at)

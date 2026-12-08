@@ -2,17 +2,17 @@
   "$schema": "../../docs/theme.schema.json",
   "name": "Slate",
   "light": {
-    "panel": [217, 219, 223],
-    "window": [230, 231, 234],
+    "panel_background": [217, 219, 223],
+    "window_background": [230, 231, 234],
     "text": [35, 39, 46],
-    "selection": [204, 213, 238],
+    "selection_background": [204, 213, 238],
     "border": [199, 202, 208]
   },
   "dark": {
-    "panel": [42, 45, 51],
-    "window": [50, 54, 61],
+    "panel_background": [42, 45, 51],
+    "window_background": [50, 54, 61],
     "text": [213, 217, 224],
-    "selection": [60, 74, 110],
+    "selection_background": [60, 74, 110],
     "border": [68, 73, 82]
   },
   "syntax": {

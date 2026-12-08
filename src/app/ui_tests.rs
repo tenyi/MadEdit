@@ -7038,6 +7038,66 @@ fn test_options_applies_interface_and_editor_font_sizes_independently() {
 }
 
 #[test]
+fn test_theme_editor_follows_plasma_with_apply_and_cancel() {
+    use crate::core::settings::{ThemeChoice, ThemeColors};
+    use egui::{Color32, Theme, accesskit::Role};
+    let mut h = harness();
+    h.state_mut().settings.theme = ThemeChoice::Light;
+    h.state_mut().settings.theme_preset = "Ocean".into();
+    let palette = ThemeColors {
+        panel: Some([32, 35, 38]),
+        control: Some([41, 44, 48]),
+        focus_outline: Some([61, 174, 233]),
+        hover_outline: Some([90, 120, 180]),
+        ..Default::default()
+    };
+    h.state_mut().plasma_palette = Some((true, palette));
+    let label = "使用 KDE Plasma 色彩配置";
+
+    for button in ["取消", "套用"] {
+        h.state_mut().pending.push(C::EditTheme);
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Switch, label).click();
+        h.run_steps(3);
+        assert_eq!(h.state().appearance_choice(), ThemeChoice::Dark);
+        let visuals = &h.ctx.style_of(Theme::Dark).visuals;
+        assert_eq!(visuals.panel_fill, Color32::from_rgb(32, 35, 38));
+        assert_eq!(
+            visuals.widgets.inactive.bg_fill,
+            Color32::from_rgb(41, 44, 48)
+        );
+        assert_eq!(
+            visuals.text_cursor.stroke.color,
+            Color32::from_rgb(61, 174, 233)
+        );
+        assert_eq!(
+            visuals.widgets.hovered.bg_stroke.color,
+            Color32::from_rgb(90, 120, 180)
+        );
+        assert!(!h.state().settings.use_plasma_colors);
+        h.get_by_label(button).click();
+        h.run_steps(3);
+    }
+    assert!(h.state().settings.use_plasma_colors);
+    assert_eq!(h.state().settings.theme, ThemeChoice::Light);
+    assert_eq!(h.state().settings.theme_preset, "Ocean");
+
+    h.state_mut().plasma_palette = Some((false, palette));
+    h.run_steps(3);
+    assert_eq!(h.state().appearance_choice(), ThemeChoice::Light);
+    assert_eq!(
+        h.ctx.style_of(Theme::Light).visuals.panel_fill,
+        Color32::from_rgb(32, 35, 38)
+    );
+    h.state_mut().plasma_palette = None;
+    h.run_steps(3);
+    assert_eq!(
+        h.ctx.style_of(Theme::Light).visuals.panel_fill,
+        Color32::from_rgb(221, 232, 227)
+    );
+}
+
+#[test]
 fn test_theme_editor_applies_both_preset_palettes() {
     use egui::{Color32, Theme, accesskit::Role};
     let mut h = harness();

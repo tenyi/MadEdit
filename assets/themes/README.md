@@ -11,9 +11,36 @@ overrides. Choose Apply or OK to save, or Cancel to discard unapplied changes.
 Each JSON file has a display `name`, a `light` palette, and a `dark` palette.
 The files reference the [JSON Schema](../../docs/theme.schema.json), which
 validates the required fields, token names, and RGB channel ranges.
-Colors are three-byte sRGB arrays. MadEdit maps OxideMerge's `chrome`,
-`surface`, `text`, `accent_soft`, and `border` to panel, window, text, selection,
-and border colors.
+Colors are three-byte sRGB arrays. The core interface keys are
+`panel_background`, `window_background`, `text`, `selection_background`,
+and `border`. Saved settings can still use the earlier names `panel`,
+`window`, and `selection`.
+
+## KDE Plasma color scheme
+
+On Linux with a `kdeglobals` file, enable **Use the KDE Plasma color scheme**
+in the Theme Editor. MadEdit checks `$XDG_CONFIG_HOME/kdeglobals` or
+`~/.config/kdeglobals` every two seconds while the option is on. The window
+background determines the light or dark appearance. A missing or unreadable
+palette falls back to MadEdit's normal appearance. Turning the option off
+restores the saved interface appearance and palette. The selected preset
+supplies the syntax colors for the active appearance.
+
+| MadEdit key | KDE group and role |
+| --- | --- |
+| `panel_background` | `Header.BackgroundNormal` when window text is readable on it, otherwise `Window.BackgroundNormal` |
+| `window_background`, `text`, `text_dim` | `Window.BackgroundNormal`, `ForegroundNormal`, `ForegroundInactive` |
+| `view_background`, `view_background_alt` | `View.BackgroundNormal`, `BackgroundAlternate` |
+| `view_text` | `View.ForegroundNormal` for text fields and hex views |
+| `control`, `control_text` | `Button.BackgroundNormal`, `ForegroundNormal` |
+| `control_hover`, `control_pressed` | Button background blended with the hover color |
+| `focus_outline` | `View.DecorationFocus`, with `Button.DecorationFocus` as a fallback |
+| `hover_outline` | `Button.DecorationHover`, with `View.DecorationHover` or the focus color as a fallback |
+| `selection_background`, `text_selected` | `Selection.BackgroundNormal`, `ForegroundNormal` when readable on the selection. `text_selected` applies to interface controls. Document selections retain syntax or hex text colors. |
+| `link`, `warning`, `danger` | `Window.ForegroundLink`, `ForegroundNeutral`, `ForegroundNegative`, with `View` roles as fallbacks. Warning and error colors must be readable on the window and panel. |
+| `border` | Window background blended toward its text by `[KDE] frameContrast` |
+
+## Syntax palettes
 
 Every theme has a `syntax` object with `light` and `dark` appearances. Each
 contains an editor `foreground`, `background`, and `tokens` map. MadEdit

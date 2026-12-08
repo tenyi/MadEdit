@@ -2,17 +2,17 @@
   "$schema": "../../docs/theme.schema.json",
   "name": "Catppuccin Frappé",
   "light": {
-    "panel": [230, 233, 239],
-    "window": [239, 241, 245],
+    "panel_background": [230, 233, 239],
+    "window_background": [239, 241, 245],
     "text": [76, 79, 105],
-    "selection": [208, 215, 247],
+    "selection_background": [208, 215, 247],
     "border": [188, 192, 204]
   },
   "dark": {
-    "panel": [48, 52, 70],
-    "window": [48, 52, 70],
+    "panel_background": [48, 52, 70],
+    "window_background": [48, 52, 70],
     "text": [198, 208, 245],
-    "selection": [97, 90, 104],
+    "selection_background": [97, 90, 104],
     "border": [49, 50, 68]
   },
   "syntax": {

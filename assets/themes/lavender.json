@@ -2,17 +2,17 @@
   "$schema": "../../docs/theme.schema.json",
   "name": "Lavender",
   "light": {
-    "panel": [228, 225, 238],
-    "window": [242, 240, 247],
+    "panel_background": [228, 225, 238],
+    "window_background": [242, 240, 247],
     "text": [37, 34, 47],
-    "selection": [221, 213, 245],
+    "selection_background": [221, 213, 245],
     "border": [213, 208, 227]
   },
   "dark": {
-    "panel": [38, 40, 43],
-    "window": [45, 48, 52],
+    "panel_background": [38, 40, 43],
+    "window_background": [45, 48, 52],
     "text": [226, 228, 231],
-    "selection": [67, 61, 90],
+    "selection_background": [67, 61, 90],
     "border": [61, 65, 70]
   },
   "syntax": {

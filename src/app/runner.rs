@@ -976,6 +976,7 @@ impl App {
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut self.runner.input)
                         .id_salt("run-input")
+                        .text_color_opt(form::view_text(ui).map(|_| ui.visuals().text_color()))
                         .frame(egui::Frame::NONE)
                         .hint_text(hint)
                         .font(output_font.clone())

@@ -2,18 +2,38 @@
   "$schema": "../../docs/theme.schema.json",
   "name": "Oxygen",
   "light": {
-    "panel": [207, 203, 201],
-    "window": [214, 210, 208],
+    "panel_background": [207, 203, 201],
+    "window_background": [214, 210, 208],
     "text": [34, 31, 30],
-    "selection": [177, 201, 214],
-    "border": [187, 183, 181]
+    "selection_background": [177, 201, 214],
+    "border": [187, 183, 181],
+    "view_background": [255, 255, 255],
+    "view_background_alt": [248, 247, 246],
+    "control": [223, 220, 217],
+    "control_hover": [206, 219, 223],
+    "control_pressed": [189, 218, 228],
+    "focus_outline": [47, 120, 162],
+    "hover_outline": [67, 130, 155],
+    "text_dim": [86, 86, 85],
+    "warning": [112, 82, 0],
+    "danger": [157, 2, 2]
   },
   "dark": {
-    "panel": [47, 44, 43],
-    "window": [38, 36, 35],
+    "panel_background": [47, 44, 43],
+    "window_background": [38, 36, 35],
     "text": [255, 232, 223],
-    "selection": [90, 67, 47],
-    "border": [71, 65, 63]
+    "selection_background": [90, 67, 47],
+    "border": [71, 65, 63],
+    "view_background": [30, 29, 29],
+    "view_background_alt": [33, 31, 30],
+    "control": [57, 53, 50],
+    "control_hover": [87, 79, 74],
+    "control_pressed": [115, 105, 96],
+    "focus_outline": [249, 182, 123],
+    "hover_outline": [255, 229, 208],
+    "text_dim": [148, 147, 146],
+    "warning": [190, 151, 46],
+    "danger": [220, 117, 117]
   },
   "syntax": {
     "light": {

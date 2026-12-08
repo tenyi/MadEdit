@@ -2,17 +2,17 @@
   "$schema": "../../docs/theme.schema.json",
   "name": "Gruvbox",
   "light": {
-    "panel": [235, 219, 178],
-    "window": [251, 241, 199],
+    "panel_background": [235, 219, 178],
+    "window_background": [251, 241, 199],
     "text": [60, 56, 54],
-    "selection": [197, 210, 182],
+    "selection_background": [197, 210, 182],
     "border": [224, 215, 179]
   },
   "dark": {
-    "panel": [29, 32, 33],
-    "window": [40, 40, 40],
+    "panel_background": [29, 32, 33],
+    "window_background": [40, 40, 40],
     "text": [235, 219, 178],
-    "selection": [60, 68, 65],
+    "selection_background": [60, 68, 65],
     "border": [67, 65, 59]
   },
   "syntax": {

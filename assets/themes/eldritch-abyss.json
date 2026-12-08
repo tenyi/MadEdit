@@ -2,17 +2,17 @@
   "$schema": "../../docs/theme.schema.json",
   "name": "Eldritch Abyss",
   "light": {
-    "panel": [226, 230, 232],
-    "window": [240, 243, 244],
+    "panel_background": [226, 230, 232],
+    "window_background": [240, 243, 244],
     "text": [30, 32, 41],
-    "selection": [243, 205, 229],
+    "selection_background": [243, 205, 229],
     "border": [226, 230, 232]
   },
   "dark": {
-    "panel": [37, 39, 56],
-    "window": [23, 25, 40],
+    "panel_background": [37, 39, 56],
+    "window_background": [23, 25, 40],
     "text": [216, 230, 230],
-    "selection": [29, 70, 63],
+    "selection_background": [29, 70, 63],
     "border": [37, 39, 56]
   },
   "syntax": {
