@@ -93,6 +93,8 @@ pub enum Skip {
     ReadOnly,
     /// The replaced text cannot be saved in its encoding.
     Unencodable,
+    /// The regular expression hit the matching engine's backtrack or stack limit.
+    MatchLimit,
 }
 
 /// What the last search is doing or did, for the results header.
@@ -213,6 +215,23 @@ fn collect_files(
     }
 }
 
+/// Every match of `re` in `lines`, as result rows. A file whose matching fails yields no
+/// rows at all, so a partial list never looks like a complete one.
+fn line_hits<'a>(
+    re: &crate::core::search::SearchRegex,
+    path: &Path,
+    lines: impl Iterator<Item = &'a str>,
+    max_chars: usize,
+) -> Result<Vec<Hit>, crate::core::search::SearchError> {
+    let mut hits = Vec::new();
+    for (li, line) in lines.enumerate() {
+        for (ms, me) in re.match_spans(line)? {
+            hits.push(Hit::new(path.to_path_buf(), li, line, ms, me, max_chars));
+        }
+    }
+    Ok(hits)
+}
+
 impl App {
     /// 開始搜尋（`replace` 為 Some 時同時取代）
     pub fn start_find_in_files(&mut self, query: String, replace: Option<String>) {
@@ -258,35 +277,50 @@ impl App {
             opened.insert(canonical(&p));
             if let Some(rep) = &replace {
                 if t.doc.read_only {
-                    if t.doc
+                    let mut matches = t
+                        .doc
                         .editor
                         .lines
                         .iter()
-                        .any(|line| !re.match_spans(line).is_empty())
-                    {
-                        self.fif.notes.push(Note::Skipped {
-                            path: p,
-                            reason: Skip::ReadOnly,
-                        });
+                        .map(|line| re.match_spans(line).map(|spans| !spans.is_empty()));
+                    let reason = match matches.find(|m| !matches!(m, Ok(false))) {
+                        Some(Ok(_)) => Some(Skip::ReadOnly),
+                        Some(Err(_)) => Some(Skip::MatchLimit),
+                        None => None,
+                    };
+                    if let Some(reason) = reason {
+                        self.fif.notes.push(Note::Skipped { path: p, reason });
                     }
                 } else {
                     let hint = t.doc.whole_hint();
                     let all = 0..t.doc.editor.lines.len();
-                    let n = t.doc.edit(EditKind::Other, hint, |ed| {
+                    // On a failure the document is left untouched and the file is reported.
+                    match t.doc.edit(EditKind::Other, hint, |ed| {
                         crate::core::search::replace_all_lines(ed, &re, rep, &search_opts, all)
-                    });
-                    if n > 0 {
-                        replaced_total += n;
-                        self.fif.notes.push(Note::Replaced { path: p, count: n });
+                    }) {
+                        Ok(0) => {}
+                        Ok(n) => {
+                            replaced_total += n;
+                            self.fif.notes.push(Note::Replaced { path: p, count: n });
+                        }
+                        Err(_) => self.fif.notes.push(Note::Skipped {
+                            path: p,
+                            reason: Skip::MatchLimit,
+                        }),
                     }
                 }
             } else {
-                for (li, line) in t.doc.editor.lines.iter().enumerate() {
-                    for (ms, me) in re.match_spans(line) {
-                        self.fif
-                            .results
-                            .push(Hit::new(p.clone(), li, line, ms, me, max_chars));
-                    }
+                match line_hits(
+                    &re,
+                    &p,
+                    t.doc.editor.lines.iter().map(String::as_str),
+                    max_chars,
+                ) {
+                    Ok(hits) => self.fif.results.extend(hits),
+                    Err(_) => self.fif.notes.push(Note::Skipped {
+                        path: p,
+                        reason: Skip::MatchLimit,
+                    }),
                 }
             }
         }
@@ -362,20 +396,19 @@ impl App {
                 }
                 let d = encoding::detect_and_decode(&bytes, default_enc, fallback_enc, false);
                 match &replace {
-                    None => {
-                        for (li, line) in d.text.lines().enumerate() {
-                            for (ms, me) in re.match_spans(line) {
-                                let _ = tx.send(Msg::Hit(Hit::new(
-                                    f.clone(),
-                                    li,
-                                    line,
-                                    ms,
-                                    me,
-                                    max_chars,
-                                )));
+                    None => match line_hits(&re, &f, d.text.lines(), max_chars) {
+                        Ok(hits) => {
+                            for hit in hits {
+                                let _ = tx.send(Msg::Hit(hit));
                             }
                         }
-                    }
+                        Err(_) => {
+                            let _ = tx.send(Msg::Note(Note::Skipped {
+                                path: f.clone(),
+                                reason: Skip::MatchLimit,
+                            }));
+                        }
+                    },
                     Some(rep) => {
                         if d.had_errors {
                             let _ = tx.send(Msg::Note(Note::Skipped {
@@ -384,8 +417,16 @@ impl App {
                             }));
                             continue;
                         }
-                        let (new_text, count) =
-                            crate::core::search::replace_in_text(&d.text, &re, rep, &search_opts);
+                        // A failure writes nothing to the file.
+                        let Ok((new_text, count)) =
+                            crate::core::search::replace_in_text(&d.text, &re, rep, &search_opts)
+                        else {
+                            let _ = tx.send(Msg::Note(Note::Skipped {
+                                path: f.clone(),
+                                reason: Skip::MatchLimit,
+                            }));
+                            continue;
+                        };
                         if count == 0 {
                             continue;
                         }
@@ -525,6 +566,14 @@ impl App {
                     ..
                 } => (
                     self.t("fif.skip_encode", "略過：取代後的文字無法以原編碼儲存")
+                        .to_string(),
+                    true,
+                ),
+                Note::Skipped {
+                    reason: Skip::MatchLimit,
+                    ..
+                } => (
+                    self.t("fif.skip_match_limit", "略過：正規表達式對此檔案過於複雜")
                         .to_string(),
                     true,
                 ),

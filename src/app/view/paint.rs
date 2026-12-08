@@ -888,7 +888,10 @@ pub(super) fn scrollbars(
 fn match_char_ranges(re: &crate::core::search::SearchRegex, line: &str) -> Vec<(usize, usize)> {
     let mut ranges = Vec::new();
     let (mut byte, mut chars) = (0, 0);
-    for (start, end) in re.match_spans(line) {
+    // The find window reports a matching failure and only installs a regex whose live count
+    // succeeded, so a line that fails here just goes unhighlighted. The caller caches the
+    // empty result per line, so the failing match is not retried every frame.
+    for (start, end) in re.match_spans(line).unwrap_or_default() {
         chars += line[byte..start].chars().count();
         let len = line[start..end].chars().count();
         ranges.push((chars, chars + len));

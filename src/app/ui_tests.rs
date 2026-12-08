@@ -10330,6 +10330,127 @@ fn second_tab(h: &mut Harness<'static, App>, text: &str) {
     h.state_mut().doc_mut().version += 1;
 }
 
+/// A Perl pattern that exceeds the backtracking limit on a line of `a`s is reported as an
+/// error by Find, the live count and Replace All, and no document is changed by it.
+#[test]
+fn test_find_e2e_match_limit_is_reported_and_replaces_nothing() {
+    use crate::core::settings::SearchScope;
+    let failing = "a".repeat(40);
+    let mut h = harness();
+    replace_tab(&mut h, "ab", r"((?=a)a+)+b", "X");
+    second_tab(&mut h, &failing);
+    set_regex(&mut h, RegexFlavor::Perl);
+    // The live count fails once and caches the failure instead of hanging every frame.
+    h.run_steps(3);
+    let limit_text = "正規表達式過於複雜，無法完成比對";
+    assert_eq!(
+        h.state().find.live.error,
+        Some(crate::core::search::SearchError::MatchLimit)
+    );
+    assert!(h.state().find.live.regex.is_none());
+
+    // Find Next reports the error, not "not found".
+    assert!(!h.state_mut().find_next(false));
+    let info = h.state().find.info.clone().unwrap_or_default();
+    assert!(info.starts_with(limit_text), "{info}");
+
+    // Replace All in the current file changes nothing and shows no count.
+    h.state_mut().replace_all();
+    assert_eq!(text(&mut h), failing);
+    assert!(!h.state().doc().can_undo());
+    let info = h.state().find.info.clone().unwrap_or_default();
+    assert!(info.starts_with(limit_text), "{info}");
+
+    // Replace on a selected line and Replace All in the "Selected text" scope change
+    // nothing either, and the user's selection stays where it was.
+    let (s, e) = (TextPosition::new(0, 0), TextPosition::new(0, 40));
+    for scope in [SearchScope::CurrentFile, SearchScope::Selection] {
+        h.state_mut().settings.search_scope = scope;
+        h.state_mut().find.info = None;
+        user_select(&mut h, s, e);
+        if scope == SearchScope::Selection {
+            h.state_mut().replace_all();
+        } else {
+            h.state_mut().replace_once();
+        }
+        assert_eq!(text(&mut h), failing, "{scope:?}");
+        assert!(!h.state().doc().can_undo(), "{scope:?}");
+        let sel = h.state().doc().editor.selection;
+        assert_eq!((sel.start(), sel.end()), (s, e), "{scope:?}");
+        let info = h.state().find.info.clone().unwrap_or_default();
+        assert!(info.starts_with(limit_text), "{scope:?}: {info}");
+    }
+
+    // All open files: the first tab is replaced, the failing one is left untouched and the
+    // message says where the replacement stopped.
+    h.state_mut().settings.search_scope = SearchScope::AllOpenFiles;
+    h.state_mut().replace_all();
+    assert_eq!(text(&mut h), failing);
+    assert!(!h.state().doc().can_undo());
+    assert_eq!(h.state().tabs[0].doc.editor.lines, vec!["X"]);
+    let info = h.state().find.info.clone().unwrap_or_default();
+    assert!(info.starts_with(limit_text), "{info}");
+    assert!(info.ends_with("已在 1 個檔案取代 1 處後停止"), "{info}");
+}
+
+/// Find in Files reports a file whose matching hits the backtracking limit instead of
+/// listing it as matchless, and never writes it; the other files are still searched and
+/// replaced.
+#[test]
+fn test_find_in_files_skips_a_file_that_hits_the_match_limit() {
+    use egui::accesskit::Role;
+    let dir = std::env::temp_dir().join(format!("madedit_ui_fif_limit_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let failing = format!("{}\n", "a".repeat(40));
+    std::fs::write(dir.join("fail.txt"), &failing).unwrap();
+    std::fs::write(dir.join("ok.txt"), "ab\n").unwrap();
+
+    let mut h = Harness::builder()
+        .allow_missing_glyphs()
+        .with_size([1000.0, 700.0])
+        .build_eframe(|cc| App::new(cc, vec![], None));
+    h.run_steps(3);
+    set_regex(&mut h, RegexFlavor::Perl);
+    let run = |h: &mut Harness<'_, App>, replace: Option<&str>| {
+        let opts = &mut h.state_mut().settings.find_in_files;
+        opts.directory = dir.to_string_lossy().into_owned();
+        opts.opened_files_only = false;
+        opts.file_filter = "*.txt".into();
+        opts.exclude_filter.clear();
+        h.state_mut()
+            .start_find_in_files(r"((?=a)a+)+b".into(), replace.map(str::to_owned));
+        for _ in 0..200 {
+            h.run_steps(1);
+            if !h.state_mut().fif.running {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        h.run_steps(2);
+    };
+    let has = |h: &Harness<'_, App>, name: &str| {
+        h.query_all_by(|n| n.role() == Role::Button && n.label().as_deref() == Some(name))
+            .count()
+            > 0
+    };
+    let skipped = "fail.txt: 略過：正規表達式對此檔案過於複雜";
+
+    run(&mut h, None);
+    assert!(has(&h, "ok.txt (1)"));
+    assert!(has(&h, skipped));
+
+    run(&mut h, Some("X"));
+    assert!(has(&h, "ok.txt: 已取代 1 處"));
+    assert!(has(&h, skipped));
+    assert_eq!(
+        std::fs::read(dir.join("fail.txt")).unwrap(),
+        failing.as_bytes()
+    );
+    assert_eq!(std::fs::read(dir.join("ok.txt")).unwrap(), b"X\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ── Group A: basic find, current file ────────────────────────────────────────
 
 /// Find Next walks the three matches in order; with wrap off a fourth call fails.

@@ -55,6 +55,9 @@ pub enum SearchError {
     InvalidRegex(String),
     /// The pattern is valid but too large for the regex engine's size limit.
     PatternTooLarge,
+    /// The pattern compiled, but matching it against the text gave up: the backtracking
+    /// engine used by the Perl and UltraEdit dialects hit its backtrack or stack limit.
+    MatchLimit,
     /// A hex query is empty.
     EmptyHexQuery,
     /// A hex query contains a character that is not an ASCII hex digit.
@@ -70,6 +73,12 @@ impl fmt::Display for SearchError {
             Self::InvalidRegex(msg) => write!(f, "invalid regular expression: {msg}"),
             Self::PatternTooLarge => {
                 write!(f, "the search text is too long to build a pattern from")
+            }
+            Self::MatchLimit => {
+                write!(
+                    f,
+                    "the regular expression is too complex to match against this text"
+                )
             }
             Self::EmptyHexQuery => write!(f, "the hex pattern is empty"),
             Self::HexDigit(c) => write!(f, "invalid hex character: {c}"),
@@ -152,57 +161,66 @@ impl RegexCaptures<'_> {
 }
 
 impl SearchRegex {
-    pub fn is_match(&self, text: &str) -> bool {
+    pub fn is_match(&self, text: &str) -> Result<bool, SearchError> {
         match self {
-            Self::Re(re) => re.is_match(text),
-            Self::Fancy(re) => re.is_match(text).unwrap_or(false),
+            Self::Re(re) => Ok(re.is_match(text)),
+            Self::Fancy(re) => re.is_match(text).map_err(match_limit),
         }
     }
 
     /// All non-empty matches as `(start, end)` byte ranges, in document order.
-    pub fn match_spans(&self, text: &str) -> Vec<(usize, usize)> {
+    pub fn match_spans(&self, text: &str) -> Result<Vec<(usize, usize)>, SearchError> {
         match self {
-            Self::Re(re) => re
+            Self::Re(re) => Ok(re
                 .find_iter(text)
                 .filter(|m| m.start() != m.end())
                 .map(|m| (m.start(), m.end()))
-                .collect(),
-            Self::Fancy(re) => re
-                .find_iter(text)
-                .filter_map(Result::ok)
-                .filter(|m| m.start() != m.end())
-                .map(|m| (m.start(), m.end()))
-                .collect(),
+                .collect()),
+            // The fancy iterator does not advance past an error and would return it
+            // forever, so the first one must end the scan.
+            Self::Fancy(re) => {
+                let mut out = Vec::new();
+                for m in re.find_iter(text) {
+                    let m = m.map_err(match_limit)?;
+                    if m.start() != m.end() {
+                        out.push((m.start(), m.end()));
+                    }
+                }
+                Ok(out)
+            }
         }
     }
 
     /// The number of non-empty matches in `text`, without collecting a Vec of spans.
-    pub fn count_non_empty(&self, text: &str) -> usize {
+    pub fn count_non_empty(&self, text: &str) -> Result<usize, SearchError> {
         match self {
-            Self::Re(re) => re.find_iter(text).filter(|m| m.start() != m.end()).count(),
-            Self::Fancy(re) => re
-                .find_iter(text)
-                .filter_map(Result::ok)
-                .filter(|m| m.start() != m.end())
-                .count(),
+            Self::Re(re) => Ok(re.find_iter(text).filter(|m| m.start() != m.end()).count()),
+            Self::Fancy(re) => {
+                let mut count = 0;
+                for m in re.find_iter(text) {
+                    let m = m.map_err(match_limit)?;
+                    count += usize::from(m.start() != m.end());
+                }
+                Ok(count)
+            }
         }
     }
 
     /// Non-empty matches as `(start column, end column)` character positions, in order.
     /// The byte spans are converted incrementally, each byte visited once, so this stays
     /// O(n) in the line length instead of rescanning the prefix for every match.
-    pub fn char_spans(&self, line: &str) -> Vec<(usize, usize)> {
+    pub fn char_spans(&self, line: &str) -> Result<Vec<(usize, usize)>, SearchError> {
         let mut out = Vec::new();
         let mut col = 0usize;
         let mut byte = 0usize;
-        for (s, e) in self.match_spans(line) {
+        for (s, e) in self.match_spans(line)? {
             col += line[byte..s].chars().count();
             let start_col = col;
             col += line[s..e].chars().count();
             out.push((start_col, col));
             byte = e;
         }
-        out
+        Ok(out)
     }
 
     /// Replaces every match in `text` and returns the new text with the number of
@@ -211,7 +229,12 @@ impl SearchRegex {
     /// differ by engine and are pinned by `test_replace_all_pins_each_engines_empty_match_semantics`:
     /// the Re engine's iterator replaces empty matches (except one immediately after a
     /// previous match's end), while the Fancy engine skips every empty match.
-    pub fn replace_all(&self, text: &str, rep: &str, options: &SearchOptions) -> (String, usize) {
+    pub fn replace_all(
+        &self,
+        text: &str,
+        rep: &str,
+        options: &SearchOptions,
+    ) -> Result<(String, usize), SearchError> {
         if !options.use_regex {
             match self {
                 Self::Re(re) => {
@@ -220,16 +243,15 @@ impl SearchRegex {
                         count += 1;
                         rep.to_string()
                     });
-                    (out.into_owned(), count)
+                    Ok((out.into_owned(), count))
                 }
-                Self::Fancy(re) => {
-                    let segments = re
-                        .find_iter(text)
-                        .filter_map(Result::ok)
-                        .filter(|m| m.start() != m.end())
-                        .map(|m| (m.start(), m.end(), rep.to_string()))
+                Self::Fancy(_) => {
+                    let segments = self
+                        .match_spans(text)?
+                        .into_iter()
+                        .map(|(s, e)| (s, e, rep.to_string()))
                         .collect();
-                    splice(text, segments)
+                    Ok(splice(text, segments))
                 }
             }
         } else {
@@ -241,9 +263,9 @@ impl SearchRegex {
                         count += 1;
                         RegexCaptures::Re(caps).expand(&rep)
                     });
-                    (out.into_owned(), count)
+                    Ok((out.into_owned(), count))
                 }
-                Self::Fancy(_) => splice(text, self.expanded_matches(text, &rep)),
+                Self::Fancy(_) => Ok(splice(text, self.expanded_matches(text, &rep)?)),
             }
         }
     }
@@ -255,19 +277,27 @@ impl SearchRegex {
         text: &str,
         rep: &str,
         options: &SearchOptions,
-    ) -> Option<String> {
+    ) -> Result<Option<String>, SearchError> {
         if !options.use_regex {
-            let (s, e) = self.match_spans(text).into_iter().next()?;
-            return (s == 0 && e == text.len()).then(|| rep.to_string());
+            let Some((s, e)) = self.match_spans(text)?.into_iter().next() else {
+                return Ok(None);
+            };
+            return Ok((s == 0 && e == text.len()).then(|| rep.to_string()));
         }
         let rep = replacement_for(rep, options);
-        let (s, e, new) = self.expanded_matches(text, &rep).into_iter().next()?;
-        (s == 0 && e == text.len()).then_some(new)
+        let Some((s, e, new)) = self.expanded_matches(text, &rep)?.into_iter().next() else {
+            return Ok(None);
+        };
+        Ok((s == 0 && e == text.len()).then_some(new))
     }
 
     /// Every non-empty match with its replacement text (always literal):
     /// `(start byte, end byte, replacement)`, in document order.
-    pub fn expanded_matches(&self, text: &str, rep: &str) -> Vec<(usize, usize, String)> {
+    pub fn expanded_matches(
+        &self,
+        text: &str,
+        rep: &str,
+    ) -> Result<Vec<(usize, usize, String)>, SearchError> {
         let mut out = Vec::new();
         match self {
             Self::Re(re) => {
@@ -279,8 +309,9 @@ impl SearchRegex {
                 }
             }
             Self::Fancy(re) => {
+                // Like `find_iter`, this iterator repeats an error forever: stop at the first.
                 for caps in re.captures_iter(text) {
-                    let Ok(caps) = caps else { continue };
+                    let caps = caps.map_err(match_limit)?;
                     let caps = RegexCaptures::Fancy(&caps);
                     if let Some((s, e)) = caps.full() {
                         out.push((s, e, caps.expand(rep)));
@@ -288,8 +319,13 @@ impl SearchRegex {
                 }
             }
         }
-        out
+        Ok(out)
     }
+}
+
+/// A runtime failure of the fancy engine. Its compile errors are mapped in [`build_regex`].
+fn match_limit(_: fancy_regex::Error) -> SearchError {
+    SearchError::MatchLimit
 }
 
 /// 建構比對用之正規表達式物件。非正則查詢以字面比對（特殊字元全部逸出）。
@@ -660,20 +696,20 @@ pub fn find_in_lines(
     from: TextPosition,
     backward: bool,
     wrap: bool,
-) -> Option<(TextPosition, TextPosition)> {
+) -> Result<Option<(TextPosition, TextPosition)>, SearchError> {
     let n = ed.lines.len();
     if n == 0 {
-        return None;
+        return Ok(None);
     }
     let last = from.line.min(n - 1);
     let found = |li: usize, (s, e): (usize, usize)| {
-        Some((TextPosition::new(li, s), TextPosition::new(li, e)))
+        Ok(Some((TextPosition::new(li, s), TextPosition::new(li, e))))
     };
     if !backward {
         for li in from.line..n {
             let min_col = if li == from.line { from.col } else { 0 };
             if let Some(span) = re
-                .char_spans(&ed.lines[li])
+                .char_spans(&ed.lines[li])?
                 .into_iter()
                 .find(|&(s, _)| s >= min_col)
             {
@@ -682,7 +718,7 @@ pub fn find_in_lines(
         }
         if wrap {
             for li in 0..=last {
-                if let Some(span) = re.char_spans(&ed.lines[li]).into_iter().next() {
+                if let Some(span) = re.char_spans(&ed.lines[li])?.into_iter().next() {
                     return found(li, span);
                 }
             }
@@ -696,7 +732,7 @@ pub fn find_in_lines(
             };
             // The regex engine cannot walk its matches backwards: keep the last one before the caret.
             if let Some(span) = re
-                .char_spans(&ed.lines[li])
+                .char_spans(&ed.lines[li])?
                 .into_iter()
                 .filter(|&(_, e)| e <= max_col)
                 .last()
@@ -706,17 +742,20 @@ pub fn find_in_lines(
         }
         if wrap {
             for li in (last..n).rev() {
-                if let Some(span) = re.char_spans(&ed.lines[li]).into_iter().last() {
+                if let Some(span) = re.char_spans(&ed.lines[li])?.into_iter().last() {
                     return found(li, span);
                 }
             }
         }
     }
-    None
+    Ok(None)
 }
 
 /// Matches per line for the live count; summing gives the document total.
-pub fn count_matches_per_line(lines: &[String], re: &SearchRegex) -> Vec<usize> {
+pub fn count_matches_per_line(
+    lines: &[String],
+    re: &SearchRegex,
+) -> Result<Vec<usize>, SearchError> {
     lines.iter().map(|line| re.count_non_empty(line)).collect()
 }
 
@@ -729,20 +768,22 @@ pub fn selected_match_index(
     re: Option<&SearchRegex>,
     s: TextPosition,
     e: TextPosition,
-) -> Option<usize> {
-    let re = re?;
+) -> Result<Option<usize>, SearchError> {
+    let Some(re) = re else {
+        return Ok(None);
+    };
     if s.line != e.line || s == e || s.line >= counts.len() || s.line >= ed.lines.len() {
-        return None;
+        return Ok(None);
     }
     let line = &ed.lines[s.line];
     let before: usize = counts[..s.line].iter().sum();
     let (sb, eb) = (char_to_byte(line, s.col), char_to_byte(line, e.col));
-    for (rank, (ms, me)) in re.match_spans(line).into_iter().enumerate() {
+    for (rank, (ms, me)) in re.match_spans(line)?.into_iter().enumerate() {
         if ms == sb && me == eb {
-            return Some(before + rank + 1);
+            return Ok(Some(before + rank + 1));
         }
     }
-    None
+    Ok(None)
 }
 
 /// The document as one text, its lines joined with `\n`.
@@ -794,7 +835,7 @@ impl JoinedText {
 
 /// Non-empty matches of a cross-line pattern in the joined text, as byte ranges in
 /// document order. Alias of [`SearchRegex::match_spans`], named for the joined-text path.
-pub fn text_match_spans(re: &SearchRegex, text: &str) -> Vec<(usize, usize)> {
+pub fn text_match_spans(re: &SearchRegex, text: &str) -> Result<Vec<(usize, usize)>, SearchError> {
     re.match_spans(text)
 }
 
@@ -864,7 +905,7 @@ pub fn replace_in_text(
     re: &SearchRegex,
     rep: &str,
     options: &SearchOptions,
-) -> (String, usize) {
+) -> Result<(String, usize), SearchError> {
     re.replace_all(text, rep, options)
 }
 
@@ -884,27 +925,35 @@ fn push_split_lines(out: &mut Vec<String>, s: &str) {
 
 /// 全部取代（以行為單位），並維護書籤（取代文字含換行時，書籤隨行號位移）。
 /// 只有 `lines` 範圍內的行會被取代；其餘行原樣保留（不複製）。
+/// Every replacement is computed before `ed` changes, so an error leaves it untouched.
 pub fn replace_all_lines(
     ed: &mut EditorState,
     re: &SearchRegex,
     rep: &str,
     options: &SearchOptions,
     lines: Range<usize>,
-) -> usize {
+) -> Result<usize, SearchError> {
     let mut count = 0;
+    let mut replaced = Vec::new();
+    for li in lines.start..lines.end.min(ed.lines.len()) {
+        let line = &ed.lines[li];
+        if re.is_match(line)? {
+            let (text, n) = replace_in_text(line, re, rep, options)?;
+            count += n;
+            replaced.push((li, text));
+        }
+    }
+    let mut replaced = replaced.into_iter().peekable();
     let mut line_map = Vec::with_capacity(ed.lines.len());
     // Lines without a match are moved into the new vector, not copied.
     let old = std::mem::take(&mut ed.lines);
     let mut new_lines = Vec::with_capacity(old.len());
     for (li, line) in old.into_iter().enumerate() {
         line_map.push(new_lines.len());
-        if !lines.contains(&li) || !re.is_match(&line) {
-            new_lines.push(line);
-            continue;
+        match replaced.next_if(|(at, _)| *at == li) {
+            Some((_, text)) => push_split_lines(&mut new_lines, &text),
+            None => new_lines.push(line),
         }
-        let (replaced, n) = replace_in_text(&line, re, rep, options);
-        count += n;
-        push_split_lines(&mut new_lines, &replaced);
     }
     // Put the lines back before clamping: clamping against the emptied vector moved the caret to (0,0).
     ed.lines = new_lines;
@@ -917,7 +966,7 @@ pub fn replace_all_lines(
             .collect();
         ed.clamp_caret();
     }
-    count
+    Ok(count)
 }
 
 /// 跨行全部取代：整份文字一次取代後重建行列表；書籤依每個取代點的淨行數位移。
@@ -927,15 +976,15 @@ pub fn replace_all_multiline(
     re: &SearchRegex,
     rep: &str,
     options: &SearchOptions,
-) -> usize {
+) -> Result<usize, SearchError> {
     let joined = JoinedText::new(&ed.lines);
     let text = joined.text.as_str();
     let starts = &joined.line_starts;
     // Regex or literal mode generates its segments first; the splice below joins them.
     let segments = if options.use_regex {
-        re.expanded_matches(text, &replacement_for(rep, options))
+        re.expanded_matches(text, &replacement_for(rep, options))?
     } else {
-        re.match_spans(text)
+        re.match_spans(text)?
             .into_iter()
             .map(|(s, e)| (s, e, rep.to_string()))
             .collect::<Vec<_>>()
@@ -987,7 +1036,7 @@ pub fn replace_all_multiline(
         .collect();
     ed.lines = new_lines;
     ed.clamp_caret();
-    count
+    Ok(count)
 }
 
 #[cfg(test)]
@@ -1019,7 +1068,8 @@ mod tests {
             &compile_flavor("a|b*", RegexFlavor::Unix),
             "-",
             &rep_options(RegexFlavor::Unix),
-        );
+        )
+        .unwrap();
         // "a" and the empty match at position 2 each become a "-"; the regex crate's
         // find_iter does not produce another empty match right after the previous match's
         // end, so the empty match at position 1 is skipped.
@@ -1029,7 +1079,8 @@ mod tests {
             &compile_flavor("a|b*", RegexFlavor::Perl),
             "-",
             &rep_options(RegexFlavor::Perl),
-        );
+        )
+        .unwrap();
         // Only the non-empty match "a" counts; the empty matches of `b*` are skipped.
         assert_eq!((text.as_str(), n), ("-c", 1));
         // The UE `%` is the line-start anchor: it matches empty at position 0, and the
@@ -1039,7 +1090,8 @@ mod tests {
             &compile_flavor("%", RegexFlavor::UltraEdit),
             "-",
             &rep_options(RegexFlavor::UltraEdit),
-        );
+        )
+        .unwrap();
         assert_eq!((text.as_str(), n), ("ac", 0));
     }
 
@@ -1048,26 +1100,26 @@ mod tests {
         // Byte spans converted incrementally to character columns: 中/文 each take 3 bytes
         // but 1 column, and the empty matches of `x*` are skipped.
         let re = compile("ab|x*", true);
-        assert_eq!(re.char_spans("中ab文ab"), vec![(1, 3), (4, 6)]);
-        assert_eq!(re.char_spans("abc"), vec![(0, 2)]);
-        assert_eq!(re.char_spans("中文"), Vec::new());
+        assert_eq!(re.char_spans("中ab文ab").unwrap(), vec![(1, 3), (4, 6)]);
+        assert_eq!(re.char_spans("abc").unwrap(), vec![(0, 2)]);
+        assert_eq!(re.char_spans("中文").unwrap(), Vec::new());
         // A 4-byte emoji also counts as one column.
         let re = compile("ab", false);
-        assert_eq!(re.char_spans("😀ab"), vec![(1, 3)]);
+        assert_eq!(re.char_spans("😀ab").unwrap(), vec![(1, 3)]);
     }
 
     #[test]
     fn test_count_non_empty_skips_empty_matches() {
         // `x*` only produces empty matches: the count is 0 without allocating a Vec.
         let re = compile("x*", true);
-        assert_eq!(re.count_non_empty("ab"), 0);
-        assert_eq!(re.count_non_empty("中文"), 0);
+        assert_eq!(re.count_non_empty("ab").unwrap(), 0);
+        assert_eq!(re.count_non_empty("中文").unwrap(), 0);
         // The empty branch of `a|` is not counted; only the 3 non-empty "a"s count.
         let re = compile("a|", true);
-        assert_eq!(re.count_non_empty("banana"), 3);
+        assert_eq!(re.count_non_empty("banana").unwrap(), 3);
         // The Fancy engine skips empty matches too.
         let re = compile_flavor(r"\B", RegexFlavor::Perl);
-        assert_eq!(re.count_non_empty("ab"), 0);
+        assert_eq!(re.count_non_empty("ab").unwrap(), 0);
     }
 
     #[test]
@@ -1091,7 +1143,7 @@ mod tests {
             "an apple a day".to_string(),
         ];
         let counts = |query: &str, opts: &SearchOptions| {
-            count_matches_per_line(&lines, &build_regex(query, opts).unwrap())
+            count_matches_per_line(&lines, &build_regex(query, opts).unwrap()).unwrap()
         };
         // Case-insensitive, "Apple" and "apple" on the first line, "apple" on the second.
         assert_eq!(
@@ -1126,7 +1178,8 @@ mod tests {
             &compile("a.c", false),
             "-",
             &SearchOptions::new(true, false, false),
-        );
+        )
+        .unwrap();
         assert_eq!((text.as_str(), n), ("- axc", 1));
         // Regular expressions, and the whole-word rule around an alternation.
         let code = vec![
@@ -1134,12 +1187,12 @@ mod tests {
             "Warning: code 500 error".to_string(),
         ];
         assert_eq!(
-            count_matches_per_line(&code, &compile(r"code \d+", true)),
+            count_matches_per_line(&code, &compile(r"code \d+", true)).unwrap(),
             vec![1, 1]
         );
         let word_alt = build_regex("a|bc", &SearchOptions::new(false, true, true)).unwrap();
         assert_eq!(
-            count_matches_per_line(&["a bc abc x".to_string()], &word_alt),
+            count_matches_per_line(&["a bc abc x".to_string()], &word_alt).unwrap(),
             vec![2]
         );
     }
@@ -1188,20 +1241,22 @@ mod tests {
     fn test_unix_p_matches_crlf_and_spans_lines() {
         // Unix 老語法 `\p`＝CR/LF：翻譯後能對付 CRLF 文字，且會被判為跨行
         let re = compile_flavor(r"a\pb", RegexFlavor::Unix);
-        assert_eq!(re.match_spans("a\r\nb a b"), vec![(0, 4)]);
+        assert_eq!(re.match_spans("a\r\nb a b").unwrap(), vec![(0, 4)]);
         assert!(pattern_may_span_lines(r"a\pb", true, RegexFlavor::Unix));
         // `\p{...}` 是 regex crate 的 Unicode 屬性語法，不受影響
         let re = compile_flavor(r"\p{L}+", RegexFlavor::Unix);
-        assert_eq!(re.match_spans("abc 12"), vec![(0, 3)]);
+        assert_eq!(re.match_spans("abc 12").unwrap(), vec![(0, 3)]);
     }
 
     #[test]
     fn test_ue_replacement_line_break_codes() {
         // 取代串的 `^p`（CR/LF）`^t`（定位點）會拆行／插入實際字元
         let re = compile_flavor(",", RegexFlavor::UltraEdit);
-        let (text, n) = replace_in_text("a,b", &re, "^p", &rep_options(RegexFlavor::UltraEdit));
+        let (text, n) =
+            replace_in_text("a,b", &re, "^p", &rep_options(RegexFlavor::UltraEdit)).unwrap();
         assert_eq!((text.as_str(), n), ("a\r\nb", 1));
-        let (text, n) = replace_in_text("a,b", &re, "^t", &rep_options(RegexFlavor::UltraEdit));
+        let (text, n) =
+            replace_in_text("a,b", &re, "^t", &rep_options(RegexFlavor::UltraEdit)).unwrap();
         assert_eq!((text.as_str(), n), ("a\tb", 1));
         // 逐行全部取代路徑同樣支援 UE 代碼與標記引用
         let mut ed = EditorState::from_text("k=v k=v\nend");
@@ -1212,7 +1267,8 @@ mod tests {
                 "^2:^t^1",
                 &rep_options(RegexFlavor::UltraEdit),
                 0..2
-            ),
+            )
+            .unwrap(),
             2
         );
         assert_eq!(ed.lines, vec!["v:\tk v:\tk", "end"]);
@@ -1223,16 +1279,17 @@ mod tests {
         // 惰性量詞：`a.+?b` 在 "axxb ayyb" 各命中最短的 axxb／ayyb
         let re = compile_flavor(r"a.+?b", RegexFlavor::Perl);
         assert_eq!(
-            re.match_spans("axxb ayyb"),
+            re.match_spans("axxb ayyb").unwrap(),
             vec![(0, 4), (5, 9)],
             "惰性：不含後段"
         );
         // 貪婪版一路吃到底
         let re = compile_flavor(r"a.+b", RegexFlavor::Perl);
-        assert_eq!(re.match_spans("axxb ayyb"), vec![(0, 9)]);
+        assert_eq!(re.match_spans("axxb ayyb").unwrap(), vec![(0, 9)]);
         // 非捕捉群組不佔用標記編號：$1 是 c 群組
         let re = compile_flavor(r"(?:(?:ab))+=(c)", RegexFlavor::Perl);
-        let (text, n) = replace_in_text("ababab=c", &re, "$1", &rep_options(RegexFlavor::Perl));
+        let (text, n) =
+            replace_in_text("ababab=c", &re, "$1", &rep_options(RegexFlavor::Perl)).unwrap();
         assert_eq!((text.as_str(), n), ("c", 1));
         // fancy 引擎的語法錯誤同樣回報 InvalidRegex
         assert!(matches!(
@@ -1278,13 +1335,15 @@ mod tests {
         let re = compile_flavor(r"a(?=b)", RegexFlavor::Perl);
         let ed = EditorState::from_text("ab ac ab");
         // Lookahead keeps `a` positions but the match stays `a` wide.
-        assert_eq!(count_matches_per_line(&ed.lines, &re), vec![2]);
-        let m = find_in_lines(&ed, &re, TextPosition::new(0, 0), false, false).unwrap();
+        assert_eq!(count_matches_per_line(&ed.lines, &re).unwrap(), vec![2]);
+        let m = find_in_lines(&ed, &re, TextPosition::new(0, 0), false, false)
+            .unwrap()
+            .unwrap();
         assert_eq!(m, (TextPosition::new(0, 0), TextPosition::new(0, 1)));
         // 反向引用
         let re = compile_flavor(r"(ab)\1", RegexFlavor::Perl);
         let lines = vec!["abab xx ab".to_string()];
-        assert_eq!(count_matches_per_line(&lines, &re), vec![1]);
+        assert_eq!(count_matches_per_line(&lines, &re).unwrap(), vec![1]);
     }
 
     #[test]
@@ -1299,7 +1358,7 @@ mod tests {
         for (flavor, query) in cases {
             let re = compile_flavor(query, flavor);
             assert_eq!(
-                count_matches_per_line(&lines, &re),
+                count_matches_per_line(&lines, &re).unwrap(),
                 vec![1],
                 "flavor {flavor:?}"
             );
@@ -1313,12 +1372,16 @@ mod tests {
         let line = "$($targets.Count) 个目录),  忽略: $($skipped";
         // UE 老語法：字面 `$` 寫 `^$`（`$` 是行尾錨點）
         assert_eq!(
-            compile_flavor("^$[^\\s]*ed", RegexFlavor::UltraEdit).match_spans(line),
+            compile_flavor("^$[^\\s]*ed", RegexFlavor::UltraEdit)
+                .match_spans(line)
+                .unwrap(),
             vec![(0, 49)],
             "官方語義：`*`＝前一字符集一次＋任意多字元"
         );
         assert_eq!(
-            compile_flavor("^$[^\\s]++ed", RegexFlavor::UltraEdit).match_spans(line),
+            compile_flavor("^$[^\\s]++ed", RegexFlavor::UltraEdit)
+                .match_spans(line)
+                .unwrap(),
             vec![(39, 49)],
             "`++`＝字符集零或多次，不跨空白"
         );
@@ -1334,7 +1397,7 @@ mod tests {
             opts.flavor = flavor;
             let re = build_regex(query, &opts).unwrap();
             assert_eq!(
-                count_matches_per_line(&lines, &re),
+                count_matches_per_line(&lines, &re).unwrap(),
                 vec![2],
                 "flavor {flavor:?}"
             );
@@ -1343,7 +1406,7 @@ mod tests {
         let opts = SearchOptions::new(true, true, true);
         let re = build_regex("app", &opts).unwrap();
         assert_eq!(
-            count_matches_per_line(&vec!["app apple app".to_string()], &re),
+            count_matches_per_line(&vec!["app apple app".to_string()], &re).unwrap(),
             vec![2]
         );
     }
@@ -1353,46 +1416,46 @@ mod tests {
         // `?` 任一字元、`*` 任意多字元（`*` 連空白也吃，故整行是一個匹配）
         let re = compile_flavor("a?c*", RegexFlavor::UltraEdit);
         assert_eq!(
-            count_matches_per_line(&vec!["abcxyz a.c".to_string()], &re),
+            count_matches_per_line(&vec!["abcxyz a.c".to_string()], &re).unwrap(),
             vec![1]
         );
         assert_eq!(
-            count_matches_per_line(&vec!["abcx".to_string(), "a.c".to_string()], &re),
+            count_matches_per_line(&vec!["abcx".to_string(), "a.c".to_string()], &re).unwrap(),
             vec![1, 1]
         );
         // `%` 行首錨點、`$` 行尾錨點
         let re = compile_flavor("%ab", RegexFlavor::UltraEdit);
         assert_eq!(
-            count_matches_per_line(&vec!["xab ab".to_string()], &re),
+            count_matches_per_line(&vec!["xab ab".to_string()], &re).unwrap(),
             vec![0]
         );
         let re = compile_flavor("ab$", RegexFlavor::UltraEdit);
         assert_eq!(
-            count_matches_per_line(&vec!["xab ab".to_string()], &re),
+            count_matches_per_line(&vec!["xab ab".to_string()], &re).unwrap(),
             vec![1]
         );
         // `^t` 定位點、`+` 前一元素多次
         let re = compile_flavor("a^t+c", RegexFlavor::UltraEdit);
         assert_eq!(
-            count_matches_per_line(&vec!["a\t\tc".to_string()], &re),
+            count_matches_per_line(&vec!["a\t\tc".to_string()], &re).unwrap(),
             vec![1]
         );
         // `[~...]` 補集字元類
         let re = compile_flavor("[~0-9]+", RegexFlavor::UltraEdit);
         assert_eq!(
-            count_matches_per_line(&vec!["ab12cd".to_string()], &re),
+            count_matches_per_line(&vec!["ab12cd".to_string()], &re).unwrap(),
             vec![2]
         );
         // `^{...^}` 群組與 `^1` 反向引用
         let re = compile_flavor("^(ab^)^1", RegexFlavor::UltraEdit);
         assert_eq!(
-            count_matches_per_line(&vec!["abab x".to_string()], &re),
+            count_matches_per_line(&vec!["abab x".to_string()], &re).unwrap(),
             vec![1]
         );
         // Perl 語法的元字元在 UE 方言中是普通文字：`k=v` 的 `=`、`a.c` 的 `.` 都是字面
         let re = compile_flavor("a.c", RegexFlavor::UltraEdit);
         assert_eq!(
-            count_matches_per_line(&vec!["a.c axc".to_string()], &re),
+            count_matches_per_line(&vec!["a.c axc".to_string()], &re).unwrap(),
             vec![1]
         );
         // 翻譯後仍要能編譯：不支援的代碼當字面文字
@@ -1408,7 +1471,8 @@ mod tests {
             &re,
             "^2^t^1$^x",
             &rep_options(RegexFlavor::UltraEdit),
-        );
+        )
+        .unwrap();
         assert_eq!((text.as_str(), n), ("b\ta$^x b\ta$^x", 2));
         // UE：hello folks → folks hello（官方文件示例）
         let re = compile_flavor("^(h*o^) ^(f*s^)", RegexFlavor::UltraEdit);
@@ -1417,7 +1481,8 @@ mod tests {
             &re,
             "^2 ^1",
             &rep_options(RegexFlavor::UltraEdit),
-        );
+        )
+        .unwrap();
         assert_eq!((text.as_str(), n), ("folks hello", 1));
         // Unix 老語法取代串：`\1`–`\9` → 標記群組
         let re = compile(r"(h.*o) (f.*s)", true);
@@ -1426,16 +1491,18 @@ mod tests {
             &re,
             r"\2 \1",
             &rep_options(RegexFlavor::Unix),
-        );
+        )
+        .unwrap();
         assert_eq!((text.as_str(), n), ("folks hello", 1));
         // Perl 取代串：`$1` 原生展開
         let re = compile(r"(h.*o) (f.*s)", true);
         let (text, n) =
-            replace_in_text("hello folks", &re, "$2 $1", &rep_options(RegexFlavor::Perl));
+            replace_in_text("hello folks", &re, "$2 $1", &rep_options(RegexFlavor::Perl)).unwrap();
         assert_eq!((text.as_str(), n), ("folks hello", 1));
         // 未啟用正則時一律字面，不做任何展開
         let re = compile("k", false);
-        let (text, n) = replace_in_text("kk", &re, "^1$2", &SearchOptions::new(true, false, false));
+        let (text, n) =
+            replace_in_text("kk", &re, "^1$2", &SearchOptions::new(true, false, false)).unwrap();
         assert_eq!((text.as_str(), n), ("^1$2^1$2", 2));
     }
 
@@ -1444,26 +1511,26 @@ mod tests {
         // 官方文件示例：`^{John^}^{Tom^}`＝John 或 Tom（相鄰的 `^{…^}` 之間是「或」）
         let re = compile_flavor("^{John^}^{Tom^} ^{Smith^}^{Jones^}", RegexFlavor::UltraEdit);
         assert_eq!(
-            count_matches_per_line(&vec!["John Smith Tom Jones".to_string()], &re),
+            count_matches_per_line(&vec!["John Smith Tom Jones".to_string()], &re).unwrap(),
             vec![2]
         );
         // `^` 逸出：`^$` 為字面 `$`、`^.` 為字面 `.`
         let re = compile_flavor("^$^.", RegexFlavor::UltraEdit);
         assert_eq!(
-            count_matches_per_line(&vec!["$. x".to_string()], &re),
+            count_matches_per_line(&vec!["$. x".to_string()], &re).unwrap(),
             vec![1]
         );
         // 官方示例：t*t（t＋任意多字元＋t）命中最短的「tea t」不在行取向引擎內驗證貪婪，
         // 只驗證 t*t 能命中 test 與 tea time 的開頭
         let re = compile_flavor("t*t", RegexFlavor::UltraEdit);
         assert_eq!(
-            count_matches_per_line(&vec!["test".to_string(), "tea time".to_string()], &re),
+            count_matches_per_line(&vec!["test".to_string(), "tea time".to_string()], &re).unwrap(),
             vec![1, 1]
         );
         // m?n：man、men、min，但不含 moon
         let re = compile_flavor("m?n", RegexFlavor::UltraEdit);
         assert_eq!(
-            count_matches_per_line(&vec!["man men min moon".to_string()], &re),
+            count_matches_per_line(&vec!["man men min moon".to_string()], &re).unwrap(),
             vec![3]
         );
     }
@@ -1472,17 +1539,25 @@ mod tests {
     fn test_find_in_lines_wraps_and_respects_direction() {
         let ed = EditorState::from_text("foo bar\nbar foo\nfoo");
         let re = compile("foo", false);
-        let m = find_in_lines(&ed, &re, TextPosition::new(0, 1), false, true).unwrap();
+        let m = find_in_lines(&ed, &re, TextPosition::new(0, 1), false, true)
+            .unwrap()
+            .unwrap();
         assert_eq!(m, (TextPosition::new(1, 4), TextPosition::new(1, 7)));
         assert_eq!(
             find_in_lines(&ed, &re, TextPosition::new(2, 3), false, true)
                 .unwrap()
+                .unwrap()
                 .0,
             TextPosition::new(0, 0)
         );
-        assert!(find_in_lines(&ed, &re, TextPosition::new(2, 3), false, false).is_none());
+        assert!(
+            find_in_lines(&ed, &re, TextPosition::new(2, 3), false, false)
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(
             find_in_lines(&ed, &re, TextPosition::new(1, 4), true, true)
+                .unwrap()
                 .unwrap()
                 .0,
             TextPosition::new(0, 0)
@@ -1491,17 +1566,20 @@ mod tests {
         assert_eq!(
             find_in_lines(&ed, &re, TextPosition::new(1, 4), true, false)
                 .unwrap()
+                .unwrap()
                 .0,
             TextPosition::new(0, 0)
         );
         assert_eq!(
             find_in_lines(&ed, &re, TextPosition::new(1, 7), true, false)
                 .unwrap()
+                .unwrap()
                 .0,
             TextPosition::new(1, 4)
         );
         assert_eq!(
             find_in_lines(&ed, &re, TextPosition::new(1, 5), true, false)
+                .unwrap()
                 .unwrap()
                 .0,
             TextPosition::new(0, 0),
@@ -1510,21 +1588,28 @@ mod tests {
         assert_eq!(
             find_in_lines(&ed, &re, TextPosition::new(0, 0), true, true)
                 .unwrap()
+                .unwrap()
                 .0,
             TextPosition::new(2, 0)
         );
         // Columns are characters, not bytes: "中foo foo" matches at columns 1-4 and 5-8.
         let ed = EditorState::from_text("中foo foo");
         assert_eq!(
-            find_in_lines(&ed, &re, TextPosition::new(0, 1), false, false).unwrap(),
+            find_in_lines(&ed, &re, TextPosition::new(0, 1), false, false)
+                .unwrap()
+                .unwrap(),
             (TextPosition::new(0, 1), TextPosition::new(0, 4))
         );
         assert_eq!(
-            find_in_lines(&ed, &re, TextPosition::new(0, 2), false, false).unwrap(),
+            find_in_lines(&ed, &re, TextPosition::new(0, 2), false, false)
+                .unwrap()
+                .unwrap(),
             (TextPosition::new(0, 5), TextPosition::new(0, 8))
         );
         assert_eq!(
-            find_in_lines(&ed, &re, TextPosition::new(0, 5), true, false).unwrap(),
+            find_in_lines(&ed, &re, TextPosition::new(0, 5), true, false)
+                .unwrap()
+                .unwrap(),
             (TextPosition::new(0, 1), TextPosition::new(0, 4))
         );
         // Empty matches are skipped.
@@ -1536,6 +1621,7 @@ mod tests {
                 false,
                 true
             )
+            .unwrap()
             .is_none()
         );
     }
@@ -1544,7 +1630,7 @@ mod tests {
     fn test_selected_match_index_counts_characters() {
         let mut ed = EditorState::from_text("ab ab\n中ab");
         let re = compile("ab", false);
-        let counts = count_matches_per_line(&ed.lines, &re);
+        let counts = count_matches_per_line(&ed.lines, &re).unwrap();
         assert_eq!(counts, vec![2, 1]);
         let current = |ed: &EditorState| {
             selected_match_index(
@@ -1554,6 +1640,7 @@ mod tests {
                 ed.selection.start(),
                 ed.selection.end(),
             )
+            .unwrap()
         };
         assert_eq!(current(&ed), None);
         // Columns are characters: the match after "中" starts at byte 3 but column 1.
@@ -1570,7 +1657,8 @@ mod tests {
                 None,
                 TextPosition::new(0, 0),
                 TextPosition::new(0, 2)
-            ),
+            )
+            .unwrap(),
             None
         );
     }
@@ -1583,21 +1671,24 @@ mod tests {
             &compile(r"(k\d)=(v\d)", true),
             "$2:$1",
             &SearchOptions::new(true, false, false),
-        );
+        )
+        .unwrap();
         assert_eq!((text.as_str(), n), ("$2:$1 $2:$1", 2));
         let (text, n) = replace_in_text(
             "k=v k=v",
             &compile("k=v", false),
             "$1",
             &SearchOptions::new(true, false, false),
-        );
+        )
+        .unwrap();
         assert_eq!((text.as_str(), n), ("$1 $1", 2));
         let (text, n) = replace_in_text(
             "abc",
             &compile("zz", false),
             "x",
             &SearchOptions::new(true, false, false),
-        );
+        )
+        .unwrap();
         assert_eq!((text.as_str(), n), ("abc", 0));
     }
 
@@ -1614,7 +1705,8 @@ mod tests {
                 "x\ny",
                 &SearchOptions::new(true, false, false),
                 0..1
-            ),
+            )
+            .unwrap(),
             1
         );
         assert_eq!(ed.lines, vec!["x", "y", "b", "a", "c"]);
@@ -1628,7 +1720,8 @@ mod tests {
                 "a\r\nb\rc",
                 &SearchOptions::new(true, false, false),
                 0..1
-            ),
+            )
+            .unwrap(),
             1
         );
         assert_eq!(ed.lines, vec!["ka", "b", "cv"]);
@@ -1642,7 +1735,8 @@ mod tests {
                 "x",
                 &SearchOptions::new(true, false, false),
                 0..2
-            ),
+            )
+            .unwrap(),
             0
         );
         assert_eq!(ed.lines, vec!["a", "b"]);
@@ -1656,7 +1750,8 @@ mod tests {
                 "> ",
                 &rep_options(RegexFlavor::Unix),
                 0..2
-            ),
+            )
+            .unwrap(),
             2
         );
         assert_eq!(ed.lines, vec!["> a", "> b"]);
@@ -1670,7 +1765,8 @@ mod tests {
                 "qux",
                 &SearchOptions::new(true, false, false),
                 0..3
-            ),
+            )
+            .unwrap(),
             2
         );
         assert_eq!(ed.lines, vec!["qux", "bar", "qux baz"]);
@@ -1706,7 +1802,7 @@ mod tests {
         ];
         let joined = JoinedText::new(&lines);
         let re = compile(r"bar\nbar", true);
-        let spans = text_match_spans(&re, &joined.text);
+        let spans = text_match_spans(&re, &joined.text).unwrap();
         // "bar\nbar" is 7 bytes: byte 4 to byte 11.
         assert_eq!(spans, vec![(4, 11)]);
         // Each match counts on the line where it starts.
@@ -1744,9 +1840,12 @@ mod tests {
         // cross-line match that starts earlier, at the top of the document.
         let ed = EditorState::from_text("a\nb\nb");
         let re = compile(r"a\nb|b", true);
-        assert_eq!(count_matches_per_line(&ed.lines, &re), vec![0, 1, 1]);
+        assert_eq!(
+            count_matches_per_line(&ed.lines, &re).unwrap(),
+            vec![0, 1, 1]
+        );
         let joined = JoinedText::new(&ed.lines);
-        let spans = text_match_spans(&re, &joined.text);
+        let spans = text_match_spans(&re, &joined.text).unwrap();
         assert_eq!(spans, vec![(0, 3), (4, 5)]);
         assert_eq!(joined.byte_to_pos(spans[0].0), TextPosition::new(0, 0));
         assert_eq!(joined.byte_to_pos(spans[0].1), TextPosition::new(1, 1));
@@ -1767,7 +1866,8 @@ mod tests {
                 &compile(r"x\ny", true),
                 r"\r",
                 &rep_options(RegexFlavor::Unix)
-            ),
+            )
+            .unwrap(),
             1
         );
         assert_eq!(ed.lines, vec!["", "", "z"]);
@@ -1786,7 +1886,8 @@ mod tests {
                 &compile(r"XX\nXX", true),
                 "M",
                 &rep_options(RegexFlavor::Unix)
-            ),
+            )
+            .unwrap(),
             1
         );
         assert_eq!(ed.lines, vec!["a", "M", "b", "XX"]);
@@ -1800,7 +1901,8 @@ mod tests {
                 &compile(r"(k\d)\n(v\d)", true),
                 "W\r\nZ",
                 &rep_options(RegexFlavor::Unix)
-            ),
+            )
+            .unwrap(),
             1
         );
         assert_eq!(ed.lines, vec!["a W", "Z b", "end"]);
@@ -1812,7 +1914,8 @@ mod tests {
                 &compile("zz", false),
                 "x",
                 &SearchOptions::new(true, false, false)
-            ),
+            )
+            .unwrap(),
             0
         );
         assert_eq!(ed.lines, vec!["a W", "Z b", "end"]);
@@ -1828,7 +1931,8 @@ mod tests {
                 &compile(r"X\nX\nX", true),
                 "M",
                 &rep_options(RegexFlavor::Unix)
-            ),
+            )
+            .unwrap(),
             1
         );
         assert_eq!(ed.lines, vec!["a", "M", "b"]);
@@ -1843,7 +1947,8 @@ mod tests {
                 &compile(r"X\nX\nX", true),
                 "P\nQ",
                 &rep_options(RegexFlavor::Unix)
-            ),
+            )
+            .unwrap(),
             1
         );
         assert_eq!(ed.lines, vec!["P", "Q", "z"]);
@@ -1860,31 +1965,39 @@ mod tests {
         let pattern9_ue = "^(1^)x^(2^)x^(3^)x^(4^)x^(5^)x^(6^)x^(7^)x^(8^)x^(9^)";
         let pattern9_perl = r"(\d)x(\d)x(\d)x(\d)x(\d)x(\d)x(\d)x(\d)x(\d)";
         let re = compile_flavor(pattern9_unix, RegexFlavor::Unix);
-        let (text, n) = replace_in_text(haystack, &re, r"\9-\3", &rep_options(RegexFlavor::Unix));
+        let (text, n) =
+            replace_in_text(haystack, &re, r"\9-\3", &rep_options(RegexFlavor::Unix)).unwrap();
         assert_eq!((text.as_str(), n), ("9-3", 1));
         let re = compile_flavor(pattern9_ue, RegexFlavor::UltraEdit);
         let (text, n) =
-            replace_in_text(haystack, &re, "^9-^3", &rep_options(RegexFlavor::UltraEdit));
+            replace_in_text(haystack, &re, "^9-^3", &rep_options(RegexFlavor::UltraEdit)).unwrap();
         assert_eq!((text.as_str(), n), ("9-3", 1));
         let re = compile_flavor(pattern9_perl, RegexFlavor::Perl);
-        let (text, n) = replace_in_text(haystack, &re, "$9-$3", &rep_options(RegexFlavor::Perl));
+        let (text, n) =
+            replace_in_text(haystack, &re, "$9-$3", &rep_options(RegexFlavor::Perl)).unwrap();
         assert_eq!((text.as_str(), n), ("9-3", 1));
         // 產生器承諾的轉義碼：Unix 與 Perl 的 `\t` `\r\n` `\f`
         let re = compile_flavor(",", RegexFlavor::Unix);
-        let (text, n) = replace_in_text("a,b", &re, r"\t", &rep_options(RegexFlavor::Unix));
+        let (text, n) =
+            replace_in_text("a,b", &re, r"\t", &rep_options(RegexFlavor::Unix)).unwrap();
         assert_eq!((text.as_str(), n), ("a\tb", 1));
-        let (text, n) = replace_in_text("a,b", &re, r"\r\n", &rep_options(RegexFlavor::Unix));
+        let (text, n) =
+            replace_in_text("a,b", &re, r"\r\n", &rep_options(RegexFlavor::Unix)).unwrap();
         assert_eq!((text.as_str(), n), ("a\r\nb", 1));
-        let (text, n) = replace_in_text("a,b", &re, r"\f", &rep_options(RegexFlavor::Unix));
+        let (text, n) =
+            replace_in_text("a,b", &re, r"\f", &rep_options(RegexFlavor::Unix)).unwrap();
         assert_eq!((text.as_str(), n), ("a\u{000C}b", 1));
         let re = compile_flavor(",", RegexFlavor::Perl);
-        let (text, n) = replace_in_text("a,b", &re, r"\t", &rep_options(RegexFlavor::Perl));
+        let (text, n) =
+            replace_in_text("a,b", &re, r"\t", &rep_options(RegexFlavor::Perl)).unwrap();
         assert_eq!((text.as_str(), n), ("a\tb", 1));
-        let (text, n) = replace_in_text("a,b", &re, r"\r\n", &rep_options(RegexFlavor::Perl));
+        let (text, n) =
+            replace_in_text("a,b", &re, r"\r\n", &rep_options(RegexFlavor::Perl)).unwrap();
         assert_eq!((text.as_str(), n), ("a\r\nb", 1));
         // 緊連字母的引用不會被吞（$2x ≠ 名為 "2x" 的組）
         let re = compile_flavor(r"(\d)x(\d)", RegexFlavor::Perl);
-        let (text, n) = replace_in_text("1x2", &re, "$2x$1", &rep_options(RegexFlavor::Perl));
+        let (text, n) =
+            replace_in_text("1x2", &re, "$2x$1", &rep_options(RegexFlavor::Perl)).unwrap();
         assert_eq!((text.as_str(), n), ("2x1", 1));
     }
 
@@ -1915,7 +2028,9 @@ mod tests {
         ];
         for (pattern, haystack, want) in cases {
             assert_eq!(
-                compile_flavor(pattern, RegexFlavor::Unix).match_spans(haystack),
+                compile_flavor(pattern, RegexFlavor::Unix)
+                    .match_spans(haystack)
+                    .unwrap(),
                 *want,
                 "pattern {pattern:?} on {haystack:?}"
             );
@@ -1923,7 +2038,7 @@ mod tests {
         // 取代串：`\1`–`\9` 標記引用；字面 `$` 不受影響
         let re = compile_flavor(r"(\d)x(\d)", RegexFlavor::Unix);
         let (text, n) =
-            replace_in_text("1x2 3x4", &re, r"\2x\1 $$", &rep_options(RegexFlavor::Unix));
+            replace_in_text("1x2 3x4", &re, r"\2x\1 $$", &rep_options(RegexFlavor::Unix)).unwrap();
         assert_eq!((text.as_str(), n), ("2x1 $ 4x3 $", 2));
     }
 
@@ -1961,7 +2076,9 @@ mod tests {
         ];
         for (pattern, haystack, want) in cases {
             assert_eq!(
-                compile_flavor(pattern, RegexFlavor::UltraEdit).match_spans(haystack),
+                compile_flavor(pattern, RegexFlavor::UltraEdit)
+                    .match_spans(haystack)
+                    .unwrap(),
                 *want,
                 "pattern {pattern:?} on {haystack:?}"
             );
@@ -1970,12 +2087,14 @@ mod tests {
         // （UE 老語法的 `\` 是普通字元，不用 \d；此處以字面數字示範）
         let re = compile_flavor("^(1^)x^(2^)", RegexFlavor::UltraEdit);
         let (text, n) =
-            replace_in_text("1x2", &re, "^2x^1^^", &rep_options(RegexFlavor::UltraEdit));
+            replace_in_text("1x2", &re, "^2x^1^^", &rep_options(RegexFlavor::UltraEdit)).unwrap();
         assert_eq!((text.as_str(), n), ("2x1^", 1));
         let re = compile_flavor(",", RegexFlavor::UltraEdit);
-        let (text, n) = replace_in_text("a,b", &re, "^p", &rep_options(RegexFlavor::UltraEdit));
+        let (text, n) =
+            replace_in_text("a,b", &re, "^p", &rep_options(RegexFlavor::UltraEdit)).unwrap();
         assert_eq!((text.as_str(), n), ("a\r\nb", 1));
-        let (text, n) = replace_in_text("a,b", &re, "^r^t^n", &rep_options(RegexFlavor::UltraEdit));
+        let (text, n) =
+            replace_in_text("a,b", &re, "^r^t^n", &rep_options(RegexFlavor::UltraEdit)).unwrap();
         assert_eq!((text.as_str(), n), ("a\r\t\nb", 1));
     }
 
@@ -2019,14 +2138,17 @@ mod tests {
         ];
         for (pattern, haystack, want) in cases {
             assert_eq!(
-                compile_flavor(pattern, RegexFlavor::Perl).match_spans(haystack),
+                compile_flavor(pattern, RegexFlavor::Perl)
+                    .match_spans(haystack)
+                    .unwrap(),
                 *want,
                 "pattern {pattern:?} on {haystack:?}"
             );
         }
         // 取代串：`$1`/`$2` 原生展開；字面 `$` 寫 `$$`
         let re = compile_flavor(r"(\d)x(\d)", RegexFlavor::Perl);
-        let (text, n) = replace_in_text("1x2", &re, "$2x$1$$", &rep_options(RegexFlavor::Perl));
+        let (text, n) =
+            replace_in_text("1x2", &re, "$2x$1$$", &rep_options(RegexFlavor::Perl)).unwrap();
         assert_eq!((text.as_str(), n), ("2x1$", 1));
         // 跨行取代路徑（Perl 方言＋標記引用）
         let mut ed = EditorState::from_text("k1\nv1\nend");
@@ -2037,7 +2159,8 @@ mod tests {
                 &compile_flavor(r"(k\d)\n(v\d)", RegexFlavor::Perl),
                 "$2:$1",
                 &rep_options(RegexFlavor::Perl)
-            ),
+            )
+            .unwrap(),
             1
         );
         assert_eq!(ed.lines, vec!["v1:k1", "end"]);
@@ -2050,9 +2173,90 @@ mod tests {
                 &compile_flavor("^(k2^)^p^(v2^)", RegexFlavor::UltraEdit),
                 "^2:^1",
                 &rep_options(RegexFlavor::UltraEdit)
-            ),
+            )
+            .unwrap(),
             1
         );
         assert_eq!(ed.lines, vec!["v2:k2", "end"]);
+    }
+    /// A Perl-dialect pattern the backtracking engine gives up on: every method reports
+    /// `MatchLimit` instead of looping on the error or treating it as "no match".
+    fn backtrack_limited() -> SearchRegex {
+        SearchRegex::Fancy(
+            fancy_regex::RegexBuilder::new(r"(?=a)a+b")
+                .backtrack_limit(1)
+                .build()
+                .unwrap(),
+        )
+    }
+
+    #[test]
+    fn test_match_limit_is_reported_by_every_search_entry_point() {
+        let re = backtrack_limited();
+        let text = "aaaa";
+        let opts = rep_options(RegexFlavor::Perl);
+        let limit = SearchError::MatchLimit;
+        assert_eq!(re.is_match(text), Err(limit.clone()));
+        assert_eq!(re.match_spans(text), Err(limit.clone()));
+        assert_eq!(re.count_non_empty(text), Err(limit.clone()));
+        assert_eq!(re.char_spans(text), Err(limit.clone()));
+        assert_eq!(re.expanded_matches(text, "x"), Err(limit));
+        assert!(re.replace_all(text, "x", &opts).is_err());
+        assert!(re.replace_if_whole_match(text, "x", &opts).is_err());
+        let literal = SearchOptions::new(true, false, false);
+        assert!(re.replace_all(text, "x", &literal).is_err());
+        assert!(re.replace_if_whole_match(text, "x", &literal).is_err());
+        let ed = EditorState::from_text("aaaa");
+        assert!(find_in_lines(&ed, &re, TextPosition::default(), false, true).is_err());
+        assert!(count_matches_per_line(&ed.lines, &re).is_err());
+        assert!(text_match_spans(&re, text).is_err());
+        let counts = [0];
+        let (s, e) = (TextPosition::new(0, 0), TextPosition::new(0, 2));
+        assert!(selected_match_index(&ed, &counts, Some(&re), s, e).is_err());
+    }
+
+    #[test]
+    fn test_replace_all_leaves_the_editor_untouched_on_match_limit() {
+        let re = backtrack_limited();
+        let opts = rep_options(RegexFlavor::Perl);
+        // The first line has no `a`, so only a later line fails: nothing may change.
+        let mut ed = EditorState::from_text(
+            "zzz
+aaaa
+zzz",
+        );
+        ed.bookmarks = [2].into();
+        ed.select_range(TextPosition::new(2, 1), TextPosition::new(2, 2));
+        let (lines, bookmarks, selection) = (ed.lines.clone(), ed.bookmarks.clone(), ed.selection);
+        let all = 0..ed.lines.len();
+        assert_eq!(
+            replace_all_lines(
+                &mut ed, &re, "x
+y", &opts, all
+            ),
+            Err(SearchError::MatchLimit)
+        );
+        assert_eq!(
+            replace_all_multiline(
+                &mut ed, &re, "x
+y", &opts
+            ),
+            Err(SearchError::MatchLimit)
+        );
+        assert_eq!(
+            (ed.lines, ed.bookmarks, ed.selection),
+            (lines, bookmarks, selection)
+        );
+    }
+
+    #[test]
+    fn test_perl_dialect_reports_catastrophic_backtracking_through_build_regex() {
+        // The default backtrack limit stops a nested quantifier on a non-matching line
+        // quickly with an error instead of hanging the editor.
+        let re = compile_flavor(r"((?=a)a+)+b", RegexFlavor::Perl);
+        assert_eq!(
+            re.match_spans(&"a".repeat(40)),
+            Err(SearchError::MatchLimit)
+        );
     }
 }
