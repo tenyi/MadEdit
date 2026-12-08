@@ -803,30 +803,35 @@ impl App {
         from: TextPosition,
         backward: bool,
         wrap: bool,
-    ) -> Option<((TextPosition, TextPosition), bool)> {
+    ) -> Result<Option<((TextPosition, TextPosition), bool)>, SearchError> {
         let inside = |m: (TextPosition, TextPosition)| m.0 >= s0 && m.1 <= e0;
-        let run = |mut cur: TextPosition| -> Option<(TextPosition, TextPosition)> {
-            loop {
-                let m = search::find_in_lines(&self.doc().editor, re, cur, backward, false)?;
-                if inside(m) {
-                    return Some(m);
+        let run =
+            |mut cur: TextPosition| -> Result<Option<(TextPosition, TextPosition)>, SearchError> {
+                loop {
+                    let Some(m) =
+                        search::find_in_lines(&self.doc().editor, re, cur, backward, false)?
+                    else {
+                        return Ok(None);
+                    };
+                    if inside(m) {
+                        return Ok(Some(m));
+                    }
+                    cur = if backward { m.0 } else { m.1 };
+                    // 已越過選區邊界：這一輪沒有結果
+                    let exhausted = if backward { m.0 < s0 } else { m.1 > e0 };
+                    if exhausted {
+                        return Ok(None);
+                    }
                 }
-                cur = if backward { m.0 } else { m.1 };
-                // 已越過選區邊界：這一輪沒有結果
-                let exhausted = if backward { m.0 < s0 } else { m.1 > e0 };
-                if exhausted {
-                    return None;
-                }
-            }
-        };
-        if let Some(m) = run(from) {
-            return Some((m, false));
+            };
+        if let Some(m) = run(from)? {
+            return Ok(Some((m, false)));
         }
         if wrap {
             let start = if backward { e0 } else { s0 };
-            return run(start).map(|m| (m, true));
+            return Ok(run(start)?.map(|m| (m, true)));
         }
-        None
+        Ok(None)
     }
 
     /// Scan the other text-mode tabs in tab order (no wrap). Forward starts at
@@ -840,7 +845,7 @@ impl App {
         re: &SearchRegex,
         backward: bool,
         from_caret: bool,
-    ) -> Option<usize> {
+    ) -> Result<Option<usize>, SearchError> {
         let active = self.active;
         let n = self.tabs.len();
         // 依分頁順序找其他文字模式文件（不回繞）；找到即切換過去
@@ -866,15 +871,15 @@ impl App {
                     search::find_in_lines(&tab.doc.editor, re, start, backward, false)
                 })
             };
-            if let Some(Some(m)) = found {
+            if let Some(Some(m)) = found.transpose()? {
                 self.activate(ti);
                 self.select_found(m, backward, m.0);
                 let q = self.tabs[ti].doc.display_name();
                 self.set_status(self.tf("find.found_in_file", "在「{q}」找到", None, Some(&q)));
-                return Some(ti);
+                return Ok(Some(ti));
             }
         }
-        None
+        Ok(None)
     }
 
     /// "All open files" scope search: start at the current file, then walk the
@@ -882,20 +887,25 @@ impl App {
     /// rescanned from its other end and, for forward search only, the other
     /// tabs are rescanned from their starts too (backward already scanned every
     /// other tab from its end above). A hit in another file switches to that tab.
-    fn find_next_in_open_files(&mut self, re: &SearchRegex, backward: bool, wrap: bool) -> bool {
+    fn find_next_in_open_files(
+        &mut self,
+        re: &SearchRegex,
+        backward: bool,
+        wrap: bool,
+    ) -> Result<bool, SearchError> {
         let from = {
             let sel = self.doc().editor.selection;
             if backward { sel.start() } else { sel.end() }
         };
         // 當前文件先找（不回繞）
-        if let Some(m) = search::find_in_lines(&self.doc().editor, re, from, backward, false) {
+        if let Some(m) = search::find_in_lines(&self.doc().editor, re, from, backward, false)? {
             self.select_found(m, backward, from);
-            return true;
+            return Ok(true);
         }
         // Scan the other text-mode tabs in tab order (no wrap here); switch to
         // the first hit.
-        if self.find_in_other_tabs(re, backward, true).is_some() {
-            return true;
+        if self.find_in_other_tabs(re, backward, true)?.is_some() {
+            return Ok(true);
         }
         // wrap: rescan the current file from its other end; forward also
         // rescans the other tabs from their starts (backward skips this pass).
@@ -905,17 +915,18 @@ impl App {
             } else {
                 TextPosition::default()
             };
-            if let Some(m) = search::find_in_lines(&self.doc().editor, re, start, backward, false) {
+            if let Some(m) = search::find_in_lines(&self.doc().editor, re, start, backward, false)?
+            {
                 self.select_found(m, backward, start);
-                return true;
+                return Ok(true);
             }
             // Backward already scanned every other tab from its end above, so
             // the edge pass only adds anything for forward search.
-            if !backward && self.find_in_other_tabs(re, backward, false).is_some() {
-                return true;
+            if !backward && self.find_in_other_tabs(re, backward, false)?.is_some() {
+                return Ok(true);
             }
         }
-        false
+        Ok(false)
     }
 
     /// 套用找到的匹配：選取並跳到可見（`from` 供回繞判定）
@@ -984,6 +995,7 @@ impl App {
         let (key, zh) = match e {
             SearchError::EmptyQuery => ("find.err_empty_query", "搜尋關鍵字不可為空"),
             SearchError::PatternTooLarge => ("find.err_too_large", "搜尋文字過長，無法建立比對式"),
+            SearchError::MatchLimit => ("find.err_match_limit", "正規表達式過於複雜，無法完成比對"),
             SearchError::InvalidRegex(_) => ("find.err_bad_regex", "無效的正規表達式"),
             SearchError::EmptyHexQuery => ("find.err_hex_empty", "搜尋內容不可為空"),
             SearchError::HexDigit(_) => ("find.err_hex_char", "無效的十六進位字元：{q}"),
@@ -1033,6 +1045,13 @@ impl App {
     /// its end: a not-found there only clears the yellow and reports in the
     /// status — it must NOT pop the not-found message box. The box is for the
     /// user's own presses (Next / Previous / Replace / Replace All).
+    /// Shows a search failure in the find window and the status bar.
+    fn report_search_error(&mut self, e: &SearchError) {
+        let msg = self.search_error_line(e);
+        self.find.info = Some(msg.clone());
+        self.set_status(msg);
+    }
+
     fn find_next_impl(&mut self, backward: bool, after_replace: bool) -> bool {
         if self.find.query.is_empty() {
             self.find.visible = true;
@@ -1137,7 +1156,11 @@ impl App {
                     }
                 };
                 return match self.find_next_in_selection(&re, (s0, e0), from, backward, wrap) {
-                    Some((m, wrapped)) => {
+                    Err(e) => {
+                        self.report_search_error(&e);
+                        false
+                    }
+                    Ok(Some((m, wrapped))) => {
                         self.select_found(m, backward, from);
                         if wrapped {
                             // The press wrapped inside the range: the user has now seen
@@ -1149,7 +1172,7 @@ impl App {
                         self.tab_mut().view.find_scope = self.selection_scope_bounds_readonly();
                         true
                     }
-                    None => {
+                    Ok(None) => {
                         self.find.info =
                             Some(self.t("find.not_found", "找不到符合的文字").to_string());
                         let q = short_query(&self.find.query);
@@ -1193,8 +1216,13 @@ impl App {
                     return false;
                 }
             };
-            if self.find_next_in_open_files(&re, backward, wrap) {
-                return true;
+            match self.find_next_in_open_files(&re, backward, wrap) {
+                Ok(true) => return true,
+                Ok(false) => {}
+                Err(e) => {
+                    self.report_search_error(&e);
+                    return false;
+                }
             }
             self.find.info = Some(self.t("find.not_found", "找不到符合的文字").to_string());
             let q = short_query(&self.find.query);
@@ -1222,8 +1250,11 @@ impl App {
                     .map(|(s, e)| (joined.byte_to_pos(s), joined.byte_to_pos(e)))
             })
         } else {
-            match self.text_regex() {
-                Ok(re) => search::find_in_lines(&self.doc().editor, &re, from, backward, wrap),
+            match self
+                .text_regex()
+                .and_then(|re| search::find_in_lines(&self.doc().editor, &re, from, backward, wrap))
+            {
+                Ok(found) => found,
                 Err(e) => {
                     let msg = self.search_error_line(&e);
                     self.find.info = Some(msg.clone());
@@ -1361,13 +1392,22 @@ impl App {
                                 _ => Some((key, search::JoinedText::new(&self.doc().editor.lines))),
                             };
                             if let Some((_, joined)) = &live.joined {
-                                live.spans = search::text_match_spans(&re, &joined.text);
-                                live.counts = search::spans_per_line(joined, &live.spans);
+                                match search::text_match_spans(&re, &joined.text) {
+                                    Ok(spans) => {
+                                        live.counts = search::spans_per_line(joined, &spans);
+                                        live.spans = spans;
+                                    }
+                                    Err(e) => live.error = Some(e),
+                                }
                             }
                         } else {
-                            live.counts =
-                                search::count_matches_per_line(&self.doc().editor.lines, &re);
+                            match search::count_matches_per_line(&self.doc().editor.lines, &re) {
+                                Ok(counts) => live.counts = counts,
+                                Err(e) => live.error = Some(e),
+                            }
                         }
+                        // A failed match leaves no counts and no regex: the error is cached
+                        // under the same key, so it is not retried every frame.
                         live.total = live.counts.iter().sum();
                         if live.total > 0 {
                             live.regex = Some(re);
@@ -1399,13 +1439,19 @@ impl App {
                 .map(|i| i + 1)
             } else {
                 let re = self.find.live.regex.clone();
-                search::selected_match_index(
+                match search::selected_match_index(
                     &self.doc().editor,
                     &self.find.live.counts,
                     re.as_ref(),
                     s,
                     e,
-                )
+                ) {
+                    Ok(current) => current,
+                    Err(e) => {
+                        self.find.live.error = Some(e);
+                        None
+                    }
+                }
             };
             self.find.live.current_key = Some(key);
             self.find.live.current = current;
@@ -1440,15 +1486,30 @@ impl App {
                 (Some((s0, e0)), Some(re)) => {
                     let lines = &self.doc().editor.lines;
                     let mut spans = Vec::new();
-                    for li in s0.line..=e0.line.min(lines.len().saturating_sub(1)) {
-                        for (a, b) in re.char_spans(&lines[li]) {
+                    let mut failed = None;
+                    'lines: for li in s0.line..=e0.line.min(lines.len().saturating_sub(1)) {
+                        let line_spans = match re.char_spans(&lines[li]) {
+                            Ok(line_spans) => line_spans,
+                            Err(e) => {
+                                failed = Some(e);
+                                break 'lines;
+                            }
+                        };
+                        for (a, b) in line_spans {
                             if (li, a) >= (s0.line, s0.col) && (li, b) <= (e0.line, e0.col) {
                                 spans.push((li, a, b));
                             }
                         }
                     }
-                    self.find.live.scope_total = Some(spans.len());
-                    self.find.live.scope_spans = spans;
+                    if let Some(e) = failed {
+                        // Unknown count: keep the range; the error shows in the window.
+                        self.find.live.error = Some(e);
+                        self.find.live.scope_total = None;
+                        self.find.live.scope_spans.clear();
+                    } else {
+                        self.find.live.scope_total = Some(spans.len());
+                        self.find.live.scope_spans = spans;
+                    }
                 }
                 (Some(_), None) => {
                     // No compiled regex. An empty or an invalid query cannot
@@ -1651,11 +1712,18 @@ impl App {
         } else {
             String::new()
         };
-        let new_text = if !selected.is_empty() {
-            re.replace_if_whole_match(&selected, &rep, &opts)
-        } else {
+        let new_text = if selected.is_empty() {
             None
+        } else {
+            match re.replace_if_whole_match(&selected, &rep, &opts) {
+                Ok(new_text) => new_text,
+                Err(e) => {
+                    self.report_search_error(&e);
+                    return;
+                }
+            }
         };
+        let doc = self.doc_mut();
         let mut scope_rearm: Option<(u64, u64, TextPosition, TextPosition)> = None;
         if let Some(new_text) = new_text {
             let hint = doc.selection_hint();
@@ -1765,6 +1833,8 @@ impl App {
                     continue;
                 }
                 let hint = doc.whole_hint();
+                // A failure leaves this document untouched; the tabs already replaced keep
+                // their changes, which their own undo reverts.
                 let c = if multiline {
                     doc.edit(EditKind::Other, hint, |ed| {
                         search::replace_all_multiline(ed, &re, &rep, &opts)
@@ -1774,6 +1844,25 @@ impl App {
                     doc.edit(EditKind::Other, hint, |ed| {
                         search::replace_all_lines(ed, &re, &rep, &opts, all)
                     })
+                };
+                let c = match c {
+                    Ok(c) => c,
+                    Err(e) => {
+                        let msg = format!(
+                            "{}{}{}",
+                            self.search_error_line(&e),
+                            self.t("find.err_sep", "："),
+                            self.tf(
+                                "find.replace_stopped",
+                                "已在 {q} 個檔案取代 {n} 處後停止",
+                                Some(total),
+                                Some(&files.to_string()),
+                            )
+                        );
+                        self.find.info = Some(msg.clone());
+                        self.set_status(msg);
+                        return;
+                    }
                 };
                 if c > 0 {
                     files += 1;
@@ -1802,16 +1891,22 @@ impl App {
             // whole, using insert_text to keep the bookmarks;
             // Re-select the remembered range first (simple and correct: keeps
             // the existing selected_text limits).
+            let before = doc.editor.selection;
             if let Some((s0, e0)) = sel_bounds {
                 doc.editor.select_range(s0, e0);
             }
             let text = doc.editor.selected_text();
-            let (new_text, n) = search::replace_in_text(&text, &re, &rep, &opts);
-            if n > 0 {
-                let hint = doc.selection_hint();
-                doc.edit(EditKind::Other, hint, |ed| ed.replace_selection(&new_text));
+            let replaced = search::replace_in_text(&text, &re, &rep, &opts);
+            match &replaced {
+                Ok((new_text, n)) if *n > 0 => {
+                    let hint = doc.selection_hint();
+                    doc.edit(EditKind::Other, hint, |ed| ed.replace_selection(new_text));
+                }
+                Ok(_) => {}
+                // A failure leaves the selection where the user had it.
+                Err(_) => doc.editor.selection = before,
             }
-            n
+            replaced.map(|(_, n)| n)
         } else {
             let hint = doc.whole_hint();
             let all = 0..doc.editor.lines.len();
@@ -1819,6 +1914,15 @@ impl App {
                 search::replace_all_lines(ed, &re, &rep, &opts, all)
             })
         };
+        // Nothing was replaced: the document is unchanged and no count is shown.
+        let count = match count {
+            Ok(count) => count,
+            Err(e) => {
+                self.report_search_error(&e);
+                return;
+            }
+        };
+        let doc = self.doc_mut();
         // After a Selection-scope replacement keep the remembered bounds: the
         // selection left behind is the resized block (Replace All rewrote the
         // whole remembered range), so the scope survives and stays yellow.
