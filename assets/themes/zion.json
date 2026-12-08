@@ -2,18 +2,38 @@
   "$schema": "../../docs/theme.schema.json",
   "name": "Zion",
   "light": {
-    "panel": [242, 242, 242],
-    "window": [252, 252, 252],
+    "panel_background": [242, 242, 242],
+    "window_background": [252, 252, 252],
     "text": [0, 0, 0],
-    "selection": [233, 237, 253],
-    "border": [214, 214, 214]
+    "selection_background": [233, 237, 253],
+    "border": [214, 214, 214],
+    "view_background": [255, 255, 255],
+    "view_background_alt": [252, 252, 252],
+    "control": [255, 255, 255],
+    "control_hover": [217, 217, 217],
+    "control_pressed": [179, 179, 179],
+    "focus_outline": [86, 94, 125],
+    "hover_outline": [0, 0, 0],
+    "text_dim": [110, 110, 110],
+    "warning": [112, 96, 0],
+    "danger": [128, 0, 0]
   },
   "dark": {
-    "panel": [26, 26, 26],
-    "window": [16, 16, 16],
+    "panel_background": [26, 26, 26],
+    "window_background": [16, 16, 16],
     "text": [255, 255, 255],
-    "selection": [12, 24, 40],
-    "border": [52, 52, 52]
+    "selection_background": [12, 24, 40],
+    "border": [52, 52, 52],
+    "view_background": [0, 0, 0],
+    "view_background_alt": [12, 12, 12],
+    "control": [0, 0, 0],
+    "control_hover": [38, 38, 38],
+    "control_pressed": [77, 77, 77],
+    "focus_outline": [133, 156, 186],
+    "hover_outline": [255, 255, 255],
+    "text_dim": [160, 160, 160],
+    "warning": [255, 212, 128],
+    "danger": [255, 128, 172]
   },
   "syntax": {
     "light": {

@@ -45,18 +45,32 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "panel",
-        "window",
+        "panel_background",
+        "window_background",
         "text",
-        "selection",
+        "selection_background",
         "border"
       ],
       "properties": {
-        "panel": { "$ref": "#/$defs/rgb" },
-        "window": { "$ref": "#/$defs/rgb" },
+        "panel_background": { "$ref": "#/$defs/rgb" },
+        "window_background": { "$ref": "#/$defs/rgb" },
         "text": { "$ref": "#/$defs/rgb" },
-        "selection": { "$ref": "#/$defs/rgb" },
-        "border": { "$ref": "#/$defs/rgb" }
+        "selection_background": { "$ref": "#/$defs/rgb" },
+        "border": { "$ref": "#/$defs/rgb" },
+        "view_background": { "$ref": "#/$defs/rgb" },
+        "view_background_alt": { "$ref": "#/$defs/rgb" },
+        "view_text": { "$ref": "#/$defs/rgb" },
+        "control": { "$ref": "#/$defs/rgb" },
+        "control_hover": { "$ref": "#/$defs/rgb" },
+        "control_pressed": { "$ref": "#/$defs/rgb" },
+        "control_text": { "$ref": "#/$defs/rgb" },
+        "focus_outline": { "$ref": "#/$defs/rgb" },
+        "hover_outline": { "$ref": "#/$defs/rgb" },
+        "text_dim": { "$ref": "#/$defs/rgb" },
+        "warning": { "$ref": "#/$defs/rgb" },
+        "danger": { "$ref": "#/$defs/rgb" },
+        "text_selected": { "$ref": "#/$defs/rgb" },
+        "link": { "$ref": "#/$defs/rgb" }
       }
     },
     "syntaxPalette": {

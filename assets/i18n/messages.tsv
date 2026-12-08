@@ -384,6 +384,26 @@ theme.window	Window background	窗口背景	ウィンドウの背景	창 배경	
 theme.text	Interface text	界面文字	UI テキスト	인터페이스 텍스트	Oberflächentext	Texto de la interfaz	Texte de l’interface	Testo dell’interfaccia	Texto da interface
 theme.selection	Selection background	选区背景	選択範囲の背景	선택 영역 배경	Auswahlhintergrund	Fondo de la selección	Arrière-plan de la sélection	Sfondo della selezione	Fundo da seleção
 theme.reset	Restore Default Colors	恢复默认颜色	既定の色に戻す	기본 색상 복원	Standardfarben wiederherstellen	Restaurar colores predeterminados	Rétablir les couleurs par défaut	Ripristina colori predefiniti	Repor cores predefinidas
+theme.use_plasma	Use the KDE Plasma color scheme	使用 KDE Plasma 配色方案	KDE Plasma の配色を使用	KDE Plasma 색 구성표 사용	KDE-Plasma-Farbschema verwenden	Usar el esquema de colores de KDE Plasma	Utiliser le jeu de couleurs de KDE Plasma	Usa lo schema di colori di KDE Plasma	Usar o esquema de cores do KDE Plasma
+theme.plasma_unavailable	The Plasma color scheme is currently unavailable.	目前无法读取 Plasma 配色方案。	現在 Plasma の配色を読み込めません。	현재 Plasma 색 구성표를 읽을 수 없습니다.	Das Plasma-Farbschema ist derzeit nicht verfügbar.	El esquema de colores de Plasma no está disponible.	Le jeu de couleurs de Plasma est indisponible.	Lo schema di colori di Plasma non è disponibile.	O esquema de cores do Plasma está indisponível.
+theme.surfaces	Backgrounds and borders	背景与边框	背景と枠線	배경 및 테두리	Hintergründe und Rahmen	Fondos y bordes	Arrière-plans et bordures	Sfondi e bordi	Fundos e bordas
+theme.controls	Control states	控件状态	コントロールの状態	컨트롤 상태	Steuerelementzustände	Estados de los controles	États des contrôles	Stati dei controlli	Estados dos controles
+theme.foregrounds	Text and selection	文本与选区	テキストと選択範囲	텍스트 및 선택 영역	Text und Auswahl	Texto y selección	Texte et sélection	Testo e selezione	Texto e seleção
+theme.status_colors	Status colors	状态颜色	状態の色	상태 색상	Statusfarben	Colores de estado	Couleurs d’état	Colori di stato	Cores de estado
+theme.view	View background	视图背景	ビューの背景	보기 배경	Ansichtshintergrund	Fondo de la vista	Arrière-plan de la vue	Sfondo della vista	Fundo da visualização
+theme.view_alt	Alternate background	交替背景	交互の背景	교대 배경	Alternierender Hintergrund	Fondo alterno	Arrière-plan alterné	Sfondo alternato	Fundo alternado
+theme.control	Button background	按钮背景	ボタンの背景	버튼 배경	Schaltflächenhintergrund	Fondo del botón	Arrière-plan du bouton	Sfondo del pulsante	Fundo do botão
+theme.control_hover	Hovered button background	按钮悬停背景	ホバー時のボタン背景	가리킨 버튼 배경	Schaltflächenhintergrund bei Mausberührung	Fondo del botón al pasar el puntero	Arrière-plan du bouton survolé	Sfondo del pulsante al passaggio del puntatore	Fundo do botão sob o ponteiro
+theme.control_pressed	Pressed button background	按钮按下背景	押したボタンの背景	눌린 버튼 배경	Hintergrund gedrückter Schaltflächen	Fondo del botón pulsado	Arrière-plan du bouton enfoncé	Sfondo del pulsante premuto	Fundo do botão pressionado
+theme.focus_outline	Keyboard focus outline	键盘焦点边框	キーボードフォーカスの枠線	키보드 포커스 테두리	Tastaturfokusrahmen	Contorno del foco del teclado	Contour du focus clavier	Contorno del focus da tastiera	Contorno do foco do teclado
+theme.hover_outline	Hover outline	悬停边框	ホバー時の枠線	가리킬 때의 테두리	Rahmen bei Mausberührung	Contorno al pasar el puntero	Contour au survol	Contorno al passaggio del puntatore	Contorno sob o ponteiro
+theme.text_selected	Selected text in controls	控件中的选中文本	コントロール内の選択テキスト	컨트롤에서 선택된 텍스트	Ausgewählter Text in Steuerelementen	Texto seleccionado en controles	Texte sélectionné dans les contrôles	Testo selezionato nei controlli	Texto selecionado nos controles
+theme.view_text	View text	视图文本	ビューのテキスト	보기 텍스트	Ansichtstext	Texto de la vista	Texte de la vue	Testo della vista	Texto da visualização
+theme.control_text	Button text	按钮文本	ボタンのテキスト	버튼 텍스트	Schaltflächentext	Texto del botón	Texte du bouton	Testo del pulsante	Texto do botão
+theme.text_dim	Secondary text	次要文本	補助テキスト	보조 텍스트	Sekundärer Text	Texto secundario	Texte secondaire	Testo secondario	Texto secundário
+theme.link	Link text	链接文本	リンクのテキスト	링크 텍스트	Linktext	Texto del enlace	Texte du lien	Testo del collegamento	Texto do link
+theme.warning	Warning text	警告文本	警告テキスト	경고 텍스트	Warntext	Texto de advertencia	Texte d’avertissement	Testo di avviso	Texto de aviso
+theme.danger	Error text	错误文本	エラーテキスト	오류 텍스트	Fehlertext	Texto de error	Texte d’erreur	Testo di errore	Texto de erro
 opt.ui_font_size	Interface font size:	界面字体大小：	UI フォントサイズ：	인터페이스 글꼴 크기:	Oberflächenschriftgröße:	Tamaño de fuente de la interfaz:	Taille de police de l’interface :	Dimensione carattere dell’interfaccia:	Tamanho de letra da interface:
 opt.editor_font_size	Editor font size:	编辑区字体大小：	編集フォントサイズ：	편집기 글꼴 크기:	Editor-Schriftgröße:	Tamaño de fuente del editor:	Taille de police de l’éditeur :	Dimensione carattere dell’editor:	Tamanho de letra do editor:
 opt.reset_ui_font_size	Reset interface font size	重置界面字体大小	UI フォントサイズをリセット	인터페이스 글꼴 크기 초기화	Oberflächenschriftgröße zurücksetzen	Restablecer tamaño de fuente de la interfaz	Réinitialiser la taille de police de l’interface	Ripristina dimensione carattere dell’interfaccia	Repor tamanho de letra da interface

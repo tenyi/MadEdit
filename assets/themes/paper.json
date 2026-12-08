@@ -2,17 +2,17 @@
   "$schema": "../../docs/theme.schema.json",
   "name": "Paper",
   "light": {
-    "panel": [232, 224, 208],
-    "window": [243, 236, 221],
+    "panel_background": [232, 224, 208],
+    "window_background": [243, 236, 221],
     "text": [58, 49, 37],
-    "selection": [235, 213, 196],
+    "selection_background": [235, 213, 196],
     "border": [216, 205, 184]
   },
   "dark": {
-    "panel": [34, 28, 23],
-    "window": [42, 35, 29],
+    "panel_background": [34, 28, 23],
+    "window_background": [42, 35, 29],
     "text": [234, 223, 207],
-    "selection": [74, 56, 38],
+    "selection_background": [74, 56, 38],
     "border": [61, 51, 42]
   },
   "syntax": {

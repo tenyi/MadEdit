@@ -19,9 +19,9 @@ dirs = "7"
 # 開啟檔案時自動判斷 Big5、GBK、Shift_JIS 等非 UTF-8 編碼（UTF-8/UTF-16 由 encoding_rs 處理）
 chardetng = "0.1.17"
 eframe = "0.37.0"
-# Only to turn on egui's bundled monochrome emoji fonts (about 1 MB): without them,
-# 🔒 on read-only tabs and the Markdown code-block copy button draw as empty boxes.
-egui = { version = "0.37.0", default-features = false, features = ["monochrome_emoji_fonts"] }
+# Keep monochrome emoji glyphs for the lock and copy icons. The widget-style API
+# keeps button and field foregrounds separate from ordinary interface text.
+egui = { version = "0.37.0", default-features = false, features = ["experimental", "monochrome_emoji_fonts"] }
 egui_commonmark = { version = "0.26", default-features = false, features = ["pulldown_cmark", "svg", "load-images"] }
 egui_extras = { version = "0.37", default-features = false, features = ["svg", "gif"] }
 # Retained, disabled: remote HTTP image fetching. The Markdown preview stays fully offline;

@@ -177,6 +177,8 @@ pub struct App {
     /// 已套用的（編輯區字型、介面字型）設定值
     font_applied: Option<(String, String)>,
     theme_applied: Option<ThemeStyle>,
+    plasma_palette: Option<(bool, ThemeColors)>,
+    plasma_checked: Option<std::time::Instant>,
     /// The editor font was replaced this frame; checked next frame, once the fonts are active.
     fonts_changed: bool,
     /// The editor family (not just the interface font) changed with `fonts_changed`.
@@ -307,6 +309,8 @@ impl App {
             fonts: FontManager::new(),
             font_applied: None,
             theme_applied: None,
+            plasma_palette: None,
+            plasma_checked: None,
             fonts_changed: false,
             editor_font_changed: false,
             widths: CharWidths::default(),
@@ -1013,6 +1017,11 @@ impl App {
     }
 
     fn appearance_palette(&self, dark: bool) -> ThemeColors {
+        if let Some((appearance, colors)) = self.active_plasma_palette()
+            && dark == appearance
+        {
+            return colors;
+        }
         if !matches!(self.dialog, Some(Dialog::Options(_))) {
             return self.settings.theme_colors(dark);
         }
@@ -1041,8 +1050,28 @@ impl App {
         *self.appearance_value(|s| &s.font_size)
     }
 
-    /// Light or dark as previewed in the Theme Editor, else the (draft) Interface theme.
+    fn active_plasma_palette(&self) -> Option<(bool, ThemeColors)> {
+        if *self.appearance_value(|s| &s.use_plasma_colors) {
+            self.plasma_palette
+        } else {
+            None
+        }
+    }
+
+    fn plasma_colors_available(&self) -> bool {
+        self.plasma_palette.is_some()
+            || crate::core::theme::plasma_config().is_some_and(|path| path.is_file())
+    }
+
+    /// The live Plasma appearance, the Theme Editor preview, or the saved interface choice.
     fn appearance_choice(&self) -> ThemeChoice {
+        if let Some((dark, _)) = self.active_plasma_palette() {
+            return if dark {
+                ThemeChoice::Dark
+            } else {
+                ThemeChoice::Light
+            };
+        }
         if let Some(Dialog::Options(options)) = &self.dialog
             && let Some(dark) = options.previewed_appearance()
         {
@@ -1056,6 +1085,24 @@ impl App {
     }
 
     pub fn apply_theme(&mut self, ctx: &egui::Context) {
+        if cfg!(target_os = "linux") && !cfg!(test) {
+            if *self.appearance_value(|s| &s.use_plasma_colors) {
+                let interval = std::time::Duration::from_secs(2);
+                if self
+                    .plasma_checked
+                    .is_none_or(|last| last.elapsed() >= interval)
+                {
+                    self.plasma_palette = crate::core::theme::read_plasma();
+                    self.plasma_checked = Some(std::time::Instant::now());
+                }
+                if let Some(last) = self.plasma_checked {
+                    ctx.request_repaint_after(interval.saturating_sub(last.elapsed()));
+                }
+            } else {
+                self.plasma_checked = None;
+                self.plasma_palette = None;
+            }
+        }
         let theme = ThemeStyle {
             choice: self.appearance_choice(),
             font_size: self.appearance_value(|s| &s.ui_font_size).clamp(10.0, 18.0),
@@ -2074,6 +2121,7 @@ pub(super) fn preview_for(choice: ThemeChoice) -> Option<bool> {
 
 fn install_style(ctx: &egui::Context, theme: &ThemeStyle) {
     let size = theme.font_size;
+    form::install_theme_colors(ctx, theme.light, theme.dark);
     ctx.all_styles_mut(|style| {
         style.text_styles = egui::style::default_text_styles();
         for font in style.text_styles.values_mut() {
@@ -2127,22 +2175,11 @@ fn apply_theme_colors(visuals: &mut egui::Visuals, colors: &ThemeColors) {
     let rgb = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
     visuals.panel_fill = colors.panel.map(rgb).unwrap_or(defaults.panel_fill);
     visuals.window_fill = colors.window.map(rgb).unwrap_or(defaults.window_fill);
-    // The preset's text color goes on ordinary widget text only. `override_text_color` would
-    // also replace the light text of selected items (Options sidebar, segmented controls) and
-    // leave it dark on the blue accent with light presets.
     visuals.override_text_color = None;
-    for (widget, default) in [
-        (
-            &mut visuals.widgets.noninteractive,
-            defaults.widgets.noninteractive,
-        ),
-        (&mut visuals.widgets.inactive, defaults.widgets.inactive),
-        (&mut visuals.widgets.hovered, defaults.widgets.hovered),
-        (&mut visuals.widgets.active, defaults.widgets.active),
-        (&mut visuals.widgets.open, defaults.widgets.open),
-    ] {
-        widget.fg_stroke.color = colors.text.map(rgb).unwrap_or(default.fg_stroke.color);
-    }
+    visuals.widgets.noninteractive.fg_stroke.color = colors
+        .text
+        .map(rgb)
+        .unwrap_or(defaults.widgets.noninteractive.fg_stroke.color);
     visuals.window_stroke.color = colors
         .border
         .map(rgb)
@@ -2171,7 +2208,56 @@ fn apply_theme_colors(visuals: &mut egui::Visuals, colors: &ThemeColors) {
         visuals.selection.bg_fill = Color32::from_rgb(160, 200, 255);
         visuals.selection.stroke.color = Color32::from_rgb(12, 52, 120);
         visuals.hyperlink_color = Color32::from_rgb(16, 90, 180);
+        visuals.text_edit_bg_color = defaults.text_edit_bg_color;
     }
+    visuals.extreme_bg_color = colors
+        .view_background
+        .map(rgb)
+        .unwrap_or(defaults.extreme_bg_color);
+    visuals.text_edit_bg_color = colors
+        .view_background
+        .map(rgb)
+        .or(visuals.text_edit_bg_color);
+    visuals.faint_bg_color = colors
+        .view_background_alt
+        .map(rgb)
+        .unwrap_or(defaults.faint_bg_color);
+    visuals.weak_text_color = colors.text_dim.map(rgb).or(defaults.weak_text_color);
+    for (widget, default, fill, outline) in [
+        (
+            &mut visuals.widgets.inactive,
+            defaults.widgets.inactive,
+            colors.control,
+            None,
+        ),
+        (
+            &mut visuals.widgets.hovered,
+            defaults.widgets.hovered,
+            colors.control_hover,
+            colors.hover_outline,
+        ),
+        (
+            &mut visuals.widgets.active,
+            defaults.widgets.active,
+            colors.control_pressed,
+            colors.focus_outline,
+        ),
+        (
+            &mut visuals.widgets.open,
+            defaults.widgets.open,
+            colors.control_hover,
+            None,
+        ),
+    ] {
+        widget.fg_stroke.color = colors.text.map(rgb).unwrap_or(default.fg_stroke.color);
+        widget.bg_fill = fill.map(rgb).unwrap_or(default.bg_fill);
+        widget.weak_bg_fill = fill.map(rgb).unwrap_or(default.weak_bg_fill);
+        widget.bg_stroke.color = outline.map(rgb).unwrap_or(default.bg_stroke.color);
+    }
+    visuals.text_cursor.stroke.color = colors
+        .focus_outline
+        .map(rgb)
+        .unwrap_or(defaults.text_cursor.stroke.color);
     if let Some([r, g, b]) = colors.selection {
         visuals.selection.bg_fill = Color32::from_rgb(r, g, b);
         visuals.selection.stroke.color = if icons::luminance(r, g, b) > 0.179 {
@@ -2179,6 +2265,18 @@ fn apply_theme_colors(visuals: &mut egui::Visuals, colors: &ThemeColors) {
         } else {
             Color32::WHITE
         };
+    }
+    if let Some(color) = colors.text_selected {
+        visuals.selection.stroke.color = rgb(color);
+    }
+    if let Some(color) = colors.link {
+        visuals.hyperlink_color = rgb(color);
+    }
+    if let Some(color) = colors.warning {
+        visuals.warn_fg_color = rgb(color);
+    }
+    if let Some(color) = colors.danger {
+        visuals.error_fg_color = rgb(color);
     }
 }
 

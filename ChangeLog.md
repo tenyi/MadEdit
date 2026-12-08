@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- The theme editor can follow the KDE Plasma color scheme and its light or dark appearance. Custom presets and overrides are available again when following is turned off.
+- Interface palettes expose separate view and button backgrounds and text, focus and hover outlines, selected text in controls, and link and status colors. All bundled presets use the updated background keys, and saved themes using the earlier keys still load.
+
+### 繁體中文
+
+#### 新增
+
+- 主題編輯器可跟隨 KDE Plasma 的色彩配置與深淺外觀。關閉後會恢復原先的預設配色與自訂顏色。
+- 介面配色可分別調整檢視與按鈕的背景及文字、焦點與滑鼠停留外框、控制項的選取文字，以及連結與狀態顏色。所有內建主題已採用新版背景鍵，仍可讀取使用舊版鍵的主題設定。
+
 ## [0.6.12] - 2026-12-03
 
 ### Added

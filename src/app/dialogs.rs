@@ -159,6 +159,26 @@ fn hint(ui: &mut egui::Ui, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).weak()).wrap());
 }
 
+fn theme_color_section<const N: usize>(
+    ui: &mut egui::Ui,
+    title: &str,
+    rows: [(&str, &mut Option<[u8; 3]>, egui::Color32); N],
+) {
+    form::section(ui, title, |s| {
+        for (label, value, default) in rows {
+            s.row(label, |ui| {
+                let [r, g, b, _] = default.to_array();
+                let mut rgb = value.unwrap_or([r, g, b]);
+                let response = ui.color_edit_button_srgb(&mut rgb);
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+                if response.on_hover_text(label).changed() {
+                    *value = (rgb != [r, g, b]).then_some(rgb);
+                }
+            });
+        }
+    });
+}
+
 /// 選項對話框的狀態
 #[derive(Default)]
 pub struct OptionsState {
@@ -2190,9 +2210,23 @@ impl App {
             (true, self.t("opt.theme_dark", "深色")),
         ];
         let mut reset = false;
+        let mut following = draft.use_plasma_colors && self.plasma_palette.is_some();
         form::section(ui, self.t("opt.sec.appearance", "外觀"), |s| {
+            if self.plasma_colors_available() || draft.use_plasma_colors {
+                let label = self.t("theme.use_plasma", "使用 KDE Plasma 色彩配置");
+                s.row(label, |ui| {
+                    form::switch(ui, &mut draft.use_plasma_colors, label);
+                });
+                following = draft.use_plasma_colors && self.plasma_palette.is_some();
+                if draft.use_plasma_colors && !following {
+                    s.note(self.t("theme.plasma_unavailable", "目前無法讀取 Plasma 色彩配置。"));
+                }
+            }
             let preset_label = self.t("theme.preset", "預設配色");
             s.row(preset_label, |ui| {
+                if following {
+                    ui.disable();
+                }
                 let current = draft.preset();
                 let default = self.t("theme.default_preset", "MadEdit 預設");
                 let width = (ui.available_width() * 0.6).min(200.0);
@@ -2220,12 +2254,18 @@ impl App {
             });
             // A settings row centers the label and both controls vertically.
             s.row(self.t("md.preview_title", "預覽"), |ui| {
+                if following {
+                    ui.disable();
+                }
                 reset = ui.button(self.t("theme.reset", "還原預設色彩")).clicked();
                 form::segmented(ui, dark, &choices);
             });
         });
         if reset {
             draft.select_preset("");
+        }
+        if following {
+            return;
         }
         let preset = draft.preset();
         let syntax = preset.map_or("", |preset| preset.name.as_str());
@@ -2243,8 +2283,10 @@ impl App {
             egui::Visuals::light()
         };
         super::apply_theme_colors(&mut defaults, &base);
-        form::section(ui, self.t("opt.theme_editor", "主題編輯器"), |s| {
-            for (label, value, default) in [
+        theme_color_section(
+            ui,
+            self.t("theme.surfaces", "背景與邊框"),
+            [
                 (
                     self.t("theme.panel", "面板背景"),
                     &mut colors.panel,
@@ -2256,9 +2298,82 @@ impl App {
                     defaults.window_fill,
                 ),
                 (
+                    self.t("theme.view", "檢視背景"),
+                    &mut colors.view_background,
+                    defaults.text_edit_bg_color(),
+                ),
+                (
+                    self.t("theme.view_alt", "交替背景"),
+                    &mut colors.view_background_alt,
+                    defaults.faint_bg_color,
+                ),
+                (
+                    self.t("theme.border", "邊框"),
+                    &mut colors.border,
+                    defaults.window_stroke.color,
+                ),
+            ],
+        );
+        theme_color_section(
+            ui,
+            self.t("theme.controls", "控制項狀態"),
+            [
+                (
+                    self.t("theme.control", "按鈕背景"),
+                    &mut colors.control,
+                    defaults.widgets.inactive.weak_bg_fill,
+                ),
+                (
+                    self.t("theme.control_hover", "按鈕停留背景"),
+                    &mut colors.control_hover,
+                    defaults.widgets.hovered.weak_bg_fill,
+                ),
+                (
+                    self.t("theme.control_pressed", "按鈕按下背景"),
+                    &mut colors.control_pressed,
+                    defaults.widgets.active.weak_bg_fill,
+                ),
+                (
+                    self.t("theme.focus_outline", "鍵盤焦點外框"),
+                    &mut colors.focus_outline,
+                    defaults.widgets.active.bg_stroke.color,
+                ),
+                (
+                    self.t("theme.hover_outline", "滑鼠停留外框"),
+                    &mut colors.hover_outline,
+                    defaults.widgets.hovered.bg_stroke.color,
+                ),
+            ],
+        );
+        theme_color_section(
+            ui,
+            self.t("theme.foregrounds", "文字與選取"),
+            [
+                (
                     self.t("theme.text", "介面文字"),
                     &mut colors.text,
                     defaults.text_color(),
+                ),
+                (
+                    self.t("theme.view_text", "檢視文字"),
+                    &mut colors.view_text,
+                    base.view_text.map_or_else(
+                        || defaults.text_color(),
+                        |[r, g, b]| egui::Color32::from_rgb(r, g, b),
+                    ),
+                ),
+                (
+                    self.t("theme.control_text", "按鈕文字"),
+                    &mut colors.control_text,
+                    base.control_text
+                        .map_or(defaults.widgets.inactive.fg_stroke.color, |[r, g, b]| {
+                            egui::Color32::from_rgb(r, g, b)
+                        }),
+                ),
+                (
+                    self.t("theme.text_dim", "次要文字"),
+                    &mut colors.text_dim,
+                    defaults.weak_text_color(),
                 ),
                 (
                     self.t("theme.selection", "選取背景"),
@@ -2266,23 +2381,33 @@ impl App {
                     defaults.selection.bg_fill,
                 ),
                 (
-                    self.t("theme.border", "邊框"),
-                    &mut colors.border,
-                    defaults.window_stroke.color,
+                    self.t("theme.text_selected", "控制項的選取文字"),
+                    &mut colors.text_selected,
+                    defaults.selection.stroke.color,
                 ),
-            ] {
-                s.row(label, |ui| {
-                    let [r, g, b, _] = default.to_array();
-                    let mut rgb = value.unwrap_or([r, g, b]);
-                    let response = ui.color_edit_button_srgb(&mut rgb);
-                    response
-                        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-                    if response.on_hover_text(label).changed() {
-                        *value = (rgb != [r, g, b]).then_some(rgb);
-                    }
-                });
-            }
-        });
+                (
+                    self.t("theme.link", "連結文字"),
+                    &mut colors.link,
+                    defaults.hyperlink_color,
+                ),
+            ],
+        );
+        theme_color_section(
+            ui,
+            self.t("theme.status_colors", "狀態顏色"),
+            [
+                (
+                    self.t("theme.warning", "警告文字"),
+                    &mut colors.warning,
+                    defaults.warn_fg_color,
+                ),
+                (
+                    self.t("theme.danger", "錯誤文字"),
+                    &mut colors.danger,
+                    defaults.error_fg_color,
+                ),
+            ],
+        );
         super::apply_theme_colors(&mut defaults, &base.with_overrides(*colors));
         ui.add_space(form::SECTION_GAP);
         let editor = syntax::theme_colors(syntax, *dark);
@@ -2367,6 +2492,7 @@ impl App {
             }
             follow_live!(
                 theme,
+                use_plasma_colors,
                 ui_language,
                 font_family,
                 ui_font_family,

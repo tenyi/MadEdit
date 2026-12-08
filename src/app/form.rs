@@ -6,10 +6,96 @@
 use eframe::egui::{
     self, Align, Color32, Layout, Response, RichText, Role, Sense, TextStyle, TextWrapMode, Ui,
     WidgetInfo, WidgetText,
+    class::HasClasses,
+    theme::{DefaultStyle, StyleProvider},
+    widget_style::{ButtonStyle, StyleArgs, TextEditStyle, WidgetState},
 };
 
 /// Accent colour shared with the dialogs' primary buttons.
 pub const ACCENT: Color32 = Color32::from_rgb(37, 99, 235);
+
+/// Colors used by MadEdit's custom widgets and text fields.
+#[derive(Clone, Copy, Default)]
+struct SurfaceColors {
+    view_text: Option<Color32>,
+    control_text: Option<Color32>,
+    focus_outline: Option<Color32>,
+}
+
+const SURFACE_COLORS: &str = "madedit-theme-surface-colors";
+
+pub(super) fn install_theme_colors(
+    ctx: &egui::Context,
+    light: crate::core::settings::ThemeColors,
+    dark: crate::core::settings::ThemeColors,
+) {
+    let colors = [light, dark].map(|palette| {
+        let rgb = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
+        SurfaceColors {
+            view_text: palette.view_text.map(rgb),
+            control_text: palette.control_text.map(rgb),
+            focus_outline: palette.focus_outline.map(rgb),
+        }
+    });
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique(SURFACE_COLORS), colors));
+    ctx.replace_widget_theme::<ButtonStyle>(SurfaceStyle(colors));
+    ctx.replace_widget_theme::<TextEditStyle>(SurfaceStyle(colors));
+}
+
+fn surface_colors(ui: &Ui) -> SurfaceColors {
+    ui.ctx()
+        .data(|data| data.get_temp::<[SurfaceColors; 2]>(egui::Id::unique(SURFACE_COLORS)))
+        .map_or_else(SurfaceColors::default, |colors| {
+            colors[usize::from(ui.visuals().dark_mode)]
+        })
+}
+
+pub(super) fn view_text(ui: &Ui) -> Option<Color32> {
+    surface_colors(ui).view_text
+}
+
+/// Keep the stock widget layout and use a surface foreground only for the widget drawn on it.
+#[derive(Clone, Copy)]
+struct SurfaceStyle([SurfaceColors; 2]);
+
+impl StyleProvider<ButtonStyle> for SurfaceStyle {
+    fn style(&mut self, args: &StyleArgs<'_>) -> ButtonStyle {
+        let mut button: ButtonStyle = DefaultStyle.style(args);
+        let colors = self.0[usize::from(args.style.visuals.dark_mode)];
+        if button.atom_layout.frame.fill != Color32::TRANSPARENT
+            && args.style.visuals.override_text_color.is_none()
+            && !args.classes.has_class(&egui::Button::CLASS_SELECTED)
+            && let Some(text) = colors.control_text
+        {
+            button.atom_layout.text_style.color = text;
+            if args
+                .classes
+                .has_class(&egui::Button::CLASS_IMAGE_TINT_FOLLOWS_TEXT_COLOR)
+            {
+                button.atom_layout.image_tint = text;
+            }
+        }
+        button
+    }
+}
+
+impl StyleProvider<TextEditStyle> for SurfaceStyle {
+    fn style(&mut self, args: &StyleArgs<'_>) -> TextEditStyle {
+        let mut field: TextEditStyle = DefaultStyle.style(args);
+        let colors = self.0[usize::from(args.style.visuals.dark_mode)];
+        if !args.classes.has_class(&egui::TextEdit::CLASS_READ_ONLY) {
+            if let Some(text) = colors.view_text {
+                field.atom_layout.text_style.color = text;
+            }
+            if args.state == WidgetState::Active
+                && let Some(focus) = colors.focus_outline
+            {
+                field.atom_layout.frame.stroke.color = focus;
+            }
+        }
+        field
+    }
+}
 
 /// Height of one row: switches, combo boxes and number fields all fit with room to spare.
 const ROW_HEIGHT: f32 = 30.0;
@@ -150,7 +236,12 @@ pub const NUMBER_WIDTH: f32 = 64.0;
 pub fn number_field(ui: &mut Ui, value: egui::DragValue<'_>) -> Response {
     ui.scope(|ui| {
         let fill = ui.visuals().text_edit_bg_color();
-        let widgets = &mut ui.visuals_mut().widgets;
+        let text = view_text(ui);
+        let visuals = ui.visuals_mut();
+        if let Some(text) = text {
+            visuals.override_text_color = Some(text);
+        }
+        let widgets = &mut visuals.widgets;
         for state in [
             &mut widgets.inactive,
             &mut widgets.hovered,
@@ -656,6 +747,7 @@ pub fn switch_label(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
 /// Outline for a custom widget that has keyboard focus, so Tab never lands on an invisible stop.
 fn focus_ring(ui: &Ui, response: &Response, rect: egui::Rect, radius: f32, color: Color32) {
     if response.has_focus() {
+        let color = surface_colors(ui).focus_outline.unwrap_or(color);
         ui.painter().rect_stroke(
             rect.expand(2.0),
             radius + 2.0,
@@ -1137,5 +1229,45 @@ mod tests {
             Some(false),
             "the last event wins"
         );
+    }
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::*;
+    use crate::core::settings::ThemeColors;
+    use egui::class::Classes;
+
+    #[test]
+    fn theme_widget_foregrounds_follow_their_own_surfaces() {
+        let ctx = egui::Context::default();
+        ctx.set_theme(egui::Theme::Dark);
+        let palette = ThemeColors {
+            text: Some([252; 3]),
+            control: Some([230; 3]),
+            control_text: Some([55, 58, 62]),
+            view_background: Some([255; 3]),
+            view_text: Some([27, 30, 33]),
+            ..Default::default()
+        };
+        install_theme_colors(&ctx, ThemeColors::default(), palette);
+        ctx.style_mut_of(egui::Theme::Dark, |style| {
+            super::super::apply_theme_colors(&mut style.visuals, &palette);
+        });
+        let mut input = String::from("input");
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let button: ButtonStyle = ui.widget_style(ui.unique_id(), &Classes::default());
+            assert_eq!(
+                button.atom_layout.text_style.color,
+                Color32::from_rgb(55, 58, 62)
+            );
+            let field = egui::TextEdit::singleline(&mut input).show(ui);
+            assert_eq!(
+                field.galley.job.sections[0].format.color,
+                Color32::from_rgb(27, 30, 33)
+            );
+            assert_eq!(ui.visuals().strong_text_color(), Color32::from_gray(252));
+        });
+        output.textures_delta.clear();
     }
 }

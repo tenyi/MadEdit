@@ -2,17 +2,17 @@
   "$schema": "../../docs/theme.schema.json",
   "name": "Eldritch Cthulhu",
   "light": {
-    "panel": [226, 230, 232],
-    "window": [240, 243, 244],
+    "panel_background": [226, 230, 232],
+    "window_background": [240, 243, 244],
     "text": [30, 32, 41],
-    "selection": [243, 205, 229],
+    "selection_background": [243, 205, 229],
     "border": [226, 230, 232]
   },
   "dark": {
-    "panel": [50, 52, 73],
-    "window": [33, 35, 55],
+    "panel_background": [50, 52, 73],
+    "window_background": [33, 35, 55],
     "text": [235, 250, 250],
-    "selection": [39, 87, 80],
+    "selection_background": [39, 87, 80],
     "border": [50, 52, 73]
   },
   "syntax": {

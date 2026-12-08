@@ -2,17 +2,17 @@
   "$schema": "../../docs/theme.schema.json",
   "name": "Catppuccin Mocha",
   "light": {
-    "panel": [230, 233, 239],
-    "window": [239, 241, 245],
+    "panel_background": [230, 233, 239],
+    "window_background": [239, 241, 245],
     "text": [76, 79, 105],
-    "selection": [208, 215, 247],
+    "selection_background": [208, 215, 247],
     "border": [188, 192, 204]
   },
   "dark": {
-    "panel": [30, 30, 46],
-    "window": [30, 30, 46],
+    "panel_background": [30, 30, 46],
+    "window_background": [30, 30, 46],
     "text": [205, 214, 244],
-    "selection": [84, 71, 92],
+    "selection_background": [84, 71, 92],
     "border": [49, 50, 68]
   },
   "syntax": {

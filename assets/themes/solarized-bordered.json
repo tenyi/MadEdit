@@ -2,17 +2,17 @@
   "$schema": "../../docs/theme.schema.json",
   "name": "Solarized Bordered",
   "light": {
-    "panel": [238, 232, 213],
-    "window": [253, 246, 227],
+    "panel_background": [238, 232, 213],
+    "window_background": [253, 246, 227],
     "text": [88, 110, 117],
-    "selection": [199, 219, 223],
+    "selection_background": [199, 219, 223],
     "border": [221, 216, 199]
   },
   "dark": {
-    "panel": [7, 54, 66],
-    "window": [0, 43, 54],
+    "panel_background": [7, 54, 66],
+    "window_background": [0, 43, 54],
     "text": [147, 161, 161],
-    "selection": [10, 67, 93],
+    "selection_background": [10, 67, 93],
     "border": [32, 79, 95]
   },
   "syntax": {

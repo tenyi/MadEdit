@@ -297,7 +297,7 @@ pub fn show(
     // 繪製
     let visuals = ui.visuals().clone();
     let bg = visuals.extreme_bg_color;
-    let fg = visuals.text_color();
+    let fg = super::form::view_text(ui).unwrap_or_else(|| visuals.text_color());
     let faint = fg.gamma_multiply(0.5);
     let sel_color = visuals.selection.bg_fill.gamma_multiply(0.6);
     let painter = ui.painter_at(full);

@@ -280,11 +280,56 @@ impl Default for ExplorerOptions {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ThemeColors {
+    #[serde(
+        rename = "panel_background",
+        alias = "panel",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub panel: Option<[u8; 3]>,
+    #[serde(
+        rename = "window_background",
+        alias = "window",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub window: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<[u8; 3]>,
+    #[serde(
+        rename = "selection_background",
+        alias = "selection",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub selection: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub border: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view_background: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view_background_alt: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view_text: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub control: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub control_hover: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub control_pressed: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub control_text: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub focus_outline: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hover_outline: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_selected: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_dim: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub danger: Option<[u8; 3]>,
 }
 
 impl ThemeColors {
@@ -295,7 +340,32 @@ impl ThemeColors {
             text: overrides.text.or(self.text),
             selection: overrides.selection.or(self.selection),
             border: overrides.border.or(self.border),
+            view_background: overrides.view_background.or(self.view_background),
+            view_background_alt: overrides.view_background_alt.or(self.view_background_alt),
+            view_text: overrides.view_text.or(self.view_text),
+            control: overrides.control.or(self.control),
+            control_hover: overrides.control_hover.or(self.control_hover),
+            control_pressed: overrides.control_pressed.or(self.control_pressed),
+            control_text: overrides.control_text.or(self.control_text),
+            focus_outline: overrides.focus_outline.or(self.focus_outline),
+            hover_outline: overrides.hover_outline.or(self.hover_outline),
+            text_selected: overrides.text_selected.or(self.text_selected),
+            text_dim: overrides.text_dim.or(self.text_dim),
+            link: overrides.link.or(self.link),
+            warning: overrides.warning.or(self.warning),
+            danger: overrides.danger.or(self.danger),
         }
+    }
+
+    /// The full interface palette stored before independent theme overrides.
+    fn legacy_palette(self) -> [Option<[u8; 3]>; 5] {
+        [
+            self.panel,
+            self.window,
+            self.text,
+            self.selection,
+            self.border,
+        ]
     }
 
     fn without_defaults(self, base: Self) -> Self {
@@ -307,6 +377,38 @@ impl ThemeColors {
                 .selection
                 .filter(|&color| Some(color) != base.selection),
             border: self.border.filter(|&color| Some(color) != base.border),
+            view_background: self
+                .view_background
+                .filter(|&color| Some(color) != base.view_background),
+            view_background_alt: self
+                .view_background_alt
+                .filter(|&color| Some(color) != base.view_background_alt),
+            view_text: self
+                .view_text
+                .filter(|&color| Some(color) != base.view_text),
+            control: self.control.filter(|&color| Some(color) != base.control),
+            control_hover: self
+                .control_hover
+                .filter(|&color| Some(color) != base.control_hover),
+            control_pressed: self
+                .control_pressed
+                .filter(|&color| Some(color) != base.control_pressed),
+            control_text: self
+                .control_text
+                .filter(|&color| Some(color) != base.control_text),
+            focus_outline: self
+                .focus_outline
+                .filter(|&color| Some(color) != base.focus_outline),
+            hover_outline: self
+                .hover_outline
+                .filter(|&color| Some(color) != base.hover_outline),
+            text_selected: self
+                .text_selected
+                .filter(|&color| Some(color) != base.text_selected),
+            text_dim: self.text_dim.filter(|&color| Some(color) != base.text_dim),
+            link: self.link.filter(|&color| Some(color) != base.link),
+            warning: self.warning.filter(|&color| Some(color) != base.warning),
+            danger: self.danger.filter(|&color| Some(color) != base.danger),
         }
     }
 }
@@ -446,6 +548,7 @@ pub struct Settings {
     pub theme: ThemeChoice,
     /// Bundled interface and syntax preset. An empty name selects MadEdit's defaults.
     pub theme_preset: String,
+    pub use_plasma_colors: bool,
     pub theme_colors_light: ThemeColors,
     pub theme_colors_dark: ThemeColors,
     /// 介面語言；預設跟隨作業系統
@@ -577,6 +680,7 @@ impl Default for Settings {
             spell_language: "en_US".into(),
             theme: ThemeChoice::System,
             theme_preset: String::new(),
+            use_plasma_colors: false,
             theme_colors_light: ThemeColors::default(),
             theme_colors_dark: ThemeColors::default(),
             ui_language: UiLanguage::System,
@@ -828,9 +932,10 @@ impl Settings {
         } else {
             &["syntax_theme_light", "syntax_theme_dark"]
         };
-        let matching_interface = presets
-            .iter()
-            .find(|p| p.light == self.theme_colors_light && p.dark == self.theme_colors_dark);
+        let matching_interface = presets.iter().find(|preset| {
+            preset.light.legacy_palette() == self.theme_colors_light.legacy_palette()
+                && preset.dark.legacy_palette() == self.theme_colors_dark.legacy_palette()
+        });
         let preset = matching_interface.or_else(|| {
             keys.iter()
                 .filter_map(|&key| raw.get(key).and_then(serde_json::Value::as_str))
@@ -1057,6 +1162,31 @@ mod tests {
     }
 
     #[test]
+    fn test_legacy_kde_palettes_restore_presets_without_syntax_names() {
+        for name in ["Breeze", "Breeze Classic", "Oxygen", "Oxygen Cold", "Zion"] {
+            let preset = theme_preset(name).unwrap();
+            let legacy = |palette: ThemeColors| {
+                let [panel, window, text, selection, border] = palette.legacy_palette();
+                serde_json::json!({
+                    "panel": panel, "window": window, "text": text,
+                    "selection": selection, "border": border
+                })
+            };
+            let raw = serde_json::json!({
+                "theme_colors_light": legacy(preset.light),
+                "theme_colors_dark": legacy(preset.dark)
+            });
+            let mut settings: Settings = serde_json::from_value(raw.clone()).unwrap();
+            settings.migrate_theme_preset(&raw);
+            assert_eq!(settings.theme_preset, name);
+            assert_eq!(settings.theme_colors(false), preset.light);
+            assert_eq!(settings.theme_colors(true), preset.dark);
+            assert_eq!(settings.theme_colors_light, ThemeColors::default());
+            assert_eq!(settings.theme_colors_dark, ThemeColors::default());
+        }
+    }
+
+    #[test]
     fn test_legacy_default_encoding_moves_to_fallback() {
         let path =
             std::env::temp_dir().join(format!("madedit-enc-migrate-{}.json", std::process::id()));
@@ -1208,6 +1338,26 @@ mod tests {
             truncated
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_legacy_interface_keys_serialize_with_new_names() {
+        let settings: Settings = serde_json::from_str(
+            r#"{"theme_colors_light":{"panel":[1,2,3],"window":[4,5,6],"selection":[7,8,9]}}"#,
+        )
+        .unwrap();
+        let colors = settings.theme_colors(false);
+        assert_eq!(colors.panel, Some([1, 2, 3]));
+        assert_eq!(colors.window, Some([4, 5, 6]));
+        assert_eq!(colors.selection, Some([7, 8, 9]));
+        assert!(!settings.use_plasma_colors);
+        assert_eq!(
+            serde_json::to_value(colors).unwrap(),
+            serde_json::json!({
+                "panel_background":[1, 2, 3], "window_background":[4, 5, 6],
+                "selection_background":[7, 8, 9]
+            })
+        );
     }
 
     #[test]

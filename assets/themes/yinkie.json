@@ -2,17 +2,17 @@
   "$schema": "../../docs/theme.schema.json",
   "name": "YInkie",
   "light": {
-    "panel": [249, 243, 235],
-    "window": [234, 226, 216],
+    "panel_background": [249, 243, 235],
+    "window_background": [234, 226, 216],
     "text": [43, 39, 38],
-    "selection": [220, 188, 173],
+    "selection_background": [220, 188, 173],
     "border": [206, 189, 175]
   },
   "dark": {
-    "panel": [27, 30, 36],
-    "window": [25, 27, 33],
+    "panel_background": [27, 30, 36],
+    "window_background": [25, 27, 33],
     "text": [244, 241, 235],
-    "selection": [83, 48, 44],
+    "selection_background": [83, 48, 44],
     "border": [52, 55, 63]
   },
   "syntax": {

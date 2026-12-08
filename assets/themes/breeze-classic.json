@@ -2,18 +2,38 @@
   "$schema": "../../docs/theme.schema.json",
   "name": "Breeze Classic",
   "light": {
-    "panel": [231, 232, 233],
-    "window": [239, 240, 241],
+    "panel_background": [231, 232, 233],
+    "window_background": [239, 240, 241],
     "text": [35, 38, 39],
-    "selection": [195, 224, 239],
-    "border": [208, 210, 211]
+    "selection_background": [195, 224, 239],
+    "border": [208, 210, 211],
+    "view_background": [252, 252, 252],
+    "view_background_alt": [239, 240, 241],
+    "control": [239, 240, 241],
+    "control_hover": [225, 235, 240],
+    "control_pressed": [211, 230, 239],
+    "focus_outline": [48, 137, 184],
+    "hover_outline": [99, 139, 157],
+    "text_dim": [96, 106, 107],
+    "warning": [166, 78, 0],
+    "danger": [179, 56, 68]
   },
   "dark": {
-    "panel": [41, 44, 48],
-    "window": [32, 35, 38],
+    "panel_background": [41, 44, 48],
+    "window_background": [32, 35, 38],
     "text": [252, 252, 252],
-    "selection": [39, 70, 87],
-    "border": [65, 68, 70]
+    "selection_background": [39, 70, 87],
+    "border": [65, 68, 70],
+    "view_background": [20, 22, 24],
+    "view_background_alt": [29, 31, 34],
+    "control": [41, 44, 48],
+    "control_hover": [44, 64, 76],
+    "control_pressed": [47, 83, 104],
+    "focus_outline": [61, 174, 233],
+    "hover_outline": [61, 174, 233],
+    "text_dim": [161, 169, 177],
+    "warning": [246, 116, 0],
+    "danger": [227, 110, 121]
   },
   "syntax": {
     "light": {

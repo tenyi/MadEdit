@@ -2,17 +2,17 @@
   "$schema": "../../docs/theme.schema.json",
   "name": "Blue & Orange",
   "light": {
-    "panel": [220, 222, 226],
-    "window": [236, 237, 240],
+    "panel_background": [220, 222, 226],
+    "window_background": [236, 237, 240],
     "text": [31, 36, 43],
-    "selection": [207, 227, 242],
+    "selection_background": [207, 227, 242],
     "border": [201, 204, 210]
   },
   "dark": {
-    "panel": [36, 39, 45],
-    "window": [44, 48, 55],
+    "panel_background": [36, 39, 45],
+    "window_background": [44, 48, 55],
     "text": [227, 230, 235],
-    "selection": [40, 68, 90],
+    "selection_background": [40, 68, 90],
     "border": [62, 67, 76]
   },
   "syntax": {
