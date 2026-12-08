@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.6.13] - 2026-12-08
+
 ### Added
 
 - The theme editor can follow the KDE Plasma color scheme and its light or dark appearance. Custom presets and overrides are available again when following is turned off.
@@ -587,7 +589,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - Initial project. The Slint version implemented encoding support, a custom-drawn editor, a large-file engine, rectangular selection, find and replace, syntax highlighting, go-to-line, line endings, bookmarks, external change monitoring and the classic UI.
 
-[Unreleased]: https://github.com/tenyi/MadEdit/compare/v0.6.12...HEAD
+[Unreleased]: https://github.com/tenyi/MadEdit/compare/v0.6.13...HEAD
+[0.6.13]: https://github.com/tenyi/MadEdit/compare/v0.6.12...v0.6.13
 [0.6.12]: https://github.com/tenyi/MadEdit/compare/v0.6.11...v0.6.12
 [0.6.11]: https://github.com/tenyi/MadEdit/compare/v0.6.10...v0.6.11
 [0.6.10]: https://github.com/tenyi/MadEdit/compare/v0.6.9...v0.6.10

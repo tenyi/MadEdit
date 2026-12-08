@@ -1,6 +1,6 @@
 [package]
 name = "MadEdit"
-version = "0.6.12"
+version = "0.6.13"
 edition = "2024"
 rust-version = "1.99"
 repository = "https://github.com/tenyi/MadEdit"
@@ -10,7 +10,7 @@ repository = "https://github.com/tenyi/MadEdit"
 winit = { path = "vendor/winit-pre" }
 
 [dependencies]
-ureq = { version = "3", default-features = false, features = ["rustls"] }
+ureq = { version = "~3.5", default-features = false, features = ["rustls"] }
 semver = "1"
 tempfile = "3"
 arboard = "3"
