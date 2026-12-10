@@ -1560,6 +1560,81 @@ contexts:
         assert!(themes.themes.contains_key("InspiredGitHub"));
     }
 
+    /// Scope stack (space-separated) in effect at the first occurrence of
+    /// `needle` on the 1-based `line_no` of `text`.
+    fn scopes_at(ps: &SyntaxSet, syntax: &str, text: &str, line_no: usize, needle: &str) -> String {
+        let syntax = ps.find_syntax_by_name(syntax).unwrap();
+        let mut state = ParseState::new(syntax);
+        let mut stack = ScopeStack::new();
+        for (index, line) in syntect::util::LinesWithEndings::from(text).enumerate() {
+            let ops = state.parse_line(line, ps).unwrap();
+            let target = (index + 1 == line_no).then(|| line.find(needle).unwrap());
+            for (range, op) in syntect::easy::ScopeRangeIterator::new(&ops, line) {
+                stack.apply(op).unwrap();
+                if target.is_some_and(|t| range.contains(&t)) {
+                    return stack
+                        .as_slice()
+                        .iter()
+                        .map(|s| s.build_string())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                }
+            }
+        }
+        panic!("{needle:?} not found on line {line_no}");
+    }
+
+    #[test]
+    fn test_example_syntaxes_load_and_highlight_their_samples() {
+        // examples/syntaxes is documentation for users, not bundled: keep it loadable.
+        let dir = crate::test_support::TempDir::new("example-syntaxes");
+        let syntaxes = dir.path().join("syntaxes");
+        std::fs::create_dir_all(&syntaxes).unwrap();
+        for (name, text) in [
+            (
+                "VisualBasic.sublime-syntax",
+                include_str!("../../examples/syntaxes/VisualBasic.sublime-syntax"),
+            ),
+            (
+                "ASPNET.sublime-syntax",
+                include_str!("../../examples/syntaxes/ASPNET.sublime-syntax"),
+            ),
+        ] {
+            std::fs::write(syntaxes.join(name), text).unwrap();
+        }
+        let ps = load_syntaxes(Some(dir.path()));
+        for file in ["a.bas", "Form1.frm", "Class1.cls", "a.vbs", "a.vb"] {
+            assert_eq!(detect_syntax_in(&ps, Path::new(file), ""), "Visual Basic");
+        }
+        for file in ["Default.aspx", "a.ascx", "Site.master", "Global.asax"] {
+            assert_eq!(detect_syntax_in(&ps, Path::new(file), ""), "HTML (ASP.NET)");
+        }
+        assert_eq!(detect_syntax_in(&ps, Path::new("a.asp"), ""), "HTML (ASP)");
+
+        let form = include_str!("../../examples/syntaxes/samples/Form1.frm");
+        let vb = |line, needle| scopes_at(&ps, "Visual Basic", form, line, needle);
+        assert!(vb(2, "VB.Form").ends_with("support.class.vb"));
+        assert!(vb(9, "GetTickCount").ends_with("entity.name.function.vb"));
+        assert!(vb(12, "\"\"hi").ends_with("constant.character.escape.vb"));
+        assert!(vb(13, "&HFF").ends_with("constant.numeric.hex.vb"));
+        assert!(vb(16, "#1/1/2000#").ends_with("constant.other.date.vb"));
+        assert!(vb(17, "old").ends_with("comment.line.rem.vb"));
+
+        let cs_page = include_str!("../../examples/syntaxes/samples/Default.aspx");
+        let cs = |line, needle| scopes_at(&ps, "HTML (ASP.NET)", cs_page, line, needle);
+        assert!(cs(1, "CodeBehind").ends_with("entity.other.attribute-name.aspnet"));
+        assert!(cs(2, "not code").ends_with("comment.block.aspnet"));
+        assert!(cs(4, "Eval").contains("source.cs.embedded.aspnet"));
+        assert!(cs(7, "int").ends_with("storage.type.cs"));
+        assert!(cs(9, "var").contains("source.js"));
+
+        let vb_page = include_str!("../../examples/syntaxes/samples/Vb.aspx");
+        let page = |line, needle| scopes_at(&ps, "HTML (ASP.NET)", vb_page, line, needle);
+        assert!(page(2, "Format").ends_with("support.function.builtin.vb"));
+        assert!(page(5, "Dim").contains("source.vb.embedded.aspnet"));
+        assert!(page(5, "note").ends_with("comment.line.apostrophe.vb"));
+    }
+
     #[test]
     fn test_missing_custom_resource_folders_keep_builtins() {
         let dir = crate::test_support::TempDir::new("no-custom-syntax");

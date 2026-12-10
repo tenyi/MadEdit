@@ -70,6 +70,7 @@
 - **主題編輯器**：從**「檢視 → 介面主題 → 編輯主題色彩…」**選擇 26 款預設之一，同時套用介面和語法突顯配色。各款預設會自動跟隨目前的深淺外觀。預設與色彩的變更會在主視窗即時預覽。按「套用」或「確定」儲存，按「取消」恢復已儲存的外觀。「還原預設色彩」會將兩種外觀還原為 MadEdit 的預設值。在 KDE Plasma 上，可開啟「使用 KDE Plasma 色彩配置」，讓介面顏色與深淺外觀跟隨桌面設定。另請參閱[主題資源說明](assets/themes/README.md)與 [JSON Schema](docs/theme.schema.json)。
 - **自訂語法與主題**：將 Sublime Text `.sublime-syntax` 定義放入 `settings.json` 旁的 `syntaxes/`，TextMate `.tmTheme` 檔案放入 `themes/`（「說明 > 關於」顯示設定路徑，也可用 `MADEDIT_CONFIG_DIR` 指定目錄）。支援子目錄，略過符號連結。安裝後請重新啟動 MadEdit。
   - 自訂定義的副檔名比對優先於內建語法及近似語言回退。可從「檢視 > 語法類型」選擇。像是 `Ocean (Light).tmTheme` 的同名檔案可覆寫該款預設在對應外觀的語法突顯配色。預設配色的檔名請參閱[主題資源說明](assets/themes/README.md)。
+  - [`examples/syntaxes/`](examples/syntaxes/README_zh-TW.md) 提供未內建的 Visual Basic 6／VBA／VBScript／VB.NET 與 ASP.NET Web Forms 網頁（`.aspx`）範例，可直接使用，並附有自行撰寫語法的說明。
   - 升級時，與內建預設相符的舊版語法配色設定可用來選擇該款預設。其他獨立主題則改用目前預設的語法配色。若要繼續使用自訂配色，請將檔案複製成與預設及外觀相符的檔名。
   - 損壞的檔案會個別略過，並將診斷訊息寫至 stderr，不影響有效資源與內建項目。
 - **巨集與工具**：巨集錄製播放、快捷鍵重新指派與可篩選的快捷鍵一覽（說明 > 鍵盤快捷鍵，F1）、拼字檢查、字數統計、簡繁與日文漢字轉換、JSON／XML 格式化，以及以 dprint 為基礎的格式化（工具 > 文字轉換／格式化 >「dprint 格式化」），支援 C/C++/Objective-C（clang-format）、JavaScript/TypeScript、JSON/JSONC、CSS/SCSS、HTML/XML/SVG/Vue/Svelte、YAML、Markdown、TOML、GraphQL、SQL、Dockerfile、Shell、Python、Go、PHP、Lua、C#。

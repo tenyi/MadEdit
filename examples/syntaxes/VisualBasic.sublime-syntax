@@ -1,0 +1,134 @@
+%YAML 1.2
+---
+# Example custom syntax for MadEdit (not bundled with the app).
+# Visual Basic: VB6 / VBA / VBScript sources and form/class files, plus the
+# common VB.NET keywords. Copy into the "syntaxes" folder beside MadEdit's
+# settings.json and restart MadEdit; see examples/syntaxes/README.md.
+# Note: listing "cls" here makes *.cls open as Visual Basic instead of TeX.
+name: Visual Basic
+scope: source.vb
+file_extensions: [bas, frm, cls, ctl, dob, pag, dsr, vba, vbs, vb]
+first_line_match: '(?i)^\s*(VERSION\s+\d+\.\d+(\s+CLASS)?\s*$|Attribute\s+VB_Name\b)'
+
+variables:
+  ident: '[A-Za-z_][A-Za-z0-9_]*'
+
+contexts:
+  main:
+    - include: comments
+    - include: form-header
+    - include: preprocessor
+    - include: strings
+    - include: dates
+    - include: numbers
+    - include: declarations
+    - include: keywords
+    - include: operators
+
+  comments:
+    - match: "'.*$\\n?"
+      scope: comment.line.apostrophe.vb
+    - match: '(?i)\brem\b.*$\n?'
+      scope: comment.line.rem.vb
+
+  # Header blocks of VB6 .frm/.ctl/.cls files.
+  form-header:
+    - match: '(?i)^\s*(VERSION)\s+(\d+\.\d+)(?:\s+(CLASS))?'
+      captures:
+        1: keyword.other.version.vb
+        2: constant.numeric.vb
+        3: keyword.other.version.vb
+    - match: '(?i)^\s*(BeginProperty|Begin)\b(?:\s+([\w.]+)(?:\s+({{ident}}))?)?'
+      captures:
+        1: keyword.other.form.vb
+        2: support.class.vb
+        3: entity.name.tag.vb
+    - match: '(?i)^\s*(EndProperty)\b'
+      captures:
+        1: keyword.other.form.vb
+    - match: '(?i)^\s*(Attribute)\s+([\w.]+)'
+      captures:
+        1: keyword.other.attribute.vb
+        2: variable.other.attribute.vb
+    - match: '(?i)^\s*(Object)\s*(=)'
+      captures:
+        1: keyword.other.form.vb
+        2: keyword.operator.assignment.vb
+
+  preprocessor:
+    - match: '(?i)^\s*(#\s*(?:If|ElseIf|Else|End\s+If|Const|Region|End\s+Region|ExternalSource|End\s+ExternalSource|Disable|Enable))\b'
+      captures:
+        1: keyword.other.preprocessor.vb
+
+  strings:
+    - match: '"'
+      scope: punctuation.definition.string.begin.vb
+      push:
+        - meta_scope: string.quoted.double.vb
+        - match: '""'
+          scope: constant.character.escape.vb
+        - match: '"[cC]?'
+          scope: punctuation.definition.string.end.vb
+          pop: true
+        - match: '$\n?'
+          pop: true
+
+  dates:
+    - match: '#[^#"\n]+#'
+      scope: constant.other.date.vb
+
+  numbers:
+    - match: '(?i)&H[0-9A-F]+[&%]?'
+      scope: constant.numeric.hex.vb
+    - match: '(?i)&O[0-7]+[&%]?'
+      scope: constant.numeric.octal.vb
+    - match: '(?i)&B[01]+'
+      scope: constant.numeric.binary.vb
+    - match: '(?i)(?:\b\d+(?:\.\d*)?|(?<![\w.])\.\d+)(?:E[+-]?\d+)?(?:[&%!#@^]|(?:UI|UL|US|S|I|L|D|F|R)\b)?'
+      scope: constant.numeric.vb
+
+  declarations:
+    - match: '(?i)\b(Property)\s+(Get|Let|Set)\s+({{ident}})'
+      captures:
+        1: storage.type.function.vb
+        2: storage.type.function.vb
+        3: entity.name.function.vb
+    - match: '(?i)\b(Sub|Function|Event|Operator|Delegate\s+(?:Sub|Function))\s+({{ident}})'
+      captures:
+        1: storage.type.function.vb
+        2: entity.name.function.vb
+    - match: '(?i)\b(Class|Module|Structure|Interface|Enum|Type|Namespace)\s+({{ident}})'
+      captures:
+        1: storage.type.class.vb
+        2: entity.name.type.vb
+
+  keywords:
+    - match: '(?i)\b(If|Then|Else|ElseIf|End|Select|Case|For|Each|In|To|Step|Next|Do|Loop|While|Wend|Until|Exit|GoTo|GoSub|Return|On|Error|Resume|With|Call|Continue|Try|Catch|Finally|Throw|Using|SyncLock|Stop|When|RaiseEvent|AddHandler|RemoveHandler|Yield|Await)\b'
+      scope: keyword.control.vb
+    - match: '(?i)\b(Public|Private|Friend|Protected|Global|Static|Shared|Dim|ReDim|Preserve|Const|Optional|ByVal|ByRef|ParamArray|WithEvents|Overrides|Overridable|MustOverride|MustInherit|NotInheritable|NotOverridable|Shadows|Overloads|ReadOnly|WriteOnly|Partial|Default|Implements|Inherits|Handles|Declare|Lib|Alias|Async|Iterator|Narrowing|Widening)\b'
+      scope: storage.modifier.vb
+    - match: '(?i)\b(Boolean|Byte|Currency|Date|Decimal|Double|Integer|Long|Object|Single|String|Variant|Char|SByte|Short|UInteger|ULong|UShort|Any)\b'
+      scope: storage.type.vb
+    - match: '(?i)\b(Sub|Function|Property|Get|Let|Set|Class|Module|Structure|Interface|Enum|Type|Namespace|Event|Operator|Delegate)\b'
+      scope: storage.type.function.vb
+    - match: '(?i)\b(As|New|Option|Explicit|Strict|Infer|Base|Compare|Binary|Text|Imports|Of|Open|Close|Input|Output|Append|Random|Access|Shared|Lock|Unlock|Line|Print|Write|Seek|Put|Erase|DoEvents|Load|Unload)\b'
+      scope: keyword.other.vb
+    - match: '(?i)\b(True|False|Nothing|Null|Empty)\b'
+      scope: constant.language.vb
+    - match: '(?i)\b(Me|MyBase|MyClass)\b'
+      scope: variable.language.vb
+    - match: '\bvb[A-Z]\w*\b'
+      scope: support.constant.vb
+    - match: '(?i)\b(MsgBox|InputBox|Len|LenB|Left|Mid|Right|Trim|LTrim|RTrim|UCase|LCase|InStr|InStrRev|Replace|Split|Join|StrComp|StrConv|StrReverse|CStr|CInt|CLng|CDbl|CSng|CBool|CDate|CByte|CCur|CVar|CDec|CObj|CType|DirectCast|TryCast|Val|Str|Format|FormatNumber|FormatCurrency|FormatDateTime|Asc|AscW|Chr|ChrW|Hex|Oct|Now|Time|Timer|DateAdd|DateDiff|DatePart|DateSerial|DateValue|TimeSerial|Year|Month|Day|Hour|Minute|Second|Weekday|IsNumeric|IsDate|IsEmpty|IsNull|IsArray|IsObject|IsMissing|IsNothing|UBound|LBound|Array|Filter|CreateObject|GetObject|Dir|FileLen|FileDateTime|FreeFile|EOF|LOF|Abs|Int|Fix|Rnd|Randomize|Sqr|Sgn|Round|Space|TypeName|VarType|Shell|Environ|Kill|MkDir|RmDir|ChDir|CurDir|FileCopy|GetSetting|SaveSetting|DeleteSetting|LoadPicture|SendKeys|Beep|IIf|Choose|Switch)\b\$?'
+      scope: support.function.builtin.vb
+
+  operators:
+    - match: '(?i)\b(And|Or|Not|Xor|Eqv|Imp|Mod|Is|IsNot|Like|AndAlso|OrElse|TypeOf|GetType|AddressOf)\b'
+      scope: keyword.operator.word.vb
+    - match: '\s(_)\s*$'
+      captures:
+        1: punctuation.separator.continuation.vb
+    - match: '<>|<=|>=|:=|[-+*/\\^&=<>]'
+      scope: keyword.operator.vb
+    - match: '\[[^\]\n]*\]'
+      scope: variable.other.escaped.vb
