@@ -1,0 +1,111 @@
+%YAML 1.2
+---
+# Example custom syntax for MadEdit (not bundled with the app).
+# ASP.NET Web Forms pages. Copy into the "syntaxes" folder beside MadEdit's
+# settings.json together with VisualBasic.sublime-syntax (needed for
+# Language="VB" pages) and restart MadEdit; see examples/syntaxes/README.md.
+# Server code is highlighted as C#, or as Visual Basic when the page's first
+# non-blank line is a directive declaring Language="VB".
+name: HTML (ASP.NET)
+scope: text.html.aspnet
+file_extensions: [aspx, ascx, master, asax]
+
+contexts:
+  main:
+    - match: '(?i)^(?=\s*<%@[^%]*\blanguage\s*=\s*["'']?(?:vb|vbscript|visualbasic)\b)'
+      set: html-vb
+    - match: '^\s*$\n?'
+    - match: ''
+      set: html-cs
+
+  html-cs:
+    - match: ''
+      push: scope:text.html.basic
+      with_prototype:
+        - include: server-common
+        - match: '<%[=:#$]?'
+          scope: punctuation.section.embedded.begin.aspnet
+          embed: scope:source.cs
+          embed_scope: source.cs.embedded.aspnet
+          escape: '%>'
+          escape_captures:
+            0: punctuation.section.embedded.end.aspnet
+        - match: '(?i)(<)(script)(\b[^>]*\brunat\s*=\s*["'']?server\b[^>]*)(>)'
+          captures:
+            1: punctuation.definition.tag.begin.html
+            2: entity.name.tag.script.html
+            3: meta.attribute-with-value.html
+            4: punctuation.definition.tag.end.html
+          embed: scope:source.cs
+          embed_scope: source.cs.embedded.aspnet
+          escape: '(?i)(?=</script\s*>)'
+
+  html-vb:
+    - match: ''
+      push: scope:text.html.basic
+      with_prototype:
+        - include: server-common
+        - match: '<%[=:#$]?'
+          scope: punctuation.section.embedded.begin.aspnet
+          embed: scope:source.vb
+          embed_scope: source.vb.embedded.aspnet
+          escape: '%>'
+          escape_captures:
+            0: punctuation.section.embedded.end.aspnet
+        - match: '(?i)(<)(script)(\b[^>]*\brunat\s*=\s*["'']?server\b[^>]*)(>)'
+          captures:
+            1: punctuation.definition.tag.begin.html
+            2: entity.name.tag.script.html
+            3: meta.attribute-with-value.html
+            4: punctuation.definition.tag.end.html
+          embed: scope:source.vb
+          embed_scope: source.vb.embedded.aspnet
+          escape: '(?i)(?=</script\s*>)'
+
+  server-common:
+    - match: '<%--'
+      scope: punctuation.definition.comment.begin.aspnet
+      push: server-comment
+    - match: '(<%@)\s*(\w+)'
+      captures:
+        1: punctuation.section.directive.begin.aspnet
+        2: keyword.other.directive.aspnet
+      push: directive
+
+  server-comment:
+    - meta_include_prototype: false
+    - meta_scope: comment.block.aspnet
+    - match: '--%>'
+      scope: punctuation.definition.comment.end.aspnet
+      pop: true
+
+  directive:
+    - meta_include_prototype: false
+    - meta_scope: meta.directive.aspnet
+    - match: '%>'
+      scope: punctuation.section.directive.end.aspnet
+      pop: true
+    - match: '([\w:.-]+)\s*(=)'
+      captures:
+        1: entity.other.attribute-name.aspnet
+        2: punctuation.separator.key-value.aspnet
+    - match: '"'
+      scope: punctuation.definition.string.begin.aspnet
+      push: directive-dq
+    - match: "'"
+      scope: punctuation.definition.string.begin.aspnet
+      push: directive-sq
+
+  directive-dq:
+    - meta_include_prototype: false
+    - meta_scope: string.quoted.double.aspnet
+    - match: '"'
+      scope: punctuation.definition.string.end.aspnet
+      pop: true
+
+  directive-sq:
+    - meta_include_prototype: false
+    - meta_scope: string.quoted.single.aspnet
+    - match: "'"
+      scope: punctuation.definition.string.end.aspnet
+      pop: true

@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- Example custom syntaxes for Visual Basic (VB6, VBA, VBScript, VB.NET) and ASP.NET Web Forms pages (`.aspx`, `.ascx`, `.master`, `.asax`, with C# or VB server code) in `examples/syntaxes/`, with an English and Traditional Chinese guide to installing them and writing your own. They are not bundled: copy them into the `syntaxes` folder beside `settings.json` to use them.
+
+### 繁體中文
+
+#### 新增
+
+- `examples/syntaxes/` 新增 Visual Basic（VB6、VBA、VBScript、VB.NET）與 ASP.NET Web Forms 網頁（`.aspx`、`.ascx`、`.master`、`.asax`，伺服器端程式碼為 C# 或 VB）的自訂語法範例，並附英文與繁體中文說明，介紹安裝方式與如何自行撰寫。這些語法沒有內建，複製到 `settings.json` 旁的 `syntaxes` 資料夾即可使用。
+
 ## [0.6.13] - 2026-12-08
 
 ### Added
