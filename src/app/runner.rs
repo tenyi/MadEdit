@@ -94,6 +94,24 @@ const MAX_OUTPUT_CHARS: usize = 200_000;
 /// 沒有腳本路徑（如未存檔的選取片段）時，退回寫到 MadEdit.exe 同目錄的 result.log
 const LOG_FILE_NAME: &str = "result.log";
 
+/// 腳本可輸出一行以 `MADEDIT-INPUT:` 開頭的完整文字列：MadEdit 不顯示、不記錄它，
+/// 而是把冒號後的內容**預填**進面板底部輸入行，使用者在預填值上直接修改後回車。
+/// 這是一條「借 stdout 搭車」的極簡協議——腳本只是照常列印一行文字，MadEdit 統一認
+/// 前綴，與直譯器無關；任何能向 stdout 列印一行文字的腳本都能自報預設參數：
+///
+/// - PowerShell：`Write-Output 'MADEDIT-INPUT:-dxfPath x -Runs 1 -BeginIndex 1'`
+/// - Python：`print('MADEDIT-INPUT:-v data.csv --rounds 3')`
+/// - 批處理：`echo MADEDIT-INPUT:-mode fast`
+/// - Lua：`print('MADEDIT-INPUT:-level 2')`
+/// - Squirrel (nut)：`print("MADEDIT-INPUT:-level 2")`
+/// - Node.js：`console.log('MADEDIT-INPUT:-watch 1')`
+///
+/// 覆蓋規則：只在使用者尚未敲字時生效（見 [`ScriptRunner::input_touched`]），且每輪
+/// 運行以第一條協議行為準；腳本應在提示輸入的同一時機（啟動初期）輸出該行，避免與
+/// 使用者輸入競爭。真終端裡這行只是普通文字，腳本可加 `IsInputRedirected` 判斷讓它
+/// 只在管道環境（MadEdit 面板）輸出。
+const INPUT_PROTOCOL_PREFIX: &str = "MADEDIT-INPUT:";
+
 /// 一次運行的狀態與輸出
 pub struct ScriptRunner {
     pub show: bool,
@@ -128,6 +146,13 @@ pub struct ScriptRunner {
     stdin: Option<SyncSender<String>>,
     /// 輸入行的內容（運行中顯示在面板底部的提示符輸入框）
     pub(crate) input: String,
+    /// 使用者本輪已在輸入行敲過字：`MADEDIT-INPUT:` 協議預填不再覆蓋（尊重使用者）
+    pub(crate) input_touched: bool,
+    /// 最近一次程序化預填的內容。egui 對外部改動的文字框也可能報 `changed()`，
+    /// 與它比對才能把「預填」和「使用者敲字」區分開
+    pub(crate) auto_input: String,
+    /// 會話內按腳本路徑記住上次送出的輸入行；下次 F5 腳本沒自報 `MADEDIT-INPUT:` 時兜底預填
+    last_input: std::collections::HashMap<PathBuf, String>,
     /// 程序剛啟動：面板下一次畫出輸入框時向它要一次焦點（只搶一次，不打斷編輯）
     pub(crate) focus_input: bool,
     /// 跟隨捲動游標：已經「跟到底」過的輸出行數；有新行到達時面板再捲一次到底
@@ -160,6 +185,9 @@ impl Default for ScriptRunner {
             child: None,
             stdin: None,
             input: String::new(),
+            input_touched: false,
+            auto_input: String::new(),
+            last_input: std::collections::HashMap::new(),
             focus_input: false,
             follow_seen: 0,
             pid: None,
@@ -452,7 +480,7 @@ impl ScriptRunner {
         self.child = Some(child);
         self.pid = Some(pid);
         self.stdin = Some(input_tx);
-        self.input.clear();
+        self.apply_start_prefill();
         self.focus_input = true;
         self.rx = Some(rx);
         self.running = true;
@@ -461,6 +489,29 @@ impl ScriptRunner {
         self.exit = None;
         self.stopped = false;
         Ok(())
+    }
+
+    /// 運行開始時的輸入行預填：先取該腳本上次送出的輸入行兜底（甲）；腳本稍後若用
+    /// `MADEDIT-INPUT:` 自報預填（乙），協議值更權威，會在 [`Self::apply_input_prefill`]
+    /// 覆蓋這裡——前提都是使用者尚未敲字。
+    fn apply_start_prefill(&mut self) {
+        self.input_touched = false;
+        self.input = self
+            .script_path
+            .as_ref()
+            .and_then(|path| self.last_input.get(path).cloned())
+            .unwrap_or_default();
+        self.auto_input = self.input.clone();
+    }
+
+    /// 腳本用 `MADEDIT-INPUT:` 自報預填：使用者尚未敲字才覆蓋；協議行不顯示、不進記錄檔
+    fn apply_input_prefill(&mut self, value: &str) {
+        if self.input_touched {
+            return;
+        }
+        self.input = value.trim().to_owned();
+        self.auto_input = self.input.clone();
+        self.focus_input = true;
     }
 
     /// 收取子程序輸出與結束事件；背景執行緒活著時安排重繪
@@ -475,7 +526,17 @@ impl ScriptRunner {
                     text,
                     starts_line,
                     ends_line,
-                }) => self.push_output(text, starts_line, ends_line),
+                }) => {
+                    // 協議行只以整行形式出現時攔截（跨 16KB 分塊截斷的殘行照常顯示，
+                    // 那只是理論邊角：協議行遠短於分塊上限）
+                    if starts_line && ends_line {
+                        if let Some(value) = text.strip_prefix(INPUT_PROTOCOL_PREFIX) {
+                            self.apply_input_prefill(value);
+                            continue;
+                        }
+                    }
+                    self.push_output(text, starts_line, ends_line)
+                }
                 Ok(Msg::InputFailed(err)) => input_error = Some(err),
                 Ok(Msg::Done(result)) => {
                     self.running = false;
@@ -527,6 +588,10 @@ impl ScriptRunner {
             .try_send(line.to_owned())
             .map_err(|err| err.to_string())?;
         self.push_line(format!("> {line}"));
+        // 按腳本路徑記住送出內容：下次運行沒有協議自報時兜底預填
+        if let Some(path) = &self.script_path {
+            self.last_input.insert(path.clone(), line.to_owned());
+        }
         Ok(())
     }
 }
@@ -982,6 +1047,11 @@ impl App {
                         .font(output_font.clone())
                         .desired_width(ui.available_width()),
                 );
+                // 與預填基準比對：只有真的敲了新內容才算「使用者敲過字」，
+                // 之後的 `MADEDIT-INPUT:` 協議預填不得覆蓋
+                if resp.changed() && self.runner.input != self.runner.auto_input {
+                    self.runner.input_touched = true;
+                }
                 // 只在程序啟動後的第一幀搶一次焦點（游標閃爍提示可輸入），
                 // 之後不干擾編輯區；送出後繼續留在輸入框方便連續輸入
                 if self.runner.focus_input {
@@ -1400,5 +1470,66 @@ mod tests {
             overridden.resolved_log_path(),
             Some(PathBuf::from("/tmp/custom.log"))
         );
+    }
+
+    /// `MADEDIT-INPUT:` 協議行：預填輸入行、不顯示、不覆蓋使用者已敲的內容
+    #[test]
+    fn test_input_protocol_line_prefills_the_input_row() {
+        let (tx, rx) = sync_channel(8);
+        forward_output(
+            &b"prompt?\nMADEDIT-INPUT:-dxfPath x -Runs 2\nplain line\n"[..],
+            tx,
+        );
+        let mut runner = ScriptRunner::default();
+        runner.rx = Some(rx);
+        runner.poll(&egui::Context::default());
+        assert_eq!(
+            runner.input, "-dxfPath x -Runs 2",
+            "the protocol value prefills the input row"
+        );
+        assert!(
+            !runner.lines.iter().any(|l| l.contains("MADEDIT-INPUT:")),
+            "the protocol line is not displayed: {:?}",
+            runner.lines
+        );
+        assert_eq!(
+            runner.lines,
+            ["prompt?", "plain line"],
+            "other lines pass through"
+        );
+        // 使用者敲過字：協議預填讓位
+        runner.input_touched = true;
+        runner.apply_input_prefill("-other");
+        assert_eq!(runner.input, "-dxfPath x -Runs 2", "user typing wins");
+    }
+
+    /// 上次送出的輸入按腳本路徑記憶：同腳本新運行兜底預填，換腳本則清空
+    #[test]
+    fn test_last_input_is_remembered_per_script_and_used_as_fallback() {
+        let mut runner = ScriptRunner::default();
+        runner.script_path = Some(PathBuf::from(r"D:\work\a.py"));
+        // 不真啟動子程序：只借用 send_line 的記憶路徑（管道無接收端也緩衝得住）
+        let (tx, rx) = sync_channel::<String>(4);
+        runner.stdin = Some(tx);
+        runner.send_line("-Runs 3").expect("write stdin");
+        drop(rx);
+        let (program, args) = ("true".to_string(), Vec::<String>::new());
+        #[cfg(windows)]
+        let (program, args) = (
+            "cmd".to_string(),
+            vec!["/c".to_string(), "exit".to_string(), "0".to_string()],
+        );
+        runner.start_process(&program, &args, None).expect("spawn");
+        assert_eq!(
+            runner.input, "-Runs 3",
+            "the previous input prefills the next run of the same script"
+        );
+        // 協議自報的值更權威：覆蓋兜底預填
+        runner.apply_input_prefill("-Runs 5 -BeginIndex 2");
+        assert_eq!(runner.input, "-Runs 5 -BeginIndex 2");
+        // 換腳本：不帶上別的腳本的記憶
+        runner.script_path = Some(PathBuf::from(r"D:\work\b.py"));
+        runner.apply_start_prefill();
+        assert!(runner.input.is_empty(), "another script starts blank");
     }
 }
