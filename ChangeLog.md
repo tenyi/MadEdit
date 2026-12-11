@@ -8,13 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
-- The Run Script output panel supports a simple one-line protocol for scripts to prefill the bottom input row: if a script prints a line starting with `MADEDIT-INPUT:`, the text after the prefix is put into the input row (instead of being displayed), so the user edits the prefilled parameters and presses Enter without retyping. The protocol is interpreter-agnostic — anything that can print one line to stdout works (PowerShell, Python, batch, Lua, Squirrel, Node.js). Prefill never overwrites text the user has already typed, and as a fallback the last line submitted for the same script is restored on its next run.
+- The Run Script output panel supports a small one-line protocol that lets a script prefill its bottom input row. When a script prints a whole line starting with `MADEDIT-INPUT:` to standard output, that line is not displayed; the text after the prefix is put into the input row, so the user edits the prefilled parameters and presses Enter. The protocol is interpreter-agnostic — anything that can print one line works (PowerShell, Python, batch, Lua, Squirrel, Node.js). A prefill never replaces text the user has typed, and each submitted line allows the script's next prompt to be prefilled again.
 
 ### 繁體中文
 
 #### 新增
 
-- 「運行腳本」輸出面板支援一行式協議讓腳本預填底部輸入行：腳本印出以 `MADEDIT-INPUT:` 開頭的一行時，冒號後的內容會填入輸入行（不再顯示該行），使用者在預填參數上直接修改後回車即可。協議與直譯器無關——任何能向 stdout 列印一行文字的腳本都能用（PowerShell、Python、批處理、Lua、Squirrel、Node.js）。預填絕不覆蓋使用者已敲的內容；腳本未自報時，下次運行同一腳本會兜底帶出上次送出的輸入行。
+- 「執行輸出」面板支援單行協定，讓腳本主動提供輸入行的預填內容：腳本向標準輸出印出以 `MADEDIT-INPUT:` 開頭的整行文字時，該行不會顯示，冒號後的內容會填入底部輸入行，使用者修改預填的參數後按 Enter 即可。協定與直譯器無關——任何能輸出一行文字的腳本都能用（PowerShell、Python、批次檔、Lua、Squirrel、Node.js）。預填不會覆蓋使用者已輸入的文字；每送出一行，腳本的下一個提示就能再次預填。
 
 ## [0.6.13] - 2026-12-08
 
