@@ -153,6 +153,10 @@ pub struct ScriptRunner {
     pid: Option<u32>,
     /// 等待子程序結束的執行緒（單位型 JoinHandle）
     worker: Option<JoinHandle<()>>,
+    /// Handle of the Windows kill thread; Drop waits for it (bounded) so the whole
+    /// tree is really killed before the app exits.
+    #[cfg(windows)]
+    kill_worker: Option<JoinHandle<()>>,
     /// A bounded queue keeps pipe writes off the UI thread.
     stdin: Option<SyncSender<String>>,
     /// 輸入行的內容（運行中顯示在面板底部的提示符輸入框）
@@ -197,6 +201,8 @@ impl Default for ScriptRunner {
             follow_seen: 0,
             pid: None,
             worker: None,
+            #[cfg(windows)]
+            kill_worker: None,
             temp_file: None,
             stopped: false,
             sel: None,
@@ -384,19 +390,36 @@ impl ScriptRunner {
     }
 
     /// 殺掉子程序樹；不在 UI 執行緒等待任何鎖或程序
+    ///
+    /// The kill runs on a background thread: this returns immediately and only Drop
+    /// waits for it (bounded). If a kill for the same tree is still in flight, a new
+    /// one is pointless, so nothing is spawned.
     fn kill_tree(&mut self) {
         let Some(pid) = self.pid else { return };
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            // A finished old handle is dropped right here (its thread already ran to
+            // completion); an unfinished kill for the same tree is still in flight, so
+            // skip — no second taskkill is needed for the same target.
+            if self.kill_worker.as_ref().is_some_and(|h| !h.is_finished()) {
+                return;
+            }
+            self.kill_worker = None;
             let pid = pid.to_string();
-            let _ = Command::new("taskkill")
-                .args(["/F", "/T", "/PID", &pid])
-                .creation_flags(CREATE_NO_WINDOW)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn();
+            // Builder so a spawn failure cannot panic (Drop must not panic); the thread
+            // only waits for taskkill to end — the exit code is not consumed.
+            self.kill_worker = std::thread::Builder::new()
+                .spawn(move || {
+                    let _ = Command::new("taskkill")
+                        .args(["/F", "/T", "/PID", &pid])
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                })
+                .ok();
         }
         #[cfg(not(windows))]
         if let Some(child) = &self.child {
@@ -491,6 +514,12 @@ impl ScriptRunner {
         });
         self.child = Some(child);
         self.pid = Some(pid);
+        // A kill left in flight by an earlier run (one that ended via Disconnected,
+        // which does not reset it) must not be mistaken for this run's own kill.
+        #[cfg(windows)]
+        {
+            self.kill_worker = None;
+        }
         self.stdin = Some(input_tx);
         // A run starts with an empty input row: nothing is remembered from earlier runs
         self.input.clear();
@@ -557,6 +586,13 @@ impl ScriptRunner {
                     }
                     self.child = None;
                     self.pid = None;
+                    // A kill still in flight belongs to the run that just ended: drop
+                    // its handle so the next run cannot mistake it for its own (the
+                    // detached thread finishes its taskkill on its own).
+                    #[cfg(windows)]
+                    {
+                        self.kill_worker = None;
+                    }
                     // 關閉 stdin（子程序讀到 EOF），輸入行隨面板一起消失
                     self.stdin = None;
                     self.input.clear();
@@ -599,10 +635,39 @@ impl ScriptRunner {
 
 impl Drop for ScriptRunner {
     /// 結束程式時不要留下執行中的子程序（連同它啟動的子程序一起結束）
+    ///
+    /// The app exits right after the runner is dropped, and the kill above only starts
+    /// taskkill on a background thread: without waiting here the process could exit
+    /// before taskkill ends the tree, leaving child processes behind. So Drop waits
+    /// for the kill thread to finish, with a hard cap so a stuck taskkill can never
+    /// block the exit; `stop()` stays non-blocking — only Drop waits. The outcome of
+    /// the wait is not needed here, only the wait itself.
     fn drop(&mut self) {
         if self.pid.is_some() {
             self.kill_tree();
         }
+        #[cfg(windows)]
+        if let Some(handle) = self.kill_worker.take() {
+            wait_for_kill(handle, std::time::Duration::from_secs(5));
+        }
+    }
+}
+
+/// Wait for the kill thread with a hard cap: returns `true` when the thread finished
+/// in time, or `false` when the cap was hit — in that case the handle is dropped (the
+/// thread keeps running detached) instead of joined, so a stuck taskkill can never
+/// block Drop forever.
+#[cfg(windows)]
+fn wait_for_kill(handle: JoinHandle<()>, limit: std::time::Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    while !handle.is_finished() && Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    if handle.is_finished() {
+        let _ = handle.join();
+        true
+    } else {
+        false
     }
 }
 
@@ -1589,5 +1654,149 @@ mod tests {
             !runner.input_touched,
             "a new run allows protocol prefills again"
         );
+    }
+
+    /// Deterministic bound check for the Drop wait, without any real process: a thread
+    /// finishing in time yields `true`; a stuck thread yields `false` and the call
+    /// itself must return promptly (the handle is detached, not joined).
+    #[cfg(windows)]
+    #[test]
+    fn test_wait_for_kill_is_bounded() {
+        use std::time::Duration;
+        let start = Instant::now();
+        let completed = wait_for_kill(
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_millis(50));
+            }),
+            Duration::from_secs(5),
+        );
+        assert!(completed);
+        let completed = wait_for_kill(
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_secs(5));
+            }),
+            Duration::from_millis(200),
+        );
+        assert!(!completed);
+        // One fast call plus one 200ms-capped call: the cap itself is 200ms, but thread
+        // scheduling jitter on slow CI can stretch the loop a little, so 2s is still
+        // a tight enough bound to catch an unbounded wait.
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "wait_for_kill must return promptly at the cap: {:?}",
+            start.elapsed()
+        );
+    }
+
+    /// Dropping the runner while a process tree is still running must have the tree
+    /// already dead when drop returns: the app exits right afterwards, and a kill that
+    /// is not awaited would be cut off before its taskkill lands (with the former
+    /// fire-and-forget kill the processes lingered for about half a second on a
+    /// development machine — the 100ms grace here tells the two apart). The tree is
+    /// cmd → cmd → a uniquely named copy of ping.exe, so only a tree kill cleans it
+    /// up. `stop()` stays non-blocking; only Drop waits.
+    #[cfg(windows)]
+    #[test]
+    fn test_drop_while_running_kills_the_process_tree_before_returning() {
+        use std::os::windows::process::CommandExt;
+        use std::time::Duration;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // tasklist can transiently fail (slow RPC): `None` means "unknown" and the
+        // callers keep retrying within their budget instead of panicking. `/FO CSV`
+        // avoids the default table's 25-character image-name column, which would
+        // truncate longer names like `runner_ping_<pid>.exe`.
+        let tasklist = |name: &str| -> Option<bool> {
+            Command::new("tasklist")
+                .args(["/FI", &format!("IMAGENAME eq {name}"), "/NH", "/FO", "CSV"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+                .map(|out| String::from_utf8_lossy(&out.stdout).contains(name))
+        };
+        // A dedicated temp dir, removed even when an assertion fails. The copy of
+        // ping.exe gets a unique image name so a concurrent test (or the user's own
+        // ping.exe) can never be confused with ours.
+        let dir = crate::test_support::TempDir::new("runner-drop-tree");
+        let dir = dir.path();
+        let exe_name = format!("runner_ping_{}.exe", std::process::id());
+        // Fallback cleanup: if an assertion below fails and the test unwinds while
+        // the tree is still alive, kill it so nothing lingers and the TempDir can be
+        // removed. On the passing path the process is already gone and this kill is
+        // a no-op. This guard must never panic.
+        struct KillGuard(String);
+        impl Drop for KillGuard {
+            fn drop(&mut self) {
+                let _ = Command::new("taskkill")
+                    .args(["/F", "/IM", &self.0])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
+        let guard = KillGuard(exe_name.clone());
+        let exe = dir.join(&exe_name);
+        let ping = Path::new(&std::env::var("SystemRoot").expect("SystemRoot"))
+            .join("System32")
+            .join("ping.exe");
+        std::fs::copy(&ping, &exe).expect("copy ping.exe");
+        // cmd reads batch files in the OEM code page, so a path with non-ASCII
+        // characters (e.g. a localized %TEMP%) would break — keep the bat ASCII-only
+        // with a relative command and make the runner's cwd this dir. The inner cmd
+        // still gives the tree cmd → cmd → runner_ping_<pid>.exe.
+        let bat = dir.join("run.bat");
+        std::fs::write(&bat, format!("cmd /c {exe_name} -n 60 127.0.0.1\r\n")).expect("write bat");
+        let mut runner = ScriptRunner::default();
+        runner
+            .start_process("cmd", &["/c".to_string(), "run.bat".to_string()], Some(dir))
+            .expect("spawn bat");
+        // Wait until the unique exe is actually running (generous budget for slow CI);
+        // a failed or empty tasklist call counts as "not seen yet" and keeps waiting.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut seen = false;
+        while Instant::now() < deadline {
+            if tasklist(&exe_name) == Some(true) {
+                seen = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(seen, "the uniquely named process must be running");
+        // Drop must not return until the whole tree has been killed
+        drop(runner);
+        // Right after drop returns the unique exe must already be gone. A confirmed
+        // `Some(false)` ends the check immediately; a confirmed `Some(true)` (still
+        // alive) is only tolerated within a 100ms grace window — the old
+        // fire-and-forget kill left the processes alive for ~0.5s, which this bound
+        // still tells apart. A `None` (unknown tasklist result, e.g. slow RPC) keeps
+        // retrying, but must not stretch past a wider 2s hard cap.
+        let mut gone = false;
+        let grace_deadline = Instant::now() + Duration::from_millis(100);
+        let hard_deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match tasklist(&exe_name) {
+                Some(false) => {
+                    gone = true;
+                    break;
+                }
+                Some(true) => {
+                    if Instant::now() >= grace_deadline {
+                        break;
+                    }
+                }
+                None => {
+                    if Instant::now() >= hard_deadline {
+                        break;
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            gone,
+            "the uniquely named process must be gone once drop returns"
+        );
+        drop(guard);
     }
 }
