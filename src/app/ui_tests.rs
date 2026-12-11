@@ -5491,10 +5491,9 @@ fn test_output_panel_protocol_prefill_yields_to_typing_and_resumes_after_enter()
     );
     std::fs::write(&file, contents).unwrap();
     #[cfg(windows)]
-    let mut args = vec!["/c".to_string()];
+    let args = vec!["/c".to_string(), file.display().to_string()];
     #[cfg(not(windows))]
-    let mut args = Vec::new();
-    args.push(file.display().to_string());
+    let args = vec![file.display().to_string()];
 
     let mut h = harness();
     h.state_mut().open_path(&file);
