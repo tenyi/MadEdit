@@ -25,6 +25,9 @@ enum Msg {
         text: String,
         starts_line: bool,
         ends_line: bool,
+        /// Whether this chunk came from the child's stderr: the input protocol
+        /// is only honored on stdout.
+        from_stderr: bool,
     },
     InputFailed(String),
     Done(Result<i32, String>),
@@ -32,7 +35,7 @@ enum Msg {
 
 // Keep both memory use and delivery latency bounded for output without newlines.
 // A decoder belongs to one logical line so a chunk boundary may split a character.
-fn forward_output(pipe: impl Read, tx: SyncSender<Msg>) {
+fn forward_output(pipe: impl Read, tx: SyncSender<Msg>, from_stderr: bool) {
     const CHUNK: u64 = 16 * 1024;
     let mut reader = BufReader::new(pipe);
     let mut bytes = Vec::with_capacity(CHUNK as usize);
@@ -76,6 +79,7 @@ fn forward_output(pipe: impl Read, tx: SyncSender<Msg>) {
                     text,
                     starts_line,
                     ends_line,
+                    from_stderr,
                 })
                 .is_err()
         {
@@ -93,6 +97,31 @@ const MAX_OUTPUT_CHARS: usize = 200_000;
 
 /// 沒有腳本路徑（如未存檔的選取片段）時，退回寫到 MadEdit.exe 同目錄的 result.log
 const LOG_FILE_NAME: &str = "result.log";
+
+/// A script can prefill the Run Script panel's input row by printing one line that starts
+/// with this prefix to **stdout**. The line is neither displayed nor written to the log
+/// file; the text after the prefix is put into the input row so the user can edit it and
+/// press Enter. The protocol is interpreter-agnostic — any script that can print a line
+/// can use it:
+///
+/// - PowerShell: `Write-Output 'MADEDIT-INPUT:-dxfPath data -Runs 1'`
+/// - Python: `print('MADEDIT-INPUT:-v data.csv --rounds 3')`
+/// - Batch: `echo MADEDIT-INPUT:-mode fast`
+/// - Lua: `print('MADEDIT-INPUT:-level 2')`
+/// - Squirrel: `print("MADEDIT-INPUT:-level 2")`
+/// - Node.js: `console.log('MADEDIT-INPUT:-watch 1')`
+///
+/// Rules:
+///
+/// - Only a complete line on stdout is recognized. On stderr the line is ordinary output.
+/// - The latest protocol line wins, but only while the user has not typed since the last
+///   submission ([`ScriptRunner::input_touched`]). Submitting a line re-enables the
+///   prefill, so a multi-prompt script can prefill each of its prompts.
+/// - A prefill never requests focus: the input row is focused once when the process
+///   starts, and a protocol line printed later must not pull the user away from the editor.
+/// - In a real terminal the line is plain text; a script that cares can print it only when
+///   stdin is redirected.
+const INPUT_PROTOCOL_PREFIX: &str = "MADEDIT-INPUT:";
 
 /// 一次運行的狀態與輸出
 pub struct ScriptRunner {
@@ -128,6 +157,9 @@ pub struct ScriptRunner {
     stdin: Option<SyncSender<String>>,
     /// 輸入行的內容（運行中顯示在面板底部的提示符輸入框）
     pub(crate) input: String,
+    /// The user has typed in the input row since the last submission: a `MADEDIT-INPUT:`
+    /// prefill must not replace it. Reset when a process starts and after each line sent.
+    pub(crate) input_touched: bool,
     /// 程序剛啟動：面板下一次畫出輸入框時向它要一次焦點（只搶一次，不打斷編輯）
     pub(crate) focus_input: bool,
     /// 跟隨捲動游標：已經「跟到底」過的輸出行數；有新行到達時面板再捲一次到底
@@ -160,6 +192,7 @@ impl Default for ScriptRunner {
             child: None,
             stdin: None,
             input: String::new(),
+            input_touched: false,
             focus_input: false,
             follow_seen: 0,
             pid: None,
@@ -411,10 +444,12 @@ impl ScriptRunner {
         let (input_tx, input_rx) = sync_channel::<String>(4);
         std::thread::spawn(move || {
             for line in input_rx {
-                if let Err(err) = stdin
-                    .write_all(line.as_bytes())
-                    .and_then(|()| stdin.write_all(b"\r\n"))
-                {
+                // One write per line: `cmd`'s `set /p` treats whatever a single ReadFile
+                // returns as the whole line, so splitting the line and the newline into
+                // two pipe writes can hand it a half line (or a bare newline)
+                let mut bytes = line.into_bytes();
+                bytes.extend_from_slice(b"\r\n");
+                if let Err(err) = stdin.write_all(&bytes) {
                     let _ = input_errors.send(Msg::InputFailed(err.to_string()));
                     break;
                 }
@@ -424,10 +459,15 @@ impl ScriptRunner {
         let mut pipe_workers = Vec::new();
 
         // stdout 與 stderr 型別不同：分別包裝成統一的 Read 再交給同一條讀取邏輯
-        let readers: Vec<Box<dyn Read + Send>> = vec![Box::new(stdout), Box::new(stderr)];
-        for pipe in readers {
+        // The source travels with each message so the input protocol can be honored on
+        // stdout only
+        let readers: Vec<(Box<dyn Read + Send>, bool)> =
+            vec![(Box::new(stdout), false), (Box::new(stderr), true)];
+        for (pipe, from_stderr) in readers {
             let tx = tx.clone();
-            pipe_workers.push(std::thread::spawn(move || forward_output(pipe, tx)));
+            pipe_workers.push(std::thread::spawn(move || {
+                forward_output(pipe, tx, from_stderr)
+            }));
         }
         let temp_file = self.temp_file.take();
         self.worker = Some({
@@ -452,7 +492,9 @@ impl ScriptRunner {
         self.child = Some(child);
         self.pid = Some(pid);
         self.stdin = Some(input_tx);
+        // A run starts with an empty input row: nothing is remembered from earlier runs
         self.input.clear();
+        self.input_touched = false;
         self.focus_input = true;
         self.rx = Some(rx);
         self.running = true;
@@ -461,6 +503,15 @@ impl ScriptRunner {
         self.exit = None;
         self.stopped = false;
         Ok(())
+    }
+
+    /// Apply a `MADEDIT-INPUT:` line: prefill the input row unless the user has typed
+    /// since the last submission. Never requests focus (see [`INPUT_PROTOCOL_PREFIX`]).
+    fn apply_input_prefill(&mut self, value: &str) {
+        if self.input_touched {
+            return;
+        }
+        self.input = value.trim().to_owned();
     }
 
     /// 收取子程序輸出與結束事件；背景執行緒活著時安排重繪
@@ -475,7 +526,19 @@ impl ScriptRunner {
                     text,
                     starts_line,
                     ends_line,
-                }) => self.push_output(text, starts_line, ends_line),
+                    from_stderr,
+                }) => {
+                    // A protocol line counts only as a whole line on stdout
+                    if !from_stderr
+                        && starts_line
+                        && ends_line
+                        && let Some(value) = text.strip_prefix(INPUT_PROTOCOL_PREFIX)
+                    {
+                        self.apply_input_prefill(value);
+                        continue;
+                    }
+                    self.push_output(text, starts_line, ends_line)
+                }
                 Ok(Msg::InputFailed(err)) => input_error = Some(err),
                 Ok(Msg::Done(result)) => {
                     self.running = false;
@@ -527,6 +590,9 @@ impl ScriptRunner {
             .try_send(line.to_owned())
             .map_err(|err| err.to_string())?;
         self.push_line(format!("> {line}"));
+        // A submission re-enables protocol prefills so a multi-prompt script can
+        // prefill each of its prompts
+        self.input_touched = false;
         Ok(())
     }
 }
@@ -982,6 +1048,14 @@ impl App {
                         .font(output_font.clone())
                         .desired_width(ui.available_width()),
                 );
+                // Typing marks the row so a later `MADEDIT-INPUT:` prefill leaves it alone.
+                // egui's `changed()` is set by edit events only, never by a programmatic
+                // prefill. It is also reported for a Backspace/Delete that removed nothing:
+                // on an empty row that must not count as typing, while on a non-empty row it
+                // harmlessly does (the user is editing the row).
+                if resp.changed() && !self.runner.input.is_empty() {
+                    self.runner.input_touched = true;
+                }
                 // 只在程序啟動後的第一幀搶一次焦點（游標閃爍提示可輸入），
                 // 之後不干擾編輯區；送出後繼續留在輸入框方便連續輸入
                 if self.runner.focus_input {
@@ -1189,7 +1263,7 @@ mod tests {
     fn long_output_preserves_split_utf8_in_the_panel_and_log() {
         let text = format!("{}中文{}", "x".repeat(16383), "z".repeat(17000));
         let (tx, rx) = sync_channel(8);
-        forward_output(text.as_bytes(), tx);
+        forward_output(text.as_bytes(), tx, false);
         let mut runner = ScriptRunner::default();
         let log = tempfile::NamedTempFile::new().unwrap();
         runner.log_path = Some(log.path().to_owned());
@@ -1199,6 +1273,7 @@ mod tests {
                 text,
                 starts_line,
                 ends_line,
+                ..
             } = msg
             {
                 runner.push_output(text, starts_line, ends_line);
@@ -1399,6 +1474,120 @@ mod tests {
         assert_eq!(
             overridden.resolved_log_path(),
             Some(PathBuf::from("/tmp/custom.log"))
+        );
+    }
+
+    /// `MADEDIT-INPUT:` protocol line on stdout: prefills the input row, is not displayed,
+    /// and yields to text the user has already typed.
+    #[test]
+    fn test_input_protocol_line_prefills_the_input_row() {
+        let (tx, rx) = sync_channel(8);
+        forward_output(
+            &b"prompt?\nMADEDIT-INPUT:-dxfPath x -Runs 2\nplain line\n"[..],
+            tx,
+            false,
+        );
+        let mut runner = ScriptRunner::default();
+        runner.rx = Some(rx);
+        runner.focus_input = false;
+        runner.poll(&egui::Context::default());
+        assert_eq!(
+            runner.input, "-dxfPath x -Runs 2",
+            "the protocol value prefills the input row"
+        );
+        assert!(
+            !runner.lines.iter().any(|l| l.contains("MADEDIT-INPUT:")),
+            "the protocol line is not displayed: {:?}",
+            runner.lines
+        );
+        assert_eq!(
+            runner.lines,
+            ["prompt?", "plain line"],
+            "other lines pass through"
+        );
+        assert!(
+            !runner.focus_input,
+            "a prefill must not request focus: {:?}",
+            runner.focus_input
+        );
+        // Text the user has already typed wins over the protocol prefill; exercise the
+        // real poll path instead of the private helper
+        runner.input_touched = true;
+        let (tx, rx) = sync_channel(8);
+        forward_output(&b"MADEDIT-INPUT:-other\n"[..], tx, false);
+        runner.rx = Some(rx);
+        runner.poll(&egui::Context::default());
+        assert_eq!(runner.input, "-dxfPath x -Runs 2", "user typing wins");
+        assert!(
+            !runner.lines.iter().any(|l| l.contains("-other")),
+            "the ignored protocol line is not displayed: {:?}",
+            runner.lines
+        );
+    }
+
+    /// A `MADEDIT-INPUT:` line on stderr is ordinary output: displayed verbatim, never
+    /// used as a prefill.
+    #[test]
+    fn test_stderr_protocol_line_is_ordinary_output() {
+        let (tx, rx) = sync_channel(8);
+        forward_output(&b"MADEDIT-INPUT:from stderr\n"[..], tx, true);
+        let mut runner = ScriptRunner::default();
+        runner.rx = Some(rx);
+        runner.poll(&egui::Context::default());
+        assert!(
+            runner.input.is_empty(),
+            "stderr never prefills: {:?}",
+            runner.input
+        );
+        assert_eq!(
+            runner.lines,
+            ["MADEDIT-INPUT:from stderr"],
+            "the stderr line is shown verbatim: {:?}",
+            runner.lines
+        );
+    }
+
+    /// Submitting a line re-enables protocol prefills, and a new process starts with an
+    /// empty input row: nothing is remembered from earlier runs.
+    #[test]
+    fn test_submission_reenables_prefill_and_new_run_starts_blank() {
+        let mut runner = ScriptRunner::default();
+        // Give the run a script path so the no-per-script-memory assertion below still
+        // holds if someone ever reintroduces a remember-last-input fallback
+        runner.script_path = Some(PathBuf::from("run_with_prompts.bat"));
+        // No real child is needed to test the bookkeeping: a bounded stdin channel
+        // holds the submitted line without a receiver
+        let (tx, rx) = sync_channel::<String>(4);
+        runner.stdin = Some(tx);
+        runner.input_touched = true;
+        runner.send_line("-Runs 3").expect("write stdin");
+        assert!(
+            !runner.input_touched,
+            "a submission re-enables protocol prefills"
+        );
+        runner.apply_input_prefill("-Runs 5");
+        assert_eq!(
+            runner.input, "-Runs 5",
+            "the protocol can prefill again after a submission"
+        );
+        drop(rx);
+        // A new process starts with an empty input row, not the previous submission
+        #[cfg(windows)]
+        let (program, args) = (
+            "cmd".to_string(),
+            vec!["/c".to_string(), "exit".to_string(), "0".to_string()],
+        );
+        #[cfg(not(windows))]
+        let (program, args) = ("true".to_string(), Vec::<String>::new());
+        runner.start_process(&program, &args, None).expect("spawn");
+        assert!(
+            runner.input.is_empty(),
+            "a new run starts with an empty input row: {:?}",
+            runner.input
+        );
+        assert!(
+            !runner.input_touched,
+            "a new run allows protocol prefills again"
         );
     }
 }

@@ -5434,6 +5434,137 @@ fn test_output_panel_input_line_sends_enter_to_child_stdin() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Polls the runner output until `predicate` holds (each iteration runs one harness step
+/// so egui keeps processing). Panics after ~10 s with the runner state for diagnosis.
+fn wait_for_runner(
+    h: &mut Harness<'static, App>,
+    predicate: impl Fn(&super::runner::ScriptRunner) -> bool,
+    what: &str,
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        h.run_steps(1);
+        if predicate(&h.state().runner) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let runner = &h.state().runner;
+    panic!(
+        "timeout waiting for {what}: input={:?} text={:?}",
+        runner.input, runner.text
+    );
+}
+
+/// `MADEDIT-INPUT:` prefills through the real panel: typing marks the row, a protocol line
+/// that arrives afterwards is ignored, Enter submits and re-enables the prefill, and a later
+/// prompt is prefilled again. The script prints its protocol line only after a flag file
+/// appears, so the test never depends on timing.
+#[test]
+fn test_output_panel_protocol_prefill_yields_to_typing_and_resumes_after_enter() {
+    let dir = std::env::temp_dir().join(format!("madedit-run-protocol-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // The child waits for go2.txt before printing the protocol line; the test creates the
+    // file once the user has typed, and the `shown` marker tells it when the protocol line
+    // has been processed
+    #[cfg(windows)]
+    let (program, file, contents) = (
+        "cmd",
+        dir.join("prompt.bat"),
+        concat!(
+            "@echo off\r\nset /p go=\r\n:wait\r\nif exist go2.txt goto go2\r\n",
+            "ping -n 2 -w 200 127.0.0.1 >nul\r\ngoto wait\r\n:go2\r\n",
+            "echo MADEDIT-INPUT:first 1\r\necho shown\r\nset /p a=\r\n",
+            "echo answered [%a%]\r\necho MADEDIT-INPUT:second 2\r\nset /p b=\r\necho answered [%b%]\r\n"
+        ),
+    );
+    #[cfg(not(windows))]
+    let (program, file, contents) = (
+        "sh",
+        dir.join("prompt.sh"),
+        concat!(
+            "read go\nwhile [ ! -f go2.txt ]; do sleep 0.2; done\n",
+            "echo 'MADEDIT-INPUT:first 1'\necho shown\n",
+            "read a\necho \"answered [$a]\"\necho 'MADEDIT-INPUT:second 2'\nread b\necho \"answered [$b]\"\n"
+        ),
+    );
+    std::fs::write(&file, contents).unwrap();
+    #[cfg(windows)]
+    let args = vec!["/c".to_string(), file.display().to_string()];
+    #[cfg(not(windows))]
+    let args = vec![file.display().to_string()];
+
+    let mut h = harness();
+    h.state_mut().open_path(&file);
+    h.run_steps(2);
+    let runner = &mut h.state_mut().runner;
+    runner.show = true;
+    runner
+        .start_process(program, &args, Some(dir.as_path()))
+        .expect("spawn");
+    h.run_steps(3);
+    // A run starts with an empty row: nothing is remembered from earlier runs
+    assert!(h.state().runner.input.is_empty());
+    assert!(!h.state().runner.input_touched);
+    // Real typing marks the row
+    h.event(eframe::egui::Event::Text("x".into()));
+    h.run_steps(2);
+    assert_eq!(h.state().runner.input, "x");
+    assert!(h.state().runner.input_touched, "typing marks the row");
+    // Enter submits "x" (the child's go signal) and re-enables prefills. The child cannot
+    // print its protocol line yet: go2.txt does not exist
+    h.key_down(eframe::egui::Key::Enter);
+    h.run_steps(2);
+    assert!(
+        h.state().runner.input.is_empty(),
+        "a submission clears the row: {:?}",
+        h.state().runner.input
+    );
+    assert!(
+        !h.state().runner.input_touched,
+        "a submission re-enables prefills"
+    );
+    assert!(
+        h.state().runner.text.contains("> x"),
+        "{:?}",
+        h.state().runner.text
+    );
+    // The user types again before the script is allowed to print its protocol line
+    h.event(eframe::egui::Event::Text("y".into()));
+    h.run_steps(2);
+    assert_eq!(h.state().runner.input, "y");
+    assert!(h.state().runner.input_touched);
+    // Now let the script print the protocol line: it is ignored and stays invisible
+    std::fs::write(dir.join("go2.txt"), "").unwrap();
+    wait_for_runner(
+        &mut h,
+        |r| r.text.contains("shown"),
+        "protocol line after typing",
+    );
+    assert_eq!(
+        h.state().runner.input,
+        "y",
+        "a protocol line never replaces typed text"
+    );
+    assert!(h.state().runner.input_touched);
+    assert!(!h.state().runner.text.contains("MADEDIT-INPUT"));
+    // Enter submits "y"; the script's second prompt is prefilled again after the submission
+    h.key_down(eframe::egui::Key::Enter);
+    h.run_steps(2);
+    assert!(!h.state().runner.input_touched);
+    wait_for_runner(&mut h, |r| r.input == "second 2", "second prefill");
+    assert!(!h.state().runner.input_touched, "a prefill is not typing");
+    // Enter submits the prefilled text unchanged; the script finishes
+    h.key_down(eframe::egui::Key::Enter);
+    wait_for_runner(&mut h, |r| !r.running, "exit");
+    assert_eq!(h.state().runner.exit, Some(Ok(0)));
+    let text = h.state().runner.text.clone();
+    assert!(text.contains("answered [y"), "{text}");
+    assert!(text.contains("answered [second 2"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 無法識別的副檔名提示，不啟動程序。
 #[test]
 fn test_run_script_rejects_unknown_extensions() {
