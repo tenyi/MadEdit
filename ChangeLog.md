@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.6.14] - 2026-12-12
+
 ### Added
 
 - Example custom syntaxes for Visual Basic (VB6, VBA, VBScript, VB.NET) and ASP.NET Web Forms pages (`.aspx`, `.ascx`, `.master`, `.asax`, with C# or VB server code) in `examples/syntaxes/`, with an English and Traditional Chinese guide to installing them and writing your own. They are not bundled: copy them into the `syntaxes` folder beside `settings.json` to use them.
@@ -623,7 +625,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - Initial project. The Slint version implemented encoding support, a custom-drawn editor, a large-file engine, rectangular selection, find and replace, syntax highlighting, go-to-line, line endings, bookmarks, external change monitoring and the classic UI.
 
-[Unreleased]: https://github.com/tenyi/MadEdit/compare/v0.6.13...HEAD
+[Unreleased]: https://github.com/tenyi/MadEdit/compare/v0.6.14...HEAD
+[0.6.14]: https://github.com/tenyi/MadEdit/compare/v0.6.13...v0.6.14
 [0.6.13]: https://github.com/tenyi/MadEdit/compare/v0.6.12...v0.6.13
 [0.6.12]: https://github.com/tenyi/MadEdit/compare/v0.6.11...v0.6.12
 [0.6.11]: https://github.com/tenyi/MadEdit/compare/v0.6.10...v0.6.11
