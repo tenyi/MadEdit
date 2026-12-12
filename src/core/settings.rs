@@ -942,9 +942,10 @@ impl Settings {
                 );
             }
         };
-        match serde_json::from_str::<Self>(&text) {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        match serde_json::from_str::<Self>(text) {
             Ok(mut s) => {
-                if let Ok(raw) = serde_json::from_str(&text) {
+                if let Ok(raw) = serde_json::from_str(text) {
                     s.migrate_encodings(&raw);
                     s.migrate_theme_preset(&raw);
                     s.migrate_search_scope(&raw);
@@ -1643,5 +1644,26 @@ mod tests {
             super::super::display_path(std::path::Path::new(r"\\?\C:\data\report.")),
             r"C:\data\report."
         );
+    }
+
+    #[test]
+    fn test_load_from_accepts_utf8_bom() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(br#"{"tab_size": 8, "graphics_software_fallback": true}"#);
+        std::fs::write(&file, bytes).unwrap();
+        let (loaded, err) = Settings::load_from(&file);
+        assert!(err.is_none(), "UTF-8 BOM should not fail settings load");
+        assert_eq!(loaded.tab_size, 8);
+        assert!(loaded.graphics_software_fallback);
+        assert!(!dir.path().join("settings.json.bak").exists());
+
+        // Malformed JSON after a UTF-8 BOM is still reported as corrupt.
+        let mut bad = vec![0xEF, 0xBB, 0xBF];
+        bad.extend_from_slice(b"{not json");
+        std::fs::write(&file, bad).unwrap();
+        let (_, bad_err) = Settings::load_from(&file);
+        assert!(bad_err.is_some());
     }
 }
