@@ -262,6 +262,23 @@ pub struct App {
     compare: Option<Box<compare::CompareView>>,
     /// A comparison of large files running in the background.
     compare_job: Option<compare::CompareJob>,
+    /// Graphics adapter the app is running on, shown in Options > Graphics.
+    gpu: Option<GpuInfo>,
+}
+
+/// Graphics adapter the app is running on, shown in Options > Graphics.
+#[derive(Debug, Clone)]
+pub struct GpuInfo {
+    pub name: String,
+    pub device_type: String,
+    pub backend: String,
+}
+
+/// Reads the pending graphics-backend fallback notice and returns the backend name it
+/// records. Returns `None` when there is no directory or no (non-empty) notice; reading
+/// consumes the notice file so the next start stays silent.
+fn fallback_notice(dir: Option<&std::path::Path>) -> Option<String> {
+    crate::graphics::take_startup_notice(dir?)
 }
 
 impl App {
@@ -290,6 +307,19 @@ impl App {
     ) -> Self {
         #[cfg(target_os = "macos")]
         crate::macos::attach_context(&cc.egui_ctx);
+        // Remember which adapter the app is running on so Options > Graphics can show it;
+        // headless test environments have no render state and keep it unset.
+        let gpu = cc.wgpu_render_state.as_ref().map(|render_state| {
+            let info = render_state.adapter.get_info();
+            GpuInfo {
+                name: info.name,
+                device_type: format!("{:?}", info.device_type),
+                backend: match crate::graphics::backend_label(info.backend) {
+                    Some(label) => label.to_owned(),
+                    None => format!("{:?}", info.backend),
+                },
+            }
+        });
         let auto_reload_was_on = settings.auto_reload_external;
         // 「執行輸出」面板沿用上次結束時的顯示狀態（檢視 → 運行輸出）。
         let mut runner = runner::ScriptRunner::default();
@@ -367,6 +397,7 @@ impl App {
             preview: None,
             compare: None,
             compare_job: None,
+            gpu,
         };
         app.load_icons(&cc.egui_ctx);
         app.rebuild_bindings();
@@ -415,6 +446,26 @@ impl App {
             } else {
                 app.set_status(text);
             }
+        }
+        // Tell the user when the previous start with a non-default backend failed and was
+        // reset to the default (main.rs writes the notice before exiting). This must run
+        // AFTER session restore and command-line files open: every successful open sets
+        // the "opened file" status message and would overwrite the notice, which its
+        // one-shot read also removes. Screenshot mode must not consume the notice file:
+        // it runs with default settings in a separate directory and an automated capture
+        // would otherwise silence the notice for the user's next real start.
+        let notice_dir = crate::core::settings::Settings::path()
+            .and_then(|p| p.parent().map(std::path::PathBuf::from));
+        if app.screenshot.is_none()
+            && let Some(name) = fallback_notice(notice_dir.as_deref())
+        {
+            let msg = app.tf(
+                "opt.graphics_fallback",
+                "上次以「{q}」後端啟動失敗，已重設為預設後端。",
+                None,
+                Some(&name),
+            );
+            app.set_status(msg);
         }
         app
     }
@@ -3136,5 +3187,27 @@ fn neighbor_offset(
         -(tabs[source].1.width() + (tabs[index].1.left() - tabs[index - 1].1.right()))
     } else {
         0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::settings::GraphicsBackend;
+
+    #[test]
+    fn test_fallback_notice_reads_consumes_and_skips_empty() {
+        let dir = crate::test_support::TempDir::new("graphics-notice");
+        // No settings directory and no notice file: no message.
+        assert_eq!(fallback_notice(None), None);
+        assert_eq!(fallback_notice(Some(dir.path())), None);
+        crate::graphics::write_startup_notice(dir.path(), GraphicsBackend::Vulkan);
+        // The notice carries the backend name shown to the user.
+        assert_eq!(fallback_notice(Some(dir.path())).as_deref(), Some("Vulkan"));
+        // Reading consumed the notice: the next start shows nothing.
+        assert_eq!(fallback_notice(Some(dir.path())), None);
+        // An empty notice file counts as no notice.
+        std::fs::write(dir.path().join(crate::graphics::NOTICE_FILE), "").unwrap();
+        assert_eq!(fallback_notice(Some(dir.path())), None);
     }
 }

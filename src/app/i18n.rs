@@ -252,6 +252,57 @@ mod tests {
     }
 
     #[test]
+    fn graphics_option_keys_are_fully_translated() {
+        // All strings of the Graphics section must exist in every language (checked with
+        // the private lookup, not translate, whose English fallback would mask a missing
+        // translation); placeholder messages must keep their {q} slot.
+        const KEYS: [&str; 15] = [
+            "opt.sec.graphics",
+            "opt.graphics_backend",
+            "opt.backend_directx",
+            "opt.backend_auto",
+            "opt.backend_vulkan",
+            "opt.backend_opengl",
+            "opt.gpu_preference",
+            "opt.gpu_pref_system",
+            "opt.gpu_pref_saving",
+            "opt.gpu_pref_high",
+            "opt.gpu_hint",
+            "opt.gpu_current",
+            "opt.gpu_unknown",
+            "opt.graphics_restart",
+            "opt.graphics_fallback",
+        ];
+        const LANGS: [Lang; 9] = [
+            Lang::En,
+            Lang::ZhCn,
+            Lang::Ja,
+            Lang::Ko,
+            Lang::De,
+            Lang::Es,
+            Lang::Fr,
+            Lang::It,
+            Lang::Pt,
+        ];
+        for key in KEYS {
+            for lang in LANGS {
+                assert!(
+                    lookup(lang, key).is_some_and(|t| !t.is_empty()),
+                    "{key} is missing its {lang:?} translation"
+                );
+            }
+        }
+        for key in ["opt.gpu_current", "opt.graphics_fallback"] {
+            for lang in LANGS {
+                assert!(
+                    lookup(lang, key).is_some_and(|t| t.contains("{q}")),
+                    "{key} is missing its {{q}} placeholder for {lang:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn every_command_is_translated() {
         const ALL: [Lang; 10] = [
             Lang::En,

@@ -33,6 +33,7 @@ The original C++ / wxWidgets **MadEdit** is a classic tool for many developers a
 - Pick any system font and size for the editor (proportional fonts included). CJK characters automatically fall back to a system CJK font. With a proportional font, turn off fixed-width mode (View > Font); MadEdit offers to do so when you pick one. A monospaced font draws slightly faster, because a proportional font is drawn one character at a time to keep the caret and selection aligned.
 - Supports macOS input methods (Zhuyin, Cangjie, etc.) with preedit display and candidate window positioning.
 - The UI language follows the system, or can be set under "View → Interface Language" and in Options to English, 繁體中文, 简体中文, 日本語, 한국어, Deutsch, Español, Français, Italiano or Português. Language names are always written in their own language.
+- **Options > General > Graphics** picks the graphics backend used at the next start (DirectX 12 by default on Windows, the platform default elsewhere, or Vulkan or OpenGL) and the GPU preference (system default, power saving or high performance), and shows the adapter and backend currently in use. A non-default backend that fails to start falls back to the default and the next start says so; changes take effect after restarting.
 
 ### 3. Multi-encoding support and corruption protection
 - Built on `encoding_rs` plus a custom UTF-16 codec. Supports **UTF-8, UTF-8 BOM, UTF-16LE, UTF-16BE, Big5, GB18030, Shift_JIS, EUC-KR, windows-1252, ISO-8859-1** and more.
