@@ -2961,6 +2961,22 @@ fn test_confirmations_keep_their_buttons_on_a_small_window() {
             },
             "仍要比較",
         ),
+        (
+            Confirm::StopScript {
+                ids: vec![id],
+                exit: true,
+                name: "工作批次.nut".to_string(),
+            },
+            "停止腳本並關閉",
+        ),
+        (
+            Confirm::StopScript {
+                ids: vec![id],
+                exit: true,
+                name: "a-very-long-script-file-name-with-many-words-inside.nut".to_string(),
+            },
+            "停止腳本並關閉",
+        ),
     ];
     for (confirm, button) in cases {
         h.state_mut().confirm = Some(confirm);
@@ -6524,6 +6540,326 @@ fn test_run_script_streams_output_before_exit() {
         !h.state().runner.running,
         "the process must stop after stop()"
     );
+}
+
+/// Start a long-running script process (`long_job.nut`); `start_process` sets
+/// `running` synchronously, so the runner is ready once this returns.
+fn start_long_running_script(h: &mut Harness<'static, App>) {
+    let runner = &mut h.state_mut().runner;
+    runner.show = true;
+    runner.script_path = Some(std::path::PathBuf::from("/batch/long_job.nut"));
+    #[cfg(windows)]
+    let (program, args) = (
+        "cmd",
+        vec![
+            "/C".to_string(),
+            "ping".to_string(),
+            "-n".to_string(),
+            "30".to_string(),
+            "127.0.0.1".to_string(),
+        ],
+    );
+    #[cfg(not(windows))]
+    let (program, args) = ("sleep", vec!["30".to_string()]);
+    assert!(runner.start_process(program, &args, None).is_ok());
+    assert!(h.state().runner.running, "the script must be running");
+}
+
+/// Wait for the runner to finish after a stop (the kill tree is asynchronous).
+fn wait_runner_stopped(h: &mut Harness<'static, App>) {
+    use std::time::Duration;
+    for _ in 0..150 {
+        h.state_mut().runner.poll(&eframe::egui::Context::default());
+        if !h.state().runner.running {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert!(!h.state().runner.running, "the script must have stopped");
+}
+
+/// Quitting with a script still running: ask first (Cancel is the default),
+/// and only the explicit confirmation stops the script and closes.
+#[test]
+fn test_closing_while_script_running_asks_before_stopping() {
+    let mut h = harness();
+    start_long_running_script(&mut h);
+    let ids: Vec<u64> = h.state().tabs.iter().map(|t| t.doc.id).collect();
+    h.state_mut().request_close(ids.clone(), true);
+    h.run_steps(3);
+    // The confirmation appears, the window stays open, the script keeps running.
+    assert!(
+        h.query_by_label_contains("腳本仍在執行").is_some(),
+        "the stop-script confirmation must appear"
+    );
+    assert!(
+        h.query_all_by(|n| n.role() == egui::accesskit::Role::Button
+            && n.label().as_deref() == Some("停止腳本並關閉"))
+            .next()
+            .is_some(),
+        "the destructive button must be present"
+    );
+    assert!(
+        h.query_all_by_label_contains("long_job.nut")
+            .next()
+            .is_some(),
+        "the dialog must name the running script"
+    );
+    assert!(!h.state().allow_close, "the window must not close yet");
+    assert!(h.state().runner.running, "the script must keep running");
+    // Cancel: the dialog goes away, the script keeps running.
+    click_button(&mut h, "取消");
+    h.run_steps(3);
+    assert!(h.state().confirm.is_none());
+    assert!(!h.state().allow_close);
+    assert!(h.state().runner.running);
+    // Trigger quit again, this time confirm the stop.
+    h.state_mut().request_close(ids, true);
+    h.run_steps(3);
+    click_button(&mut h, "停止腳本並關閉");
+    h.run_steps(3);
+    assert!(h.state().allow_close, "the close flow must finish");
+    wait_runner_stopped(&mut h);
+}
+
+/// Quitting through the real exit command raises the same confirmation.
+#[test]
+fn test_exit_command_asks_while_script_running() {
+    let mut h = harness();
+    start_long_running_script(&mut h);
+    h.state_mut().pending.push(C::Exit);
+    h.run_steps(3);
+    assert!(matches!(
+        h.state().confirm,
+        Some(Confirm::StopScript { .. })
+    ));
+    assert!(!h.state().allow_close);
+    assert!(h.state().runner.running);
+    // Cleanup: stop the leftover process.
+    click_button(&mut h, "取消");
+    h.state_mut().runner.stop();
+    wait_runner_stopped(&mut h);
+}
+
+/// Enter and Escape both cancel: the destructive action is never the Enter
+/// default, and the key must not reach the editor or the script input row.
+#[test]
+fn test_stop_script_confirm_enter_and_escape_both_cancel() {
+    let mut h = harness();
+    type_text(&mut h, "keep");
+    start_long_running_script(&mut h);
+    let ids: Vec<u64> = h.state().tabs.iter().map(|t| t.doc.id).collect();
+    h.state_mut().request_close(ids.clone(), true);
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("腳本仍在執行").is_some());
+    // A draft the user has typed in the script input row must survive Cancel.
+    h.state_mut().runner.input = "draft".into();
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().confirm.is_none(), "Enter must cancel");
+    assert!(h.state().runner.running);
+    assert!(!h.state().allow_close);
+    assert_eq!(text(&mut h), "keep", "Enter must not reach the editor");
+    assert_eq!(
+        h.state().runner.input,
+        "draft",
+        "Enter must not submit the script input row"
+    );
+    assert!(
+        !h.state().runner.lines.iter().any(|l| l.starts_with("> ")),
+        "no line was submitted to the script: {:?}",
+        h.state().runner.lines
+    );
+    h.state_mut().request_close(ids, true);
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("腳本仍在執行").is_some());
+    h.state_mut().runner.input = "draft".into();
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().confirm.is_none(), "Escape must cancel");
+    assert!(h.state().runner.running);
+    assert!(!h.state().allow_close);
+    assert_eq!(h.state().runner.input, "draft");
+    assert!(
+        !h.state().runner.lines.iter().any(|l| l.starts_with("> ")),
+        "no line was submitted to the script: {:?}",
+        h.state().runner.lines
+    );
+    // Cleanup: stop the leftover process.
+    h.state_mut().runner.stop();
+    wait_runner_stopped(&mut h);
+}
+
+/// Quitting without a running script shows no script confirmation (behavior
+/// unchanged).
+#[test]
+fn test_closing_without_running_script_does_not_prompt() {
+    let mut h = harness();
+    let ids: Vec<u64> = h.state().tabs.iter().map(|t| t.doc.id).collect();
+    h.state_mut().request_close(ids, true);
+    h.run_steps(3);
+    assert!(h.state().confirm.is_none());
+    assert!(h.query_by_label_contains("腳本仍在執行").is_none());
+    assert!(h.state().allow_close);
+}
+
+/// A dirty document plus a running script: after confirming the stop, the
+/// unsaved-document prompt still appears (it must not be bypassed).
+#[test]
+fn test_stop_script_confirm_keeps_unsaved_document_prompt() {
+    let p = std::env::temp_dir().join(format!("madedit_ui_stop_script_{}.txt", std::process::id()));
+    std::fs::write(&p, "old").unwrap();
+    let mut h = Harness::builder()
+        .allow_missing_glyphs()
+        .with_size([1000.0, 700.0])
+        .build_eframe(|cc| App::with_settings(cc, vec![p.clone()], None, quiet_settings(), None));
+    h.state_mut().settings.ui_language = crate::core::settings::UiLanguage::ZhTw;
+    h.run_steps(3);
+    h.state_mut().doc_mut().replace_all_text("edited");
+    start_long_running_script(&mut h);
+    let ids: Vec<u64> = h.state().tabs.iter().map(|t| t.doc.id).collect();
+    h.state_mut().request_close(ids, true);
+    h.run_steps(3);
+    assert!(matches!(
+        h.state().confirm,
+        Some(Confirm::StopScript { .. })
+    ));
+    click_button(&mut h, "停止腳本並關閉");
+    h.run_steps(3);
+    // The unsaved-document confirmation must follow.
+    assert!(matches!(h.state().confirm, Some(Confirm::Close { .. })));
+    assert!(
+        h.query_all_by_label_contains("尚未儲存").next().is_some(),
+        "the unsaved-document prompt must still appear"
+    );
+    assert!(!h.state().allow_close);
+    // Cleanup: cancel the close, stop the leftover process.
+    click_button(&mut h, "取消");
+    h.run_steps(2);
+    assert!(h.state().confirm.is_none());
+    wait_runner_stopped(&mut h);
+    let _ = std::fs::remove_file(&p);
+}
+
+/// Closing tabs only (`exit == false`) never asks about the running script.
+#[test]
+fn test_closing_single_tab_while_script_running_does_not_prompt() {
+    let mut h = harness();
+    start_long_running_script(&mut h);
+    let id = h.state().tabs[h.state().active].doc.id;
+    h.state_mut().request_close(vec![id], false);
+    h.run_steps(3);
+    assert!(
+        !matches!(h.state().confirm, Some(Confirm::StopScript { .. })),
+        "closing a tab must not ask to stop the script"
+    );
+    assert!(h.state().confirm.is_none());
+    assert!(h.state().runner.running);
+    h.state_mut().runner.stop();
+    wait_runner_stopped(&mut h);
+}
+
+/// A repeated quit request while the confirmation is open must be ignored:
+/// the same dialog stays, the script keeps running, the window stays open.
+#[test]
+fn test_repeated_close_request_waits_for_the_open_confirmation() {
+    let mut h = harness();
+    start_long_running_script(&mut h);
+    let ids: Vec<u64> = h.state().tabs.iter().map(|t| t.doc.id).collect();
+    h.state_mut().request_close(ids, true);
+    h.run_steps(3);
+    assert!(matches!(
+        h.state().confirm,
+        Some(Confirm::StopScript { .. })
+    ));
+    // Second close request while the dialog is open.
+    h.state_mut().request_close(Vec::new(), true);
+    h.run_steps(3);
+    assert!(matches!(
+        h.state().confirm,
+        Some(Confirm::StopScript { .. })
+    ));
+    assert!(!h.state().allow_close);
+    assert!(h.state().runner.running);
+    // Even after the script finishes on its own, the open dialog must be
+    // answered first: a further close request still does not close.
+    h.state_mut().runner.running = false;
+    h.state_mut().request_close(Vec::new(), true);
+    h.run_steps(3);
+    assert!(matches!(
+        h.state().confirm,
+        Some(Confirm::StopScript { .. })
+    ));
+    assert!(!h.state().allow_close);
+    h.state_mut().runner.stop();
+    wait_runner_stopped(&mut h);
+}
+
+/// A close request must not displace another open confirmation, even while a
+/// script is running.
+#[test]
+fn test_close_request_keeps_another_open_confirmation() {
+    let mut h = harness();
+    start_long_running_script(&mut h);
+    h.state_mut().confirm = Some(Confirm::Message {
+        title: "t".into(),
+        text: "body".into(),
+    });
+    h.run_steps(2);
+    h.state_mut().request_close(Vec::new(), true);
+    h.run_steps(3);
+    assert!(matches!(h.state().confirm, Some(Confirm::Message { .. })));
+    assert!(!h.state().allow_close);
+    assert!(h.state().runner.running);
+    h.state_mut().confirm = None;
+    h.state_mut().runner.stop();
+    wait_runner_stopped(&mut h);
+}
+
+/// A window-close request is intercepted in `App::logic`, so it still asks
+/// before closing (this is also the minimized-window path).
+#[test]
+fn test_native_close_request_while_script_running_asks_first() {
+    let mut h = harness();
+    start_long_running_script(&mut h);
+    // Simulate the OS close request the way it arrives in `RawInput`.
+    let info = h
+        .input_mut()
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .expect("the root viewport info exists");
+    info.events.push(egui::ViewportEvent::Close);
+    h.step();
+    // The close is cancelled and the window is brought back for the dialog.
+    let commands = &h
+        .output()
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .expect("the root viewport output exists")
+        .commands;
+    assert!(
+        commands.contains(&egui::ViewportCommand::CancelClose),
+        "the close must be cancelled: {commands:?}"
+    );
+    assert!(
+        commands.contains(&egui::ViewportCommand::Minimized(false)),
+        "the window must be restored: {commands:?}"
+    );
+    assert!(
+        commands.contains(&egui::ViewportCommand::Focus),
+        "the window must be focused: {commands:?}"
+    );
+    h.run_steps(2);
+    assert!(matches!(
+        h.state().confirm,
+        Some(Confirm::StopScript { .. })
+    ));
+    assert!(!h.state().allow_close, "the window must not close yet");
+    assert!(h.state().runner.running);
+    // Cleanup: cancel, then stop the leftover process.
+    click_button(&mut h, "取消");
+    h.state_mut().runner.stop();
+    wait_runner_stopped(&mut h);
 }
 
 /// 關閉代碼折疊時命令只提示、不改變顯示。

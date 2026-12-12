@@ -252,6 +252,44 @@ mod tests {
     }
 
     #[test]
+    fn stop_script_confirm_is_fully_translated() {
+        // Every language must translate the stop-script confirmation keys, and
+        // the body text must keep the {q} placeholder.
+        const KEYS: [&str; 4] = [
+            "confirm.stop_script_title",
+            "confirm.stop_script_text",
+            "confirm.stop_script_question",
+            "confirm.stop_script_confirm",
+        ];
+        const LANGS: [Lang; 9] = [
+            Lang::En,
+            Lang::ZhCn,
+            Lang::Ja,
+            Lang::Ko,
+            Lang::De,
+            Lang::Es,
+            Lang::Fr,
+            Lang::It,
+            Lang::Pt,
+        ];
+        for key in KEYS {
+            for lang in LANGS {
+                assert!(
+                    lookup(lang, key).is_some(),
+                    "{key} is missing the {lang:?} translation"
+                );
+            }
+        }
+        for lang in LANGS {
+            let text = lookup(lang, "confirm.stop_script_text").unwrap();
+            assert!(
+                text.contains("{q}"),
+                "confirm.stop_script_text is missing the {{q}} placeholder: {lang:?}"
+            );
+        }
+    }
+
+    #[test]
     fn every_command_is_translated() {
         const ALL: [Lang; 10] = [
             Lang::En,

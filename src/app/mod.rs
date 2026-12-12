@@ -121,6 +121,13 @@ pub(crate) fn is_raster_image_path(path: &Path) -> bool {
 pub enum Confirm {
     /// 關閉有未存檔修改的文件：依序詢問 `ids` 中每份文件；`exit` 為真時全部處理完後結束程式
     Close { ids: Vec<u64>, exit: bool },
+    /// Quitting while a script is still running: ask to stop it first (Cancel
+    /// is the default); `name` is the script file name captured at raise time.
+    StopScript {
+        ids: Vec<u64>,
+        exit: bool,
+        name: String,
+    },
     /// 解碼有錯的文件仍要存檔
     SaveLossy { id: u64, path: Option<PathBuf> },
     /// 目前編碼無法表示部分字元：可改以 UTF-8 存檔
@@ -899,6 +906,29 @@ impl App {
 
     /// 要求關閉分頁：有未存檔修改的先詢問
     pub fn request_close(&mut self, ids: Vec<u64>, exit: bool) {
+        // While quitting with a script still running, ask first (Cancel is the
+        // default; the name is captured now, the script may finish meanwhile).
+        // Closing tabs only (`exit == false`) is not questioned. A repeated
+        // request while the script confirmation is open waits for the answer
+        // even if the script finished on its own in the meantime, and any
+        // other open confirmation is never displaced.
+        if exit
+            && (self.runner.is_running()
+                || matches!(self.confirm, Some(Confirm::StopScript { .. })))
+        {
+            if self.confirm.is_some() {
+                return;
+            }
+            let name = self.runner.script_name().unwrap_or_default();
+            self.confirm = Some(Confirm::StopScript { ids, exit, name });
+            return;
+        }
+        self.request_close_inner(ids, exit);
+    }
+
+    /// Close flow without the script question: clean tabs close at once, dirty
+    /// documents ask to save first.
+    fn request_close_inner(&mut self, ids: Vec<u64>, exit: bool) {
         let mut clean = Vec::new();
         let mut dirty = Vec::new();
         for id in ids {
@@ -2555,6 +2585,25 @@ impl eframe::App for App {
         for files in requests {
             self.open_external_files(ctx, files);
         }
+        // Closing the window: ask about unsaved changes (and a running script)
+        // first. Handled here in `logic` so a close request is caught even
+        // while the window is minimized, where eframe skips `ui`.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            let asked_script = self.runner.is_running() && self.confirm.is_none();
+            let ids = self.tabs.iter().map(|t| t.doc.id).collect();
+            self.request_close(ids, true);
+            if asked_script && matches!(self.confirm, Some(Confirm::StopScript { .. })) {
+                // The window may be minimized or in the background: bring it
+                // back so the confirmation is actually visible.
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+        }
+        if self.allow_close {
+            self.save_session();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -2612,17 +2661,6 @@ impl eframe::App for App {
         });
         for p in dropped {
             self.open_path(&p);
-        }
-
-        // 關閉視窗：有未存檔修改時先詢問
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            let ids = self.tabs.iter().map(|t| t.doc.id).collect();
-            self.request_close(ids, true);
-        }
-        if self.allow_close {
-            self.save_session();
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
         // 記錄視窗尺寸（全螢幕時不記錄），下次啟動沿用

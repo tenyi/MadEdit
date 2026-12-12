@@ -11,12 +11,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Example custom syntaxes for Visual Basic (VB6, VBA, VBScript, VB.NET) and ASP.NET Web Forms pages (`.aspx`, `.ascx`, `.master`, `.asax`, with C# or VB server code) in `examples/syntaxes/`, with an English and Traditional Chinese guide to installing them and writing your own. They are not bundled: copy them into the `syntaxes` folder beside `settings.json` to use them.
 - The Run Script output panel supports a small one-line protocol that lets a script prefill its bottom input row. When a script prints a whole line starting with `MADEDIT-INPUT:` to standard output, that line is not displayed; the text after the prefix is put into the input row, so the user edits the prefilled parameters and presses Enter. The protocol is interpreter-agnostic — anything that can print one line works (PowerShell, Python, batch, Lua, Squirrel, Node.js). A prefill never replaces text the user has typed, and each submitted line allows the script's next prompt to be prefilled again.
 
+### Fixed
+
+- Closing MadEdit while a script is running now asks for confirmation first; the script and its child processes are stopped only after confirming, and Cancel keeps the script running.
+
 ### 繁體中文
 
 #### 新增
 
 - `examples/syntaxes/` 新增 Visual Basic（VB6、VBA、VBScript、VB.NET）與 ASP.NET Web Forms 網頁（`.aspx`、`.ascx`、`.master`、`.asax`，伺服器端程式碼為 C# 或 VB）的自訂語法範例，並附英文與繁體中文說明，介紹安裝方式與如何自行撰寫。這些語法沒有內建，複製到 `settings.json` 旁的 `syntaxes` 資料夾即可使用。
 - 「執行輸出」面板支援單行協定，讓腳本主動提供輸入行的預填內容：腳本向標準輸出印出以 `MADEDIT-INPUT:` 開頭的整行文字時，該行不會顯示，冒號後的內容會填入底部輸入行，使用者修改預填的參數後按 Enter 即可。協定與直譯器無關——任何能輸出一行文字的腳本都能用（PowerShell、Python、批次檔、Lua、Squirrel、Node.js）。預填不會覆蓋使用者已輸入的文字；每送出一行，腳本的下一個提示就能再次預填。
+
+#### 修正
+
+- 關閉 MadEdit 時若有腳本正在執行，現在會先詢問；確認後才會停止腳本與其子程序，選「取消」則腳本繼續執行。
 
 ## [0.6.13] - 2026-12-08
 

@@ -3024,6 +3024,66 @@ impl App {
                     None => {}
                 }
             }
+            Confirm::StopScript { name, ids, exit } => {
+                // Closing while a script is running. The destructive action is
+                // never the Enter default: both Enter and Escape cancel. The
+                // script name was captured when the confirmation was raised.
+                // The dialog takes the keyboard: its Enter must not reach the
+                // script input row or the editor behind it.
+                if opened && self.shown_confirm.is_none() {
+                    if let Some(focused) = ctx.memory(|m| m.focused()) {
+                        ctx.memory_mut(|m| m.surrender_focus(focused));
+                    }
+                }
+                let text = self.tf(
+                    "confirm.stop_script_text",
+                    "腳本「{q}」仍在執行。關閉 MadEdit 時會先終止它，以及它啟動的所有子程序。",
+                    None,
+                    Some(name),
+                );
+                let question = self.t(
+                    "confirm.stop_script_question",
+                    "要停止腳本並關閉 MadEdit 嗎？",
+                );
+                let mut choice = None;
+                modal.show(ctx, |ui| {
+                    confirm_body(
+                        ui,
+                        opened,
+                        self.t("confirm.stop_script_title", "腳本仍在執行"),
+                        &[&text, &question],
+                    );
+                    footer(ui, |ui| {
+                        if ui.button(self.t("btn.cancel", "取消")).clicked()
+                            || enter_pressed(ui, opened)
+                            || (!opened && ui.input(|i| i.key_pressed(Key::Escape)))
+                        {
+                            choice = Some(false);
+                        }
+                        if danger_button(
+                            ui,
+                            self.t("confirm.stop_script_confirm", "停止腳本並關閉"),
+                        )
+                        .clicked()
+                        {
+                            choice = Some(true);
+                        }
+                    });
+                });
+                if let Some(stop) = choice {
+                    keep = false;
+                    if stop {
+                        // Stop only a still-running process: the script may
+                        // have finished on its own while the dialog was open.
+                        if self.runner.is_running() {
+                            self.runner.stop();
+                        }
+                        let (ids, exit) = (ids.clone(), *exit);
+                        self.request_close_inner(ids, exit);
+                        return;
+                    }
+                }
+            }
             Confirm::SaveLossy { id, path } => {
                 let mut choice = None;
                 modal.show(ctx, |ui| {

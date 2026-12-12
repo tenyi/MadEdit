@@ -287,6 +287,23 @@ impl ScriptRunner {
         self.kill_tree();
     }
 
+    /// Whether a script process is currently running.
+    pub fn is_running(&self) -> bool {
+        self.running
+    }
+
+    /// File name of the running script; None when nothing runs or no path is
+    /// recorded. The close-while-running confirmation shows it to the user.
+    pub fn script_name(&self) -> Option<String> {
+        if !self.running {
+            return None;
+        }
+        self.script_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+    }
+
     /// 記錄檔的完整路徑：優先使用者覆寫（log_path），否則「腳本所在目錄／腳本檔名.result」
     /// （`a.nut` → `a.nut.result`、`a.py` → `a.py.result`；直接在腳本名後追加 .result，
     /// 檔名排序時與腳本相鄰、綁定關係一目了然，主名與副檔名組合唯一，互不覆蓋）；
@@ -1065,7 +1082,11 @@ impl App {
                 let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                 // egui 的單行 TextEdit 在按 Enter 時會**先交出焦點**，所以不能用 has_focus 判斷，
                 // 必須用「失去焦點的那一幀且按著 Enter」：點別處失焦不送出，按 Enter 送出
-                if resp.lost_focus() && enter {
+                // While a confirmation dialog is open, the row is in the
+                // just-lost-focus state one frame after the dialog took the
+                // keyboard: that Enter belongs to the dialog and must not be
+                // submitted to the script.
+                if resp.lost_focus() && enter && self.confirm.is_none() {
                     let line = std::mem::take(&mut self.runner.input);
                     if let Err(e) = self.runner.send_line(&line) {
                         let hint = format!(
@@ -1169,6 +1190,25 @@ fn selected_or_all(text: &str, sel: Option<(usize, usize)>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_script_name_reports_only_a_running_script() {
+        let mut runner = ScriptRunner::default();
+        // Not running: no name even with a recorded path.
+        runner.script_path = Some(std::path::PathBuf::from("/work/long_job.nut"));
+        assert_eq!(runner.script_name(), None);
+        // Running without a recorded path (started via start_process): still Some-free.
+        runner.running = true;
+        runner.script_path = None;
+        assert_eq!(runner.script_name(), None);
+        assert!(runner.is_running());
+        // Running with a path: the file name only.
+        runner.script_path = Some(std::path::PathBuf::from("/work/long_job.nut"));
+        assert_eq!(runner.script_name().as_deref(), Some("long_job.nut"));
+        runner.running = false;
+        assert!(!runner.is_running());
+        assert_eq!(runner.script_name(), None);
+    }
 
     #[test]
     fn test_interpreter_mapping_by_extension() {
