@@ -1654,10 +1654,12 @@ fn test_options_graphics_hides_backend_and_windows_fallback_on_macos() {
 #[cfg(windows)]
 #[test]
 fn test_options_graphics_software_fallback_toggles_and_applies_on_ok() {
+    use eframe::egui::accesskit::Role;
     let mut h = harness();
     h.state_mut().pending.push(C::Options);
     h.run_steps(3);
-    h.get_by_label("使用軟體繪製（備援）").click();
+    h.get_by_role_and_label(Role::Switch, "使用軟體繪製（備援）")
+        .click();
     h.run_steps(3);
     assert!(!h.state_mut().settings.graphics_software_fallback);
     h.get_by_label("確定").click();
