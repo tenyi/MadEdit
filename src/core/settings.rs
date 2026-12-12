@@ -46,6 +46,33 @@ pub enum ThemeChoice {
     Dark,
 }
 
+/// Graphics backend used at startup; takes effect after a restart. Variant names are the
+/// persisted names in settings.json. `Auto` prefers DirectX 12 with an OpenGL fallback on
+/// Windows and uses the platform default elsewhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum GraphicsBackend {
+    #[default]
+    #[serde(rename = "auto", alias = "directx")]
+    Auto,
+    #[serde(rename = "vulkan")]
+    Vulkan,
+    #[serde(rename = "opengl")]
+    OpenGL,
+}
+
+/// Which GPU wgpu prefers at startup; takes effect after a restart. "System" takes the
+/// adapter the OS treats as this app's default, normally the one driving the display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum GpuPreference {
+    #[default]
+    #[serde(rename = "system")]
+    System,
+    #[serde(rename = "power_saving")]
+    PowerSaving,
+    #[serde(rename = "high_performance")]
+    HighPerformance,
+}
+
 /// 介面語言。`System` 跟隨作業系統；其餘為固定語言。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum UiLanguage {
@@ -590,6 +617,12 @@ pub struct Settings {
     pub enforce_default_encoding: bool,
     /// 超過此大小（MB）的檔案只以十六進位模式開啟
     pub max_text_file_mb: u64,
+    /// Graphics backend for the next start; `Auto` prefers DirectX 12 (with OpenGL fallback) on Windows and the platform default elsewhere
+    pub graphics_backend: GraphicsBackend,
+    /// GPU preference for the next start; "System" takes the OS default adapter, normally the one driving the display
+    pub gpu_preference: GpuPreference,
+    /// Windows-only software (CPU/WARP) rendering fallback for the next start; ignored outside Windows
+    pub graphics_software_fallback: bool,
     pub open_view_mode: OpenViewMode,
     pub max_search_result_chars: usize,
     pub reload_files_on_startup: bool,
@@ -718,6 +751,9 @@ impl Default for Settings {
             fallback_encoding: "Big5".into(),
             enforce_default_encoding: false,
             max_text_file_mb: 100,
+            graphics_backend: GraphicsBackend::Auto,
+            gpu_preference: GpuPreference::System,
+            graphics_software_fallback: false,
             open_view_mode: OpenViewMode::Auto,
             max_search_result_chars: 100,
             reload_files_on_startup: true,
@@ -1304,6 +1340,70 @@ mod tests {
         // 舊版設定檔沒有這個欄位：維持提示流程
         let legacy: Settings = serde_json::from_str(r#"{"tab_size": 8}"#).unwrap();
         assert!(!legacy.auto_reload_external);
+    }
+
+    #[test]
+    fn test_graphics_backend_defaults_to_auto_and_roundtrips() {
+        // Auto is the default (DX12 with OpenGL fallback on Windows, platform default elsewhere):
+        // Vulkan keeps losing the device on the machines this option was added for, so only an
+        // explicit choice may select it.
+        assert_eq!(Settings::default().graphics_backend, GraphicsBackend::Auto);
+        let mut s = Settings::default();
+        s.graphics_backend = GraphicsBackend::Vulkan;
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.graphics_backend, GraphicsBackend::Vulkan);
+        // Legacy settings files lack this field (or may use the earlier "directx" alias):
+        // fall back to the default backend.
+        let legacy: Settings = serde_json::from_str(r#"{"tab_size": 8}"#).unwrap();
+        assert_eq!(legacy.graphics_backend, GraphicsBackend::Auto);
+        let aliased: Settings = serde_json::from_str(r#"{"graphics_backend": "directx"}"#).unwrap();
+        assert_eq!(aliased.graphics_backend, GraphicsBackend::Auto);
+        // The persisted names in settings.json are stable identifiers.
+        assert_eq!(
+            serde_json::to_string(&GraphicsBackend::Auto).unwrap(),
+            "\"auto\""
+        );
+        assert_eq!(
+            serde_json::to_string(&GraphicsBackend::Vulkan).unwrap(),
+            "\"vulkan\""
+        );
+        assert_eq!(
+            serde_json::to_string(&GraphicsBackend::OpenGL).unwrap(),
+            "\"opengl\""
+        );
+        // Software fallback defaults to false and round-trips.
+        assert!(!Settings::default().graphics_software_fallback);
+        assert!(!legacy.graphics_software_fallback);
+        s.graphics_software_fallback = true;
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert!(back.graphics_software_fallback);
+    }
+
+    #[test]
+    fn test_gpu_preference_defaults_to_system_and_roundtrips() {
+        // "System" is the default: it selects the adapter driving the display, which is
+        // what a 2D editor needs; the discrete GPU is opt-in.
+        assert_eq!(Settings::default().gpu_preference, GpuPreference::System);
+        let mut s = Settings::default();
+        s.gpu_preference = GpuPreference::HighPerformance;
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.gpu_preference, GpuPreference::HighPerformance);
+        // Legacy settings files lack this field: fall back to the system default.
+        let legacy: Settings = serde_json::from_str(r#"{"tab_size": 8}"#).unwrap();
+        assert_eq!(legacy.gpu_preference, GpuPreference::System);
+        // The persisted names in settings.json are stable identifiers.
+        assert_eq!(
+            serde_json::to_string(&GpuPreference::System).unwrap(),
+            "\"system\""
+        );
+        assert_eq!(
+            serde_json::to_string(&GpuPreference::PowerSaving).unwrap(),
+            "\"power_saving\""
+        );
+        assert_eq!(
+            serde_json::to_string(&GpuPreference::HighPerformance).unwrap(),
+            "\"high_performance\""
+        );
     }
 
     #[test]

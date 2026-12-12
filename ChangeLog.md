@@ -10,6 +10,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - Example custom syntaxes for Visual Basic (VB6, VBA, VBScript, VB.NET) and ASP.NET Web Forms pages (`.aspx`, `.ascx`, `.master`, `.asax`, with C# or VB server code) in `examples/syntaxes/`, with an English and Traditional Chinese guide to installing them and writing your own. They are not bundled: copy them into the `syntaxes` folder beside `settings.json` to use them.
 - The Run Script output panel supports a small one-line protocol that lets a script prefill its bottom input row. When a script prints a whole line starting with `MADEDIT-INPUT:` to standard output, that line is not displayed; the text after the prefix is put into the input row, so the user edits the prefilled parameters and presses Enter. The protocol is interpreter-agnostic — anything that can print one line works (PowerShell, Python, batch, Lua, Squirrel, Node.js). A prefill never replaces text the user has typed, and each submitted line allows the script's next prompt to be prefilled again.
+- Options > General > Graphics selects the graphics backend for the next start on Windows and Linux (DirectX 12 with OpenGL fallback by default on Windows, the platform default on Linux, or Vulkan or OpenGL), adds a Windows-only software rendering (CPU/WARP) fallback toggle, and shows the GPU and backend currently in use. If a non-default graphics choice cannot start, the setting falls back to defaults and the next start says so.
+- Options > General > Graphics also selects the GPU preference for the next start — system default, power saving or high performance — with a hint to use the GPU the display is connected to.
+
+### Changed
+
+- Windows: the default graphics backend now prefers DirectX 12 with OpenGL fallback (previously Vulkan, wgpu's default pick).
+- The default GPU preference is now the system default adapter, normally the GPU driving the display; previously high performance, the discrete GPU on dual-GPU laptops.
 
 ### Fixed
 
@@ -21,6 +28,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - `examples/syntaxes/` 新增 Visual Basic（VB6、VBA、VBScript、VB.NET）與 ASP.NET Web Forms 網頁（`.aspx`、`.ascx`、`.master`、`.asax`，伺服器端程式碼為 C# 或 VB）的自訂語法範例，並附英文與繁體中文說明，介紹安裝方式與如何自行撰寫。這些語法沒有內建，複製到 `settings.json` 旁的 `syntaxes` 資料夾即可使用。
 - 「執行輸出」面板支援單行協定，讓腳本主動提供輸入行的預填內容：腳本向標準輸出印出以 `MADEDIT-INPUT:` 開頭的整行文字時，該行不會顯示，冒號後的內容會填入底部輸入行，使用者修改預填的參數後按 Enter 即可。協定與直譯器無關——任何能輸出一行文字的腳本都能用（PowerShell、Python、批次檔、Lua、Squirrel、Node.js）。預填不會覆蓋使用者已輸入的文字；每送出一行，腳本的下一個提示就能再次預填。
+- 「選項 > 一般 > 圖形」可在 Windows 與 Linux 選擇下次啟動的圖形後端（Windows 預設 DirectX 12 並在無法使用時退回 OpenGL，Linux 為系統預設；另可選 Vulkan 或 OpenGL），在 Windows 提供軟體繪製（CPU／WARP）備援開關，並顯示目前使用的 GPU 與後端；所選非預設圖形設定無法啟動時會自動改回預設，並在下次啟動時提示。
+- 「選項 > 一般 > 圖形」亦可選擇下次啟動的 GPU 偏好——跟隨系統、省電或高效能，並附上「建議使用接顯示器的顯示卡」的提示。
+
+#### 變更
+
+- Windows 的預設圖形後端改為優先 DirectX 12 並在無法使用時退回 OpenGL（原本是 Vulkan，即 wgpu 的預設選擇）。
+- 預設 GPU 偏好改為系統預設顯示卡（通常是驅動顯示器的那塊 GPU）；原本是高效能，即雙顯示卡筆記型電腦上的獨立顯示卡。
 
 #### 修正
 

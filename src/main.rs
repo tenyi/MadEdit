@@ -3,6 +3,7 @@
 
 mod app;
 mod core;
+mod graphics;
 #[cfg(target_os = "macos")]
 mod macos;
 mod single_instance;
@@ -48,9 +49,12 @@ fn main() -> eframe::Result {
         None
     };
 
-    let size = core::settings::Settings::load()
-        .window_size
-        .unwrap_or((1200.0, 780.0));
+    let settings = core::settings::Settings::load();
+    let size = settings.window_size.unwrap_or((1200.0, 780.0));
+    let backend = settings.graphics_backend;
+    let gpu_pref = settings.gpu_preference;
+    let software_fallback = settings.graphics_software_fallback;
+    let is_screenshot = screenshot.is_some();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("MadEdit")
         .with_inner_size([size.0.max(400.0), size.1.max(300.0)])
@@ -75,6 +79,9 @@ fn main() -> eframe::Result {
     // 舊版 Mesa 軟體繪製（如 Ubuntu 20.04 的 llvmpipe）達不到時會直接啟動失敗。
     // 這裡把要求值壓到顯示卡實際支援的範圍內；編輯器只畫 2D 介面，用不到那麼多。
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
+        setup.instance_descriptor.backends = graphics::backends_for(backend);
+        setup.power_preference = graphics::power_preference_for(gpu_pref);
+        setup.native_adapter_selector = graphics::software_adapter_selector(software_fallback);
         let base = setup.device_descriptor.clone();
         setup.device_descriptor = Arc::new(move |adapter| {
             let mut desc = base(adapter);
@@ -82,7 +89,7 @@ fn main() -> eframe::Result {
             desc
         });
     }
-    eframe::run_native(
+    let result = eframe::run_native(
         "MadEdit",
         options,
         Box::new(|cc| {
@@ -93,7 +100,37 @@ fn main() -> eframe::Result {
             }
             Ok(Box::new(app))
         }),
-    )
+    );
+    // A non-default graphics setting that cannot start must not brick the program: restore
+    // defaults and tell the user on the next start. `WGPU_BACKEND` overriding the setting,
+    // screenshot captures, or the default itself failing are not blamed on the setting.
+    if !is_screenshot
+        && let Err(err) = &result
+        && matches!(err, eframe::Error::Wgpu(_))
+        && let Some(failed_name) = graphics::failed_override_name(
+            backend,
+            software_fallback,
+            cfg!(windows),
+            eframe::egui_wgpu::wgpu::Backends::from_env().is_some(),
+        )
+    {
+        if let Some(dir) =
+            core::settings::Settings::path().and_then(|p| p.parent().map(PathBuf::from))
+        {
+            // Reload instead of reusing the startup snapshot: `on_exit` may have already
+            // saved this session's windows, history and geometry — saving the snapshot
+            // would roll them back. When startup fails while building the window,
+            // `on_exit` never runs, so reloading also keeps any session the user saved
+            // in an earlier run. Only the graphics override fields are reset; `save()`
+            // creates the settings directory when needed, so the notice has somewhere to go.
+            let mut fixed = core::settings::Settings::load();
+            fixed.graphics_backend = core::settings::GraphicsBackend::Auto;
+            fixed.graphics_software_fallback = false;
+            let _ = fixed.save();
+            graphics::write_startup_notice_name(&dir, &failed_name);
+        }
+    }
+    result
 }
 
 #[cfg(test)]

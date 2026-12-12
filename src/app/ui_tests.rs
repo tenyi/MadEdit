@@ -1588,6 +1588,142 @@ fn test_options_choice_wins_over_later_toolbar_change() {
     assert!(!App::is_dark(&h.ctx));
 }
 
+// macOS only uses Metal (the platform default), so the backend row is hidden there.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn test_options_graphics_backend_selects_and_applies_on_ok() {
+    use crate::core::settings::GraphicsBackend;
+    use eframe::egui::accesskit::Role;
+    let mut h = harness();
+    h.state_mut().pending.push(C::Options);
+    h.run_steps(3);
+    // Pick Vulkan inside the dialog; the choice only lands in settings on OK.
+    h.get_by_role_and_label(Role::RadioButton, "Vulkan").click();
+    h.run_steps(3);
+    // Until OK the draft has not been applied to the settings.
+    assert_eq!(
+        h.state_mut().settings.graphics_backend,
+        GraphicsBackend::Auto
+    );
+    h.get_by_label("確定").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state_mut().settings.graphics_backend,
+        GraphicsBackend::Vulkan
+    );
+    // Switching back to the default must work the same way. Outside Windows the Auto
+    // choice is the platform default, so the segment label differs there.
+    let default_label = if cfg!(windows) {
+        "DirectX 12（預設）"
+    } else {
+        "自動（預設）"
+    };
+    h.state_mut().pending.push(C::Options);
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::RadioButton, default_label)
+        .click();
+    h.run_steps(3);
+    h.get_by_label("確定").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state_mut().settings.graphics_backend,
+        GraphicsBackend::Auto
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn test_options_graphics_hides_backend_and_windows_fallback_on_macos() {
+    use eframe::egui::accesskit::Role;
+    let mut h = harness();
+    h.state_mut().pending.push(C::Options);
+    h.run_steps(3);
+    assert!(h.query_by_label("圖形後端").is_none());
+    assert!(
+        h.query_by_role_and_label(Role::RadioButton, "自動（預設）")
+            .is_none()
+    );
+    assert!(
+        h.query_by_role_and_label(Role::RadioButton, "Vulkan")
+            .is_none()
+    );
+    assert!(h.query_by_label_contains("使用軟體繪製").is_none());
+    assert!(h.query_by_label("GPU 偏好").is_some());
+}
+
+#[cfg(windows)]
+#[test]
+fn test_options_graphics_software_fallback_toggles_and_applies_on_ok() {
+    let mut h = harness();
+    h.state_mut().pending.push(C::Options);
+    h.run_steps(3);
+    h.get_by_label("使用軟體繪製（備援）").click();
+    h.run_steps(3);
+    assert!(!h.state_mut().settings.graphics_software_fallback);
+    h.get_by_label("確定").click();
+    h.run_steps(3);
+    assert!(h.state_mut().settings.graphics_software_fallback);
+}
+
+#[test]
+fn test_options_graphics_shows_gpu_or_unknown() {
+    use super::GpuInfo;
+    let mut h = harness();
+    h.state_mut().gpu = Some(GpuInfo {
+        name: "Intel(R) UHD Graphics".into(),
+        device_type: "IntegratedGpu".into(),
+        backend: "DirectX 12".into(),
+    });
+    h.state_mut().pending.push(C::Options);
+    h.run_steps(3);
+    // The GPU line is one label ("目前 GPU：name (device) - backend"); match its full text.
+    assert!(
+        h.query_by_label_contains("目前 GPU：Intel(R) UHD Graphics (IntegratedGpu) - DirectX 12")
+            .is_some()
+    );
+    h.get_by_label("取消").click();
+    h.run_steps(3);
+    // Without adapter info (headless start) the dialog says it is unavailable.
+    h.state_mut().gpu = None;
+    h.state_mut().pending.push(C::Options);
+    h.run_steps(3);
+    // The GPU line is one label ("目前 GPU：..."), so match a fragment of it.
+    assert!(h.query_by_label_contains("（無法取得）").is_some());
+}
+
+#[test]
+fn test_options_gpu_preference_selects_and_applies_on_ok() {
+    use crate::core::settings::GpuPreference;
+    let mut h = harness();
+    h.state_mut().pending.push(C::Options);
+    h.run_steps(3);
+    // The combo box button's accessible label is the selected option's text. Pick power
+    // saving inside the dialog; the choice only lands in settings on OK.
+    h.get_by_label("跟隨系統（預設）").click();
+    h.run_steps(3);
+    h.get_by_label("省電").click();
+    h.run_steps(3);
+    // Until OK the draft has not been applied to the settings.
+    assert_eq!(h.state_mut().settings.gpu_preference, GpuPreference::System);
+    h.get_by_label("確定").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state_mut().settings.gpu_preference,
+        GpuPreference::PowerSaving
+    );
+    // Switching back to the default must work the same way. The button now reads 省電,
+    // so 跟隨系統（預設） only matches the popup's selectable item.
+    h.state_mut().pending.push(C::Options);
+    h.run_steps(3);
+    h.get_by_label("省電").click();
+    h.run_steps(3);
+    h.get_by_label("跟隨系統（預設）").click();
+    h.run_steps(3);
+    h.get_by_label("確定").click();
+    h.run_steps(3);
+    assert_eq!(h.state_mut().settings.gpu_preference, GpuPreference::System);
+}
+
 #[test]
 fn test_paste_event_inserts_text() {
     let mut h = harness();
