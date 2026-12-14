@@ -8,8 +8,9 @@
 # 架構為 x86_64 或 aarch64，省略時與 make_linux_dist.sh 相同（本機架構）。
 # 會先產生同架構的 tar.gz 發行目錄，再把執行檔與拼字字典包進 AppImage。
 #
-# 需要：curl，以及 make_linux_dist.sh 的建置依賴（cargo-zigbuild、zig）。
+# 需要：curl、python3、sha256sum（或 shasum），以及 make_linux_dist.sh 的建置依賴（cargo-zigbuild、zig）。
 # linuxdeploy 與 appimagetool 會下載到 target/appimage-tools/（已在 .gitignore 的 target 內）。
+# 版本、網址與 SHA-256 一律取自 assets/appimage/manifest.json；雜湊不符就中止，不會執行下載的檔案。
 set -euo pipefail
 
 if [[ "$(uname)" != "Linux" ]]; then
@@ -48,23 +49,68 @@ if [[ ! -x "${STAGE}/${APP_NAME}" ]]; then
 fi
 
 # --- 下載 AppImage 工具 ---------------------------------------------------
+# Pinned release builds only (never the moving `continuous` tag). A download lands in
+# <name>.partial and is made executable only after its SHA-256 matches the manifest;
+# a cached copy is re-checked on every run, so a stale or tampered file is replaced.
+TOOL_MANIFEST="${ROOT}/assets/appimage/manifest.json"
 TOOL_DIR="${ROOT}/target/appimage-tools"
 mkdir -p "${TOOL_DIR}"
-fetch_tool() {
-    local url="$1" dest="$2"
-    if [[ ! -x "${dest}" ]]; then
-        echo "下載 $(basename "${dest}")..."
-        curl -fL --retry 3 --retry-delay 2 -o "${dest}.partial" "${url}"
-        chmod +x "${dest}.partial"
-        mv "${dest}.partial" "${dest}"
+sha256_of() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | cut -d' ' -f1
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | cut -d' ' -f1
+    else
+        echo "需要 sha256sum 或 shasum 來驗證下載的工具" >&2
+        return 1
     fi
 }
-fetch_tool \
-    "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-${ARCH}.AppImage" \
-    "${TOOL_DIR}/linuxdeploy-${ARCH}.AppImage"
-fetch_tool \
-    "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${ARCH}.AppImage" \
-    "${TOOL_DIR}/appimagetool-${ARCH}.AppImage"
+# manifest_field <工具> <架構> <url|sha256>
+manifest_field() {
+    python3 - "${TOOL_MANIFEST}" "$1" "$2" "$3" <<'PY'
+import json
+import re
+import sys
+
+manifest, tool, arch, field = sys.argv[1:]
+with open(manifest, encoding="utf-8") as f:
+    data = json.load(f)
+try:
+    value = data[tool]["targets"][arch][field]
+except KeyError:
+    sys.exit(f"{manifest} 沒有 {tool}（{arch}）的 {field}")
+if field == "sha256" and not re.fullmatch(r"[0-9a-f]{64}", value):
+    sys.exit(f"{manifest} 中 {tool}（{arch}）的 sha256 格式不正確")
+if field == "url" and not value.startswith("https://"):
+    sys.exit(f"{manifest} 中 {tool}（{arch}）的網址必須是 https")
+print(value)
+PY
+}
+fetch_tool() {
+    local tool="$1"
+    local url expected dest actual
+    url="$(manifest_field "${tool}" "${ARCH}" url)"
+    expected="$(manifest_field "${tool}" "${ARCH}" sha256)"
+    dest="${TOOL_DIR}/${tool}-${ARCH}.AppImage"
+    if [[ -x "${dest}" ]] && [[ "$(sha256_of "${dest}")" == "${expected}" ]]; then
+        return 0
+    fi
+    rm -f "${dest}" "${dest}.partial"
+    echo "下載 ${tool}（${ARCH}）..."
+    curl -fL --retry 3 --retry-delay 2 -o "${dest}.partial" "${url}"
+    actual="$(sha256_of "${dest}.partial")"
+    if [[ "${actual}" != "${expected}" ]]; then
+        rm -f "${dest}.partial"
+        echo "SHA-256 不符：${url}" >&2
+        echo "  預期：${expected}" >&2
+        echo "  實際：${actual}" >&2
+        exit 1
+    fi
+    chmod +x "${dest}.partial"
+    mv "${dest}.partial" "${dest}"
+}
+fetch_tool linuxdeploy
+fetch_tool appimagetool
 
 # 無 FUSE 的 CI 環境改為解壓後執行。
 export APPIMAGE_EXTRACT_AND_RUN=1

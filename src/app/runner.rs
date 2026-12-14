@@ -789,10 +789,35 @@ pub fn interpreter_for(ext: &str) -> Option<(String, Vec<String>)> {
                 "-File".into(),
             ],
         )),
-        // Windows 批處理：交給 cmd /c 執行（工作目錄由呼叫端設為 .bat 所在資料夾）
-        ".bat" | ".cmd" => Some(("cmd".into(), vec!["/c".into()])),
+        // Windows batch files (.bat/.cmd) are not run through an interpreter here: see
+        // `script_command`, which hands the file itself to the OS.
         _ => None,
     }
+}
+
+/// True for Windows batch scripts, which `script_command` runs directly.
+pub fn is_batch_ext(ext: &str) -> bool {
+    matches!(ext, ".bat" | ".cmd")
+}
+
+/// Program and arguments that run the script `file`, whose lowercase extension (with
+/// the dot) is `ext`; `None` for an unknown script type.
+///
+/// A batch file is passed as the program itself instead of `cmd /c <path>`. Rust's std
+/// then starts `cmd.exe /d /c` with the batch path wrapped in quotes, so `&`, `|`, `<`,
+/// `>` and `^` in a file name such as `R&D.bat` stay part of the name instead of being
+/// parsed as extra commands. The working directory is still set by the caller.
+/// Residual: cmd expands `%NAME%` even inside quotes, so a batch file whose own name
+/// contains a `%VAR%` reference can still have that part expanded; std does not escape
+/// `%` in the program path.
+pub fn script_command(ext: &str, file: &Path) -> Option<(String, Vec<String>)> {
+    let file = file.display().to_string();
+    if is_batch_ext(ext) {
+        return Some((file, Vec::new()));
+    }
+    let (program, mut args) = interpreter_for(ext)?;
+    args.push(file);
+    Some((program, args))
 }
 
 impl App {
@@ -814,13 +839,13 @@ impl App {
             .and_then(|e| e.to_str())
             .map(|e| format!(".{}", e.to_ascii_lowercase()))
             .unwrap_or_default();
-        let Some((program, mut args)) = interpreter_for(&ext) else {
+        if !is_batch_ext(&ext) && interpreter_for(&ext).is_none() {
             let hint = self
                 .t("run.unknown_ext", "無法識別的腳本類型：{q}")
                 .replace("{q}", &ext);
             self.set_status(hint);
             return;
-        };
+        }
         let (selection, encoding, has_bom) = {
             let doc = self.doc();
             let text = doc.editor.selected_text();
@@ -873,7 +898,7 @@ impl App {
         let file = crate::core::favorites::clean_path(file);
         // The log follows the source document (<dir>/<name>.result), never the selection's temp file
         self.runner.script_path = self.doc().path.clone();
-        args.push(file.display().to_string());
+        let (program, args) = script_command(&ext, &file).expect("script type checked above");
         let cwd = self
             .doc()
             .path
@@ -1348,11 +1373,9 @@ mod tests {
         assert_eq!(py, "python");
         assert_eq!(py_args, vec!["-u".to_string()]);
         assert_eq!(interpreter_for(".lua").expect("lua").0, "lua");
-        // Windows 批處理交給 cmd /c，工作目錄已是 .bat 所在資料夾
-        let (bat, bat_args) = interpreter_for(".bat").expect("bat");
-        assert_eq!(bat, "cmd");
-        assert_eq!(bat_args, vec!["/c".to_string()]);
-        assert_eq!(interpreter_for(".cmd").expect("cmd").0, "cmd");
+        // Windows batch files are run directly (see script_command), not via an interpreter
+        assert!(interpreter_for(".bat").is_none());
+        assert!(interpreter_for(".cmd").is_none());
         let (ps1, ps1_args) = interpreter_for(".ps1").expect("ps1");
         assert_eq!(ps1, "powershell");
         assert_eq!(
@@ -1367,6 +1390,72 @@ mod tests {
         );
         assert!(interpreter_for(".txt").is_none());
         assert!(interpreter_for("").is_none());
+    }
+
+    /// A batch file becomes the program itself (no `cmd /c <path>` string); other
+    /// scripts get the interpreter with the file appended after its fixed arguments.
+    #[test]
+    fn test_script_command_runs_batch_files_directly() {
+        let bat = Path::new("scripts").join("R&D.bat");
+        assert_eq!(
+            script_command(".bat", &bat),
+            Some((bat.display().to_string(), Vec::new()))
+        );
+        let cmd = Path::new("scripts").join("a&echo.cmd");
+        assert_eq!(
+            script_command(".cmd", &cmd),
+            Some((cmd.display().to_string(), Vec::new()))
+        );
+        let py = Path::new("scripts").join("a&b.py");
+        assert_eq!(
+            script_command(".py", &py),
+            Some((
+                "python".to_string(),
+                vec!["-u".to_string(), py.display().to_string()]
+            ))
+        );
+        assert_eq!(script_command(".txt", &py), None);
+    }
+
+    /// SEC-001 regression: shell metacharacters in a batch file name must not be parsed
+    /// as extra commands. With the old `cmd /c <path>` form, `a&echo.bat` ran `<dir>\a`
+    /// and then `echo.bat` (printing "bat"), and `R&D.cmd` failed to run at all.
+    #[cfg(windows)]
+    #[test]
+    fn test_batch_file_names_with_ampersand_run_as_one_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (name, marker) in [
+            ("a&echo.bat", "madedit-batch-marker-1"),
+            ("R&D.bat", "madedit-batch-marker-2"),
+            ("x&echo.cmd", "madedit-batch-marker-3"),
+        ] {
+            let file = dir.path().join(name);
+            std::fs::write(&file, format!("@echo off\r\necho {marker}\r\n")).expect("write bat");
+            let ext = format!(
+                ".{}",
+                file.extension().and_then(|e| e.to_str()).expect("ext")
+            );
+            let (program, args) = script_command(&ext, &file).expect("batch command");
+            let mut runner = ScriptRunner::default();
+            runner
+                .start_process(&program, &args, Some(dir.path()))
+                .expect("spawn batch file");
+            let ctx = egui::Context::default();
+            let deadline = Instant::now() + std::time::Duration::from_secs(10);
+            while runner.running && Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                runner.poll(&ctx);
+            }
+            assert!(!runner.running, "{name}: child exited");
+            let output: Vec<&str> = runner
+                .lines
+                .iter()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty())
+                .collect();
+            assert_eq!(output, [marker], "{name}: only the marker is printed");
+            assert_eq!(runner.exit, Some(Ok(0)), "{name}: exit code");
+        }
     }
 
     #[test]

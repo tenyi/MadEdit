@@ -6,17 +6,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- The Linux AppImage build now downloads fixed releases of linuxdeploy (1-alpha-20251107-1) and appimagetool (1.9.1) instead of the moving `continuous` builds. Their SHA-256 hashes are kept in `assets/appimage/manifest.json`, and the build stops if a download, or a previously downloaded copy, does not match.
+
 ### Fixed
 
 - Script output is now read while the window is minimized, occluded or the screen is locked, so a long-running script is no longer held up by a full output pipe; script output polling no longer runs on a fixed 16 ms timer — the reader threads wake the UI when output arrives, and a slow keep-alive runs while a script is running.
 - Closing MadEdit while a script is running now asks for confirmation first; the script and its child processes are stopped only after confirming, and Cancel keeps the script running.
+- Run Script (F5) no longer passes a batch file to `cmd /c` as a plain string. The `.bat` or `.cmd` file is now started directly, so its name is quoted and characters such as `&` stay part of the file name: `R&D.bat` now runs, and a name like `a&echo.bat` can no longer start extra commands. Only `%NAME%` references inside a batch file's own name are still expanded by `cmd`.
 
 ### 繁體中文
+
+#### 變更
+
+- Linux AppImage 打包改為下載固定版本的 linuxdeploy（1-alpha-20251107-1）與 appimagetool（1.9.1），不再使用持續變動的 `continuous` 版本；兩者的 SHA-256 記錄在 `assets/appimage/manifest.json`，下載的檔案或先前已下載的檔案雜湊不符時，打包會直接中止。
 
 #### 修正
 
 - 視窗最小化、被遮蔽或螢幕鎖定期間仍會持續讀取腳本輸出，長時間執行的腳本不再因輸出管道塞滿而停住；腳本輸出輪詢不再以固定 16 毫秒計時器空轉，改由讀取執行緒在有新輸出時喚醒介面，並在腳本執行期間以低頻率重繪維持喚醒。
 - 關閉 MadEdit 時若有腳本正在執行，現在會先詢問；確認後才會停止腳本與其子程序，選「取消」則腳本繼續執行。
+- 「運行腳本」（F5）不再把批次檔路徑以字串交給 `cmd /c`，改為直接啟動 `.bat` 或 `.cmd` 檔，檔名會加上引號，`&` 等字元保留為檔名的一部分：`R&D.bat` 現在能正常執行，`a&echo.bat` 之類的檔名也無法再夾帶其他命令。唯有批次檔檔名中的 `%NAME%` 參照仍會被 `cmd` 展開。
 
 ## [0.6.14] - 2026-12-12
 
