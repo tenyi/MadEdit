@@ -6818,9 +6818,10 @@ fn start_long_running_script(h: &mut Harness<'static, App>) {
 }
 
 /// Wait for the runner to finish after a stop (the kill tree is asynchronous).
+/// Up to about 15s: taskkill is slow while the full parallel test suite runs.
 fn wait_runner_stopped(h: &mut Harness<'static, App>) {
     use std::time::Duration;
-    for _ in 0..150 {
+    for _ in 0..500 {
         h.state_mut().runner.poll(&eframe::egui::Context::default());
         if !h.state().runner.running {
             break;

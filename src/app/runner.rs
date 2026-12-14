@@ -1826,8 +1826,10 @@ mod tests {
         );
         runner.start_process(&program, &args, None).expect("spawn");
         // Deliberately never call `poll`: this mirrors a hidden window where eframe
-        // does not run `App::ui` at all.
-        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        // does not run `App::ui` at all. The budget is generous because process
+        // startup is slow while the full parallel test suite is running; a blocked
+        // pipe would hang forever, so any bound still catches that regression.
+        let deadline = Instant::now() + std::time::Duration::from_secs(30);
         while Instant::now() < deadline
             && !runner
                 .worker
@@ -1996,12 +1998,19 @@ mod tests {
         // cmd reads batch files in the OEM code page, so a path with non-ASCII
         // characters (e.g. a localized %TEMP%) would break — keep the bat ASCII-only
         // with a relative command and make the runner's cwd this dir. The inner cmd
-        // still gives the tree cmd → cmd → runner_ping_<pid>.exe.
+        // still gives the tree cmd → cmd → runner_ping_<pid>.exe. The `.\` prefixes
+        // keep both names resolvable when NoDefaultCurrentDirectoryInExePath is set,
+        // which stops cmd from searching the current directory for bare names.
         let bat = dir.join("run.bat");
-        std::fs::write(&bat, format!("cmd /c {exe_name} -n 60 127.0.0.1\r\n")).expect("write bat");
+        std::fs::write(&bat, format!("cmd /c .\\{exe_name} -n 60 127.0.0.1\r\n"))
+            .expect("write bat");
         let mut runner = ScriptRunner::default();
         runner
-            .start_process("cmd", &["/c".to_string(), "run.bat".to_string()], Some(dir))
+            .start_process(
+                "cmd",
+                &["/c".to_string(), ".\\run.bat".to_string()],
+                Some(dir),
+            )
             .expect("spawn bat");
         // Wait until the unique exe is actually running (generous budget for slow CI);
         // a failed or empty tasklist call counts as "not seen yet" and keeps waiting.
