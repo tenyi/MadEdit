@@ -129,6 +129,16 @@ impl FontManager {
         }
     }
 
+    /// First listed family whose regular face the app can actually load. Some listed
+    /// families (Type 1 or bitmap fonts reported by fontconfig) cannot be loaded.
+    #[cfg(test)]
+    pub(crate) fn first_loadable_family(&mut self) -> Option<String> {
+        let names = self.families.clone();
+        names
+            .into_iter()
+            .find(|name| self.load_family_probe(name).is_some())
+    }
+
     /// 預設的編輯區字型：內建的 Fixedsys Excelsior 3.01（理論上恆可用，系統字型僅作保底）
     pub fn default_editor_family(&mut self) -> String {
         BUNDLED_EDITOR_FAMILY.to_string()

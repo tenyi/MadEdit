@@ -17,6 +17,9 @@ fn quiet_settings() -> crate::core::settings::Settings {
         auto_preview: false,
         show_file_view: false,
         show_script_output: false,
+        // Tests look up widgets by their Traditional Chinese labels, so the UI language must
+        // not follow the test machine's locale
+        ui_language: crate::core::settings::UiLanguage::ZhTw,
         ..Default::default()
     }
 }
@@ -1993,6 +1996,8 @@ fn test_find_in_files_results_group_files_and_report_replacements() {
         .allow_missing_glyphs()
         .with_size([1000.0, 700.0])
         .build_eframe(|cc| App::new(cc, vec![], None));
+    // Labels are matched in Traditional Chinese, whatever the machine's locale
+    h.state_mut().settings.ui_language = crate::core::settings::UiLanguage::ZhTw;
     h.run_steps(3);
     let run = |h: &mut Harness<'_, App>, replace: Option<&str>| {
         let opts = &mut h.state_mut().settings.find_in_files;
@@ -7515,13 +7520,13 @@ fn test_options_ui_font_row_sets_interface_font_only() {
     use eframe::egui::accesskit::Role;
     let mut h = harness();
     let editor_font = h.state().settings.font_family.clone();
+    // The first listed family may be one the app cannot load (a Type 1 font such as
+    // Bitstream Charter on Linux), and picking it would change nothing
     let ui_font = h
-        .state()
+        .state_mut()
         .fonts
-        .families
-        .first()
-        .cloned()
-        .expect("a system font");
+        .first_loadable_family()
+        .expect("a loadable system font");
     h.state_mut().pending.push(C::Options);
     h.run_steps(3);
     // 一般頁的外觀區有「介面字型」一列，預設顯示自動
@@ -7562,13 +7567,13 @@ fn test_options_previews_editor_family_until_cancelled() {
     use egui::accesskit::Role;
     let mut h = harness();
     let editor = h.state().fonts.editor_family.clone();
+    // The first listed family may be one the app cannot load (a Type 1 font such as
+    // Bitstream Charter on Linux), and picking it would change nothing
     let family = h
-        .state()
+        .state_mut()
         .fonts
-        .families
-        .first()
-        .cloned()
-        .expect("a system font");
+        .first_loadable_family()
+        .expect("a loadable system font");
     h.state_mut().pending.push(C::Options);
     h.run_steps(3);
     h.get_by(|n| {
@@ -11124,6 +11129,8 @@ fn test_find_in_files_skips_a_file_that_hits_the_match_limit() {
         .allow_missing_glyphs()
         .with_size([1000.0, 700.0])
         .build_eframe(|cc| App::new(cc, vec![], None));
+    // Labels are matched in Traditional Chinese, whatever the machine's locale
+    h.state_mut().settings.ui_language = crate::core::settings::UiLanguage::ZhTw;
     h.run_steps(3);
     set_regex(&mut h, RegexFlavor::Perl);
     let run = |h: &mut Harness<'_, App>, replace: Option<&str>| {
