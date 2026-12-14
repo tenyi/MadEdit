@@ -5508,10 +5508,9 @@ fn test_run_script_bat_uses_its_folder_as_cwd() {
     let mut h = harness();
     h.state_mut().open_path(&file);
     h.run_steps(2);
-    // 與 run_script 相同的組裝路徑：interpreter_for(".bat") → cmd /c <檔案>，cwd = 所在資料夾
-    let (program, mut args) =
-        super::runner::interpreter_for(".bat").expect(".bat must map to an interpreter");
-    args.push(file.display().to_string());
+    // Same assembly as run_script: script_command(".bat") runs the file itself, cwd = its folder
+    let (program, args) =
+        super::runner::script_command(".bat", &file).expect(".bat must map to a command");
     let runner = &mut h.state_mut().runner;
     runner.show = true;
     assert!(
@@ -5666,9 +5665,8 @@ fn test_output_panel_input_line_sends_enter_to_child_stdin() {
     h.state_mut().open_path(&file);
     h.run_steps(2);
     {
-        let (program, mut args) =
-            super::runner::interpreter_for(".bat").expect(".bat must map to an interpreter");
-        args.push(file.display().to_string());
+        let (program, args) =
+            super::runner::script_command(".bat", &file).expect(".bat must map to a command");
         let runner = &mut h.state_mut().runner;
         runner.show = true;
         assert!(
