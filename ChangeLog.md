@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- The Linux AppImage build now downloads fixed releases of linuxdeploy (1-alpha-20251107-1) and appimagetool (1.9.1) instead of the moving `continuous` builds. Their SHA-256 hashes are kept in `assets/appimage/manifest.json`, and the build stops if a download, or a previously downloaded copy, does not match.
+
 ### Fixed
 
 - Script output is now read while the window is minimized, occluded or the screen is locked, so a long-running script is no longer held up by a full output pipe; script output polling no longer runs on a fixed 16 ms timer — the reader threads wake the UI when output arrives, and a slow keep-alive runs while a script is running.
@@ -13,6 +17,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Run Script (F5) no longer passes a batch file to `cmd /c` as a plain string. The `.bat` or `.cmd` file is now started directly, so its name is quoted and characters such as `&` stay part of the file name: `R&D.bat` now runs, and a name like `a&echo.bat` can no longer start extra commands. Only `%NAME%` references inside a batch file's own name are still expanded by `cmd`.
 
 ### 繁體中文
+
+#### 變更
+
+- Linux AppImage 打包改為下載固定版本的 linuxdeploy（1-alpha-20251107-1）與 appimagetool（1.9.1），不再使用持續變動的 `continuous` 版本；兩者的 SHA-256 記錄在 `assets/appimage/manifest.json`，下載的檔案或先前已下載的檔案雜湊不符時，打包會直接中止。
 
 #### 修正
 
