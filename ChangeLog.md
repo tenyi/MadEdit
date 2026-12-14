@@ -24,6 +24,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - On Windows, closing MadEdit while a script is running now waits, with a time limit, for the script's process tree to be terminated, so no child processes are left behind.
 
+### Fixed
+
+- Script output is now read while the window is minimized, occluded or the screen is locked, so a long-running script is no longer held up by a full output pipe; script output polling no longer runs on a fixed 16 ms timer — the reader threads wake the UI when output arrives, and a slow keep-alive runs while a script is running.
+
 ### 繁體中文
 
 #### 新增
@@ -41,6 +45,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 #### 修正
 
 - Windows 上關閉 MadEdit 時若有腳本正在執行，現在會在時限內等候腳本的程序樹結束再結束程式，不會留下孤兒程序。
+
+#### 修正
+
+- 視窗最小化、被遮蔽或螢幕鎖定期間仍會持續讀取腳本輸出，長時間執行的腳本不再因輸出管道塞滿而停住；腳本輸出輪詢不再以固定 16 毫秒計時器空轉，改由讀取執行緒在有新輸出時喚醒介面，並在腳本執行期間以低頻率重繪維持喚醒。
 
 ## [0.6.13] - 2026-12-08
 

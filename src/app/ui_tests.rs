@@ -5521,6 +5521,117 @@ fn test_run_script_bat_uses_its_folder_as_cwd() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A running script must keep the event loop alive even while the window is hidden:
+/// eframe stops running `App::ui` then, so `App::logic` keeps a slow (500 ms)
+/// keep-alive repaint request going, the reader threads wake the UI with an
+/// immediate request when output arrives or the child exits, and `poll` no longer
+/// schedules any timed repaint of its own.
+#[test]
+fn test_running_script_keeps_the_ui_alive() {
+    // Long-running and silent (stdout is discarded): with the output panel closed
+    // the runner itself must produce the keep-alive requests.
+    #[cfg(windows)]
+    let (program, args) = (
+        "cmd".to_string(),
+        vec!["/C".to_string(), "ping -n 30 127.0.0.1 > nul".to_string()],
+    );
+    #[cfg(not(windows))]
+    let (program, args) = ("sleep".to_string(), vec!["30".to_string()]);
+    let mut h = harness();
+    // The runner is wired to the app's context inside `App::with_settings`; record
+    // the repaint requests issued through it to observe the reader threads.
+    let wakeups = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    h.ctx.set_request_repaint_callback({
+        let wakeups = wakeups.clone();
+        move |info| {
+            if let Ok(mut got) = wakeups.lock() {
+                got.push(info.delay);
+            }
+        }
+    });
+    {
+        let runner = &mut h.state_mut().runner;
+        runner.show = false;
+        runner
+            .start_process(&program, &args, None)
+            .expect("spawn a long-running silent script");
+    }
+    // With the panel closed, `App::ui`'s own 500 ms panel timer cannot fire and the
+    // runner produces no output; `App::logic` must keep the loop alive.
+    h.run_steps(1);
+    assert!(h.state().runner.is_running(), "the script keeps running");
+    let delay = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    assert!(
+        delay <= std::time::Duration::from_millis(500),
+        "a running script must keep a keep-alive repaint alive, got {delay:?}"
+    );
+    // The exact 500 ms request is the keep-alive in `App::logic` (the app's periodic
+    // repaint asks for 1500 ms and other widgets use different delays), so requiring
+    // it in the recorded requests makes the mutation visible.
+    assert!(
+        wakeups
+            .lock()
+            .map(|got| got.contains(&std::time::Duration::from_millis(500)))
+            .unwrap_or(false),
+        "App::logic must keep a 500 ms keep-alive request while a script runs"
+    );
+    // Poll must not schedule a timed repaint anymore (R4): a still-running runner
+    // polled on a fresh context issues no repaint request at all.
+    let fresh = egui::Context::default();
+    let poll_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    fresh.set_request_repaint_callback({
+        let poll_hits = poll_hits.clone();
+        move |_info| {
+            poll_hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+    h.state_mut().runner.poll(&fresh);
+    assert_eq!(
+        poll_hits.load(std::sync::atomic::Ordering::Relaxed),
+        0,
+        "poll must not schedule repaints by itself anymore"
+    );
+    // The waiting thread wakes the UI when the child exits (R3): stopping the
+    // script must produce an immediate (ZERO-delay) repaint request through the
+    // runner's context. Clear the earlier keep-alive records BEFORE stopping, so
+    // any wake-up recorded afterwards can only come from the waiting thread.
+    wakeups.lock().unwrap().clear();
+    h.state_mut().runner.stop();
+    // The loop below must NOT advance the UI: `run_steps` drives
+    // `App::logic`, whose `poll` calls `request_repaint()` itself when it reads
+    // `Msg::Done`, which would fake this assertion without the waiting thread's
+    // wake-up.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut exit_wake = false;
+    while std::time::Instant::now() < deadline {
+        if let Ok(got) = wakeups.lock()
+            && got.iter().any(|d| *d == std::time::Duration::ZERO)
+        {
+            exit_wake = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // Now let the UI catch up: drain the Done message and confirm the run ended.
+    h.run_steps(1);
+    assert!(exit_wake, "the waiting thread must wake the UI on exit");
+    assert!(!h.state().runner.running, "the child stopped");
+    // After the run ends, `App::logic` must stop keeping the loop alive: run two
+    // steps to clear the outstanding repaint left by Done, then one more step and
+    // require that no new 500 ms keep-alive request was issued.
+    wakeups.lock().unwrap().clear();
+    h.run_steps(2);
+    wakeups.lock().unwrap().clear();
+    h.run_steps(1);
+    assert!(
+        !wakeups
+            .lock()
+            .map(|got| got.contains(&std::time::Duration::from_millis(500)))
+            .unwrap_or(true),
+        "an idle runner must not keep a 500 ms keep-alive request alive"
+    );
+}
+
 /// 運行輸出面板的輸入行：鍵入文字按 Enter 送進子程序 stdin，`set /p` 選單場景能依輸入續行。
 #[cfg(windows)]
 #[test]
