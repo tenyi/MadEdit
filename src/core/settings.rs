@@ -498,6 +498,12 @@ pub struct Settings {
     pub favorites_show_names_only: bool,
     /// 「最近開啟的檔案」區塊是否展開
     pub favorites_recent_expanded: bool,
+    /// 收藏群組「以外部工具開啟全部」的應用名稱（選單顯示用）
+    pub ext_tool_name: String,
+    /// 外部工具程式路徑；空白表示未設定（功能不可用）
+    pub ext_tool_path: String,
+    /// 交給外部工具的副檔名清單（逗號分隔，大小寫不敏感），其餘檔案仍在 MadEdit 開啟
+    pub ext_tool_exts: String,
     /// 左側「文件視圖」面板是否顯示（檢視 → 文件視圖）
     pub show_file_view: bool,
     /// 文件視圖面板寬度（使用者拖曳分隔線後記住）
@@ -635,6 +641,9 @@ impl Default for Settings {
             favorites: Vec::new(),
             favorites_show_names_only: true,
             favorites_recent_expanded: false,
+            ext_tool_name: "WPS".to_string(),
+            ext_tool_path: String::new(),
+            ext_tool_exts: "doc,docx,xls,xlsx,ppt,pptx,pdf".to_string(),
             // 預設關閉：面板是新的工作區，從「檢視 → 文件視圖」開啟
             show_file_view: false,
             file_view_width: 240.0,

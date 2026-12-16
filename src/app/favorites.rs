@@ -73,6 +73,8 @@ enum FavAction {
     /// 展開／收起某群組（僅行首箭頭區觸發）
     ToggleGroup(usize),
     OpenGroup(usize),
+    /// 「以外部工具開啟全部」：副檔名符合設定的交給外部工具，其餘仍在 MadEdit 開啟
+    OpenGroupExternal(usize),
     OpenFavorite(usize, usize),
     OpenRecent(PathBuf),
     /// Remove a file from the recent list (the file itself is untouched).
@@ -263,6 +265,17 @@ impl App {
                             *action = Some(FavAction::OpenGroup(gi));
                             ui.close();
                         }
+                        // 以外部工具開啟全部：副檔名符合設定的交給外部程式，其餘仍在 MadEdit 開啟
+                        let ext_label = self.tf(
+                            "fav.open_external",
+                            "以 {q} 開啟全部",
+                            None,
+                            Some(&self.settings.ext_tool_name),
+                        );
+                        if ui.button(menus::check_label(false, &ext_label)).clicked() {
+                            *action = Some(FavAction::OpenGroupExternal(gi));
+                            ui.close();
+                        }
                         ui.separator();
                         add_menu_items(ui, self, Some(gi), action);
                         ui.separator();
@@ -413,6 +426,7 @@ impl App {
                 }
             }
             FavAction::OpenGroup(gi) => self.open_favorite_group(gi),
+            FavAction::OpenGroupExternal(gi) => self.open_favorite_group_external(gi),
             FavAction::OpenFavorite(gi, ii) => {
                 let path = self
                     .settings
@@ -728,6 +742,126 @@ impl App {
             self.pending_open_group = None;
             self.open_group_now(gi);
         }
+    }
+
+    /// 「以外部工具開啟全部」：副檔名符合設定的檔案逐個啟動外部程式（單實例
+    /// 程式如 WPS 會把每次啟動併進同一個視窗的頁籤），其餘檔案仍在 MadEdit 開啟。
+    /// 啟動不等待外部程式結束；失敗只記狀態列訊息，不影響其餘檔案。
+    pub(super) fn open_favorite_group_external(&mut self, gi: usize) {
+        let Some(group) = self.settings.favorites.get(gi) else {
+            return;
+        };
+        self.fav_selected = Some(gi);
+        let exts = self.settings.ext_tool_exts.clone();
+        let (mut for_tool, rest) = crate::core::favorites::split_external(
+            &group
+                .items
+                .iter()
+                .map(|item| item.path.clone())
+                .collect::<Vec<_>>(),
+            &exts,
+        );
+        // 不存在的檔案計數後剔除，不送給外部程式、也不在 MadEdit 嘗試開啟。
+        let missing = for_tool.iter().filter(|p| !p.exists()).count();
+        for_tool.retain(|p| p.exists());
+
+        // 其餘（副檔名不符合的）檔案仍由 MadEdit 開啟。
+        let mut opened = 0;
+        let mut missing_rest = 0;
+        for path in rest {
+            if !path.exists() {
+                missing_rest += 1;
+            } else if self.open_path(&path) {
+                opened += 1;
+            }
+        }
+
+        let mut parts: Vec<String> = Vec::new();
+        if for_tool.is_empty() {
+            parts.push(
+                self.t("fav.ext_none", "群組中沒有符合外部工具副檔名的檔案")
+                    .to_string(),
+            );
+        } else {
+            let tool_name = self.settings.ext_tool_name.clone();
+            let configured = self.settings.ext_tool_path.trim().to_string();
+            // 逐檔解析組件 exe：組內可能同時有文字／表格／簡報，各走各的
+            // 組件（wps.exe／et.exe／wpp.exe）。路徑留空時自動尋找已安裝的
+            // WPS（升級換版本目錄也不用重新設定）；填了路徑則以使用者設定
+            // 優先（可指向組件 exe、office6、版本目錄或 ksolaunch.exe）。
+            let mut failed_spawn = 0;
+            let mut failed_resolve = 0;
+            for path in &for_tool {
+                let ext = path
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let exe = if configured.is_empty() {
+                    crate::core::favorites::find_wps_exe()
+                        .map(|p| crate::core::favorites::swap_wps_component(&p, &ext))
+                } else {
+                    crate::core::favorites::resolve_tool_exe(
+                        std::path::Path::new(&configured),
+                        &ext,
+                    )
+                };
+                let Some(exe) = exe else {
+                    failed_resolve += 1;
+                    continue;
+                };
+                if let Err(e) = std::process::Command::new(&exe).arg(path).spawn() {
+                    failed_spawn += 1;
+                    crate::probe::record(format!(
+                        "EXT_TOOL_SPAWN_FAILED exe={} path={} err={e}",
+                        exe.display(),
+                        path.display()
+                    ));
+                }
+            }
+            if failed_spawn > 0 {
+                parts.push(
+                    self.t("fav.ext_launch_failed", "無法啟動 {q}")
+                        .replace("{q}", &tool_name),
+                );
+            } else if failed_resolve > 0 {
+                parts.push(
+                    self.t(
+                        "fav.ext_tool_missing",
+                        "外部工具未設定或找不到：請在選項 → 一般填入程式路徑",
+                    )
+                    .to_string(),
+                );
+            } else {
+                parts.push(
+                    self.tf(
+                        "fav.ext_opened",
+                        "已用 {q} 開啟 {n} 個檔案",
+                        Some(for_tool.len()),
+                        Some(&tool_name),
+                    )
+                    .to_string(),
+                );
+            }
+        }
+        if opened > 0 {
+            parts.push(
+                self.tf(
+                    "fav.ext_also",
+                    "另有 {n} 個檔案在 MadEdit 開啟",
+                    Some(opened),
+                    None,
+                )
+                .to_string(),
+            );
+        }
+        let missing = missing + missing_rest;
+        if missing > 0 {
+            parts.push(
+                self.tf("fav.ext_missing", "{n} 個檔案不存在", Some(missing), None)
+                    .to_string(),
+            );
+        }
+        self.set_status(parts.join("；"));
     }
 
     /// 實際開啟群組中的所有檔案（取代開啟流程的第二步）

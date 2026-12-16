@@ -64,6 +64,190 @@ pub struct FavoriteGroup {
     pub items: Vec<FavoriteItem>,
 }
 
+/// Splits group member paths for the "open all with the external tool" action:
+/// paths whose extension matches the comma/semicolon/space separated `exts`
+/// list (case-insensitive, optional leading dot) go to the tool, the rest stay
+/// in MadEdit. `exts` entries that are only whitespace are ignored.
+pub fn split_external(paths: &[PathBuf], exts: &str) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let list: Vec<String> = exts
+        .split([',', ';', ' '])
+        .map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase())
+        .filter(|e| !e.is_empty())
+        .collect();
+    paths.iter().cloned().partition(|p| {
+        p.extension().is_some_and(|e| {
+            let e = e.to_string_lossy().to_ascii_lowercase();
+            list.iter().any(|x| *x == e)
+        })
+    })
+}
+
+/// 外部工具組件家族：每個家族是一組「組件檔名 → 管轄副檔名」。路徑的檔名
+/// 落在哪個家族，就按該家族的表把啟動檔名換成對應組件（同目錄）。
+/// 目前支援 WPS（wps／et／wpp）與 MS Office（WinWord／Excel／PowerPnt）。
+const COMPONENT_FAMILIES: &[&[(&str, &str)]] = &[
+    &[
+        ("et.exe", "xls xlsx xlsm csv"),
+        ("wpp.exe", "ppt pptx pps ppsx"),
+        ("wps.exe", "doc docx docm dot dotx pdf"),
+    ],
+    &[
+        ("excel.exe", "xls xlsx xlsm csv"),
+        ("powerpnt.exe", "ppt pptx pps ppsx"),
+        ("winword.exe", "doc docx docm dot dotx"),
+    ],
+];
+
+/// 是否為已知辦公軟體家族的組件（WPS 三組件或 MS Office 三組件）。
+fn is_office_component(path: &Path) -> bool {
+    path.file_name().is_some_and(|n| {
+        let name = n.to_string_lossy().to_ascii_lowercase();
+        COMPONENT_FAMILIES
+            .iter()
+            .any(|family| family.iter().any(|(component, _)| *component == name))
+    })
+}
+
+/// 給定家族組件路徑與檔案副檔名，回傳該副檔名應使用的組件檔名。
+/// 先由路徑檔名識別所屬家族，再在該家族的表裡查副檔名。
+/// 不屬於任何家族（或家族不管轄此副檔名）回傳 None。
+fn component_for_ext(path: &Path, ext: &str) -> Option<&'static str> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())?;
+    let family = COMPONENT_FAMILIES
+        .iter()
+        .find(|family| family.iter().any(|(component, _)| *component == name))?;
+    let ext = ext.trim_start_matches('.').to_ascii_lowercase();
+    family
+        .iter()
+        .find(|(_, exts)| exts.split(' ').any(|e| e.trim_start_matches('.') == ext))
+        .map(|(component, _)| *component)
+}
+
+/// 是否為 WPS 三組件之一（wps.exe／et.exe／wpp.exe，不分大小寫）。
+fn is_wps_component(path: &Path) -> bool {
+    path.file_name()
+        .map(|n| {
+            matches!(
+                n.to_string_lossy().to_ascii_lowercase().as_str(),
+                "wps.exe" | "et.exe" | "wpp.exe"
+            )
+        })
+        .unwrap_or(false)
+}
+
+/// 把辦公軟體家族的組件路徑（如 wps.exe／et.exe／WINWORD.EXE）換成 `ext`
+/// 對應的組件（同目錄下換檔名）。配置的不是已知家族組件時原樣返回（通用
+/// 外部工具不做替換）。
+pub fn swap_wps_component(path: &Path, ext: &str) -> PathBuf {
+    match component_for_ext(path, ext) {
+        Some(component) => {
+            // 目標組件與現有組件同名（僅大小寫不同）時保持原路徑不動，
+            // 保留使用者配置（或原安裝）的大小寫風格。
+            let same = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_ascii_lowercase() == component)
+                .unwrap_or(false);
+            if same {
+                path.to_path_buf()
+            } else {
+                path.with_file_name(component)
+            }
+        }
+        None => path.to_path_buf(),
+    }
+}
+
+/// 把「設定的外部工具路徑」解析成 `ext` 實際要啟動的組件 exe。設定可以指向
+/// 任意一層：組件 exe 本身、`office6` 目錄、版本目錄、甚至安裝根目錄的
+/// `ksolaunch.exe`（版本目錄會隨升級變動，因此解析不到時再做整體掃描兜底）。
+/// 通用外部工具（非 WPS 組件的 exe）原樣返回。解析不到回傳 None。
+pub fn resolve_tool_exe(configured: &Path, ext: &str) -> Option<PathBuf> {
+    if configured.is_file() {
+        if is_wps_component(configured) {
+            return Some(swap_wps_component(configured, ext));
+        }
+        if configured
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+        {
+            // 通用工具（notepad.exe 等）：不做任何目錄推導。
+            return Some(configured.to_path_buf());
+        }
+    }
+    // 目錄或非組件檔案（如 ksolaunch.exe）：往上／往下找 office6\<組件>。
+    let mut bases: Vec<PathBuf> = Vec::new();
+    if configured.is_dir() {
+        bases.push(configured.to_path_buf());
+    } else if let Some(parent) = configured.parent() {
+        bases.push(parent.to_path_buf());
+        if let Some(grand) = parent.parent() {
+            bases.push(grand.to_path_buf());
+        }
+    }
+    for base in bases {
+        let exe = swap_wps_component(&base.join("office6").join("wps.exe"), ext);
+        if exe.exists() {
+            return Some(exe);
+        }
+        let exe = swap_wps_component(&base.join("wps.exe"), ext);
+        if exe.exists() {
+            return Some(exe);
+        }
+    }
+    // 最後兜底：整體掃描（涵蓋「配的是舊版路徑，WPS 已升級」的情況）。只在
+    // 配置看起來確實指向 WPS（組件檔名，或路徑含 Kingsoft／WPS 字樣）時才做，
+    // 一般無效路徑不掃描，避免測試等場景意外啟動真實程式。
+    let lowered = configured.to_string_lossy().to_ascii_lowercase();
+    if !(is_office_component(configured)
+        || lowered.contains("kingsoft")
+        || lowered.contains("wps")
+        || lowered.contains("microsoft office")
+        || lowered.contains("office16"))
+    {
+        return None;
+    }
+    find_wps_exe()
+}
+
+/// 自動尋找已安裝的 WPS（Windows）：掃描 Kingsoft 安裝根目錄（LocalAppData、
+/// ProgramFiles、ProgramFiles(x86)）下各版本目錄的 `office6\wps.exe`，取版本
+/// 目錄名最高的一個。找不到（未安裝或非 Windows）回傳 None。
+pub fn find_wps_exe() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let mut roots = Vec::new();
+        if let Some(d) = std::env::var_os("LOCALAPPDATA") {
+            roots.push(PathBuf::from(d).join("Kingsoft").join("WPS Office"));
+        }
+        if let Some(d) = std::env::var_os("ProgramFiles") {
+            roots.push(PathBuf::from(d).join("Kingsoft").join("WPS Office"));
+        }
+        if let Some(d) = std::env::var_os("ProgramFiles(x86)") {
+            roots.push(PathBuf::from(d).join("Kingsoft").join("WPS Office"));
+        }
+        let mut found: Vec<(String, PathBuf)> = Vec::new();
+        for root in roots {
+            let Ok(entries) = std::fs::read_dir(&root) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let exe = entry.path().join("office6").join("wps.exe");
+                if exe.exists()
+                    && let Some(name) = entry.file_name().to_str()
+                {
+                    found.push((name.to_string(), exe));
+                }
+            }
+        }
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        found.last().map(|(_, exe)| exe.clone())
+    }
+    #[cfg(not(windows))]
+    None
+}
+
 /// Windows 的 canonicalize 會加上 `\\?\` 前綴；收藏顯示與儲存時去掉，仍然指向同一個檔案。
 /// UNC 路徑的 `\\?\UNC\server\share` 還原成 `\\server\share`。
 /// 去除 Windows 的 verbatim 前綴（`\\?\`、`\\?\UNC\`）；cmd 等外部程式不認得這種路徑
@@ -192,6 +376,68 @@ pub fn reorder_group(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_split_external_matches_extensions_case_insensitively() {
+        let paths = [
+            PathBuf::from("/p/a.docx"),
+            PathBuf::from("/p/B.XLSX"),
+            PathBuf::from("/p/c.pdf"),
+            PathBuf::from("/p/d.txt"),
+            PathBuf::from("/p/noext"),
+        ];
+        let (tool, rest) = split_external(&paths, "docx, .xlsx; PDF ");
+        assert_eq!(
+            tool,
+            vec![
+                PathBuf::from("/p/a.docx"),
+                PathBuf::from("/p/B.XLSX"),
+                PathBuf::from("/p/c.pdf"),
+            ]
+        );
+        assert_eq!(
+            rest,
+            vec![PathBuf::from("/p/d.txt"), PathBuf::from("/p/noext"),]
+        );
+        // 空白清單 → 全部留在 MadEdit。
+        let (tool, rest) = split_external(&paths, "  ");
+        assert!(tool.is_empty());
+        assert_eq!(rest.len(), 5);
+        // 清單裡的空白項（多餘分隔號）被忽略。
+        let (tool, _) = split_external(&paths, ",docx,,");
+        assert_eq!(tool.len(), 1);
+        assert_eq!(tool[0], PathBuf::from("/p/a.docx"));
+    }
+
+    #[test]
+    fn test_component_swap_covers_wps_and_ms_office_families() {
+        let wps = PathBuf::from(r"C:\WPS\12.1.0.30321\office6\wps.exe");
+        assert_eq!(
+            swap_wps_component(&wps, "xlsx"),
+            PathBuf::from(r"C:\WPS\12.1.0.30321\office6\et.exe")
+        );
+        assert_eq!(
+            swap_wps_component(&wps, "pptx"),
+            PathBuf::from(r"C:\WPS\12.1.0.30321\office6\wpp.exe")
+        );
+        assert_eq!(swap_wps_component(&wps, "doc"), wps);
+        assert_eq!(swap_wps_component(&wps, "txt"), wps);
+        // MS Office 家族：同一套「同目錄換組件」邏輯。
+        let word = PathBuf::from(r"C:\Office\OFFICE16\WINWORD.EXE");
+        assert_eq!(
+            swap_wps_component(&word, "xlsx"),
+            PathBuf::from(r"C:\Office\OFFICE16\excel.exe")
+        );
+        assert_eq!(
+            swap_wps_component(&word, "PPTX"),
+            PathBuf::from(r"C:\Office\OFFICE16\powerpnt.exe")
+        );
+        assert_eq!(swap_wps_component(&word, "doc"), word);
+        assert_eq!(swap_wps_component(&word, "pdf"), word);
+        // 非 WPS 組件路徑（通用外部工具）不做替換。
+        let notepad = PathBuf::from(r"C:\Windows\notepad.exe");
+        assert_eq!(swap_wps_component(&notepad, "xlsx"), notepad);
+    }
 
     #[test]
     fn test_group_adds_each_file_once_and_keeps_the_original_name() {

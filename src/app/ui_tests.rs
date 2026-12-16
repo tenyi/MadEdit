@@ -14158,6 +14158,48 @@ fn wait_until(
 /// Spreadsheet preview (XLSX): opening the fixture and issuing the command
 /// shows the preview tab once the background load finishes; Esc closes and
 /// recycles it, handing focus back to the document view.
+/// 「以外部工具開啟全部」：副檔名符合的檔案交給外部工具、其餘仍在 MadEdit 開啟。
+/// 測試環境不設外部工具路徑（避免真的啟動程式），因此預期狀態列提示未設定，
+/// 但副檔名不符的文字檔仍應在 MadEdit 開啟。
+#[test]
+fn test_open_group_external_splits_by_extension() {
+    let dir = std::env::temp_dir().join(format!("madedit-ext-open-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sheet = dir.join("book.xlsx");
+    std::fs::write(&sheet, b"not really xlsx").unwrap();
+    let text = dir.join("note.txt");
+    std::fs::write(&text, "hello").unwrap();
+
+    let mut g = crate::core::favorites::FavoriteGroup::new("測試");
+    g.add(sheet.clone());
+    g.add(text.clone());
+    let mut h = harness();
+    h.state_mut().settings.favorites.push(g);
+    // 外部工具路徑指向不存在的程式：使用者設定優先於自動尋找，於是「找不到」
+    // 而不會真的啟動 WPS；狀態列提示未設定或找不到。
+    h.state_mut().settings.ext_tool_path = dir.join("no_such_tool.exe").display().to_string();
+    h.state_mut().open_favorite_group_external(0);
+    h.run_steps(2);
+    let st = h.state();
+    assert_eq!(st.tabs.len(), 1, "只有副檔名不符的文字檔在 MadEdit 開啟");
+    assert!(
+        st.tabs[0].doc.path.as_deref().is_some_and(|p| p
+            .canonicalize()
+            .is_ok_and(|c| c == text.canonicalize().unwrap())),
+        "開啟的應是文字檔，實際={:?}",
+        st.tabs[0].doc.path
+    );
+    assert!(
+        st.status
+            .as_ref()
+            .is_some_and(|(msg, _)| msg.contains("外部工具未設定")),
+        "狀態列應提示外部工具未設定或找不到，實際={:?}",
+        st.status.as_ref().map(|(m, _)| m.as_str())
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Switching away from a tab with an open preview and back restores the
 /// preview display, so the tab context menu's checkmark and the shown view
 /// always agree (the preview flags used to be global and got lost on switch).

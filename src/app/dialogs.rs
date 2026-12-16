@@ -2582,6 +2582,30 @@ impl App {
                             s.row(self.t("opt.max_mb", "文字模式檔案大小上限（MB）："), |ui| form::number_field(ui, egui::DragValue::new(&mut draft.max_text_file_mb).range(1..=4096)));
                             s.toggle(self.t("opt.auto_preview", "開啟檔案時自動顯示預覽（Markdown、SVG、圖片、PDF、表格）"), &mut draft.auto_preview);
                         });
+                        form::section(ui, self.t("opt.sec.ext_tool", "外部工具（收藏群組「以外部工具開啟全部」）"), |s| {
+                            s.row(self.t("opt.ext_name", "應用名稱："), |ui| ui.add(egui::TextEdit::singleline(&mut draft.ext_tool_name).desired_width(160.0)));
+                            s.row(self.t("opt.ext_path", "程式路徑："), |ui| {
+                                ui.add(egui::TextEdit::singleline(&mut draft.ext_tool_path).desired_width(220.0));
+                                if ui.button(self.t("opt.ext_search", "自動搜尋")).clicked()
+                                    && let Some(found) = crate::core::favorites::find_wps_exe()
+                                {
+                                    draft.ext_tool_path = found.display().to_string();
+                                }
+                            });
+                            s.row(self.t("opt.ext_exts", "副檔名（逗號分隔）："), |ui| ui.add(egui::TextEdit::singleline(&mut draft.ext_tool_exts).desired_width(180.0)));
+                            // 路徑留空時即時顯示自動找到的 WPS，使用者不用猜。
+                            if draft.ext_tool_path.trim().is_empty()
+                                && let Some(found) = crate::core::favorites::find_wps_exe()
+                            {
+                                s.note(&self.tf(
+                                    "opt.ext_autodetected",
+                                    "路徑留空時自動使用：{q}",
+                                    None,
+                                    Some(&found.display().to_string()),
+                                ));
+                            }
+                            s.note(self.t("opt.ext_note", "收藏群組右鍵「以外部工具開啟全部」時，符合副檔名的檔案逐個啟動此程式（WPS 這類單實例程式會收進同一視窗的頁籤），其餘檔案仍在 MadEdit 開啟。"));
+                        });
                         form::section(ui, self.t("opt.sec.session", "工作階段與存檔"), |s| {
                             s.toggle(self.t("opt.reload_startup", "啟動時重新開啟上次的檔案"), &mut draft.reload_files_on_startup);
                             s.toggle(self.t("opt.restore_caret", "開檔時還原上次的游標位置"), &mut draft.restore_caret_position);
