@@ -2582,8 +2582,7 @@ impl App {
                             s.row(self.t("opt.max_mb", "文字模式檔案大小上限（MB）："), |ui| form::number_field(ui, egui::DragValue::new(&mut draft.max_text_file_mb).range(1..=4096)));
                             s.toggle(self.t("opt.auto_preview", "開啟檔案時自動顯示預覽（Markdown、SVG、圖片、PDF、表格）"), &mut draft.auto_preview);
                         });
-                        form::section(ui, self.t("opt.sec.ext_tool", "外部工具（收藏群組「以外部工具開啟全部」）"), |s| {
-                            s.row(self.t("opt.ext_name", "應用名稱："), |ui| ui.add(egui::TextEdit::singleline(&mut draft.ext_tool_name).desired_width(160.0)));
+                        form::section(ui, self.t("opt.sec.ext_tool", "Office 編輯器（快速打開一組 Office 文件）"), |s| {
                             s.row(self.t("opt.ext_path", "程式路徑："), |ui| {
                                 ui.add(egui::TextEdit::singleline(&mut draft.ext_tool_path).desired_width(220.0));
                                 if ui.button(self.t("opt.ext_search", "自動搜尋")).clicked()

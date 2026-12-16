@@ -68,13 +68,21 @@ pub(crate) enum FavDrag {
 
 /// A panel interaction, applied after drawing so no settings borrow is held while the lists
 /// are painted.
+/// 外部工具背景啟動的類型化結果；狀態列文案在主執行緒收割時翻譯。
+pub(super) enum ExtToolOutcome {
+    /// 有檔案啟動外部程式失敗。
+    SpawnFailed,
+    /// 有檔案解析不到可用的外部程式（路徑無效且自動尋找失敗）。
+    ResolveFailed,
+    /// 全部啟動成功；附成功數量。
+    Opened(usize),
+}
+
 enum FavAction {
     ToggleRoot,
     /// 展開／收起某群組（僅行首箭頭區觸發）
     ToggleGroup(usize),
     OpenGroup(usize),
-    /// 「以外部工具開啟全部」：副檔名符合設定的交給外部工具，其餘仍在 MadEdit 開啟
-    OpenGroupExternal(usize),
     OpenFavorite(usize, usize),
     OpenRecent(PathBuf),
     /// Remove a file from the recent list (the file itself is untouched).
@@ -265,17 +273,6 @@ impl App {
                             *action = Some(FavAction::OpenGroup(gi));
                             ui.close();
                         }
-                        // 以外部工具開啟全部：副檔名符合設定的交給外部程式，其餘仍在 MadEdit 開啟
-                        let ext_label = self.tf(
-                            "fav.open_external",
-                            "以 {q} 開啟全部",
-                            None,
-                            Some(&self.settings.ext_tool_name),
-                        );
-                        if ui.button(menus::check_label(false, &ext_label)).clicked() {
-                            *action = Some(FavAction::OpenGroupExternal(gi));
-                            ui.close();
-                        }
                         ui.separator();
                         add_menu_items(ui, self, Some(gi), action);
                         ui.separator();
@@ -426,7 +423,6 @@ impl App {
                 }
             }
             FavAction::OpenGroup(gi) => self.open_favorite_group(gi),
-            FavAction::OpenGroupExternal(gi) => self.open_favorite_group_external(gi),
             FavAction::OpenFavorite(gi, ii) => {
                 let path = self
                     .settings
@@ -744,33 +740,30 @@ impl App {
         }
     }
 
-    /// 「以外部工具開啟全部」：副檔名符合設定的檔案逐個啟動外部程式（單實例
-    /// 程式如 WPS 會把每次啟動併進同一個視窗的頁籤），其餘檔案仍在 MadEdit 開啟。
-    /// 啟動不等待外部程式結束；失敗只記狀態列訊息，不影響其餘檔案。
-    pub(super) fn open_favorite_group_external(&mut self, gi: usize) {
-        let Some(group) = self.settings.favorites.get(gi) else {
+    /// 實際開啟群組中的所有檔案（取代開啟流程的第二步）：副檔名符合「外部工具」
+    /// 設定的檔案逐個啟動外部程式（單實例程式如 WPS 會併進同一視窗的頁籤），
+    /// 其餘檔案仍在 MadEdit 開啟。啟動不等待外部程式結束；失敗只記狀態列訊息。
+    pub(super) fn open_group_now(&mut self, gi: usize) {
+        let paths: Option<Vec<PathBuf>> = self
+            .settings
+            .favorites
+            .get(gi)
+            .map(|g| g.items.iter().map(|item| item.path.clone()).collect());
+        let Some(paths) = paths else {
             return;
         };
         self.fav_selected = Some(gi);
+        // 依「外部工具」設定的副檔名分流：符合的交給外部程式，其餘留在 MadEdit。
         let exts = self.settings.ext_tool_exts.clone();
-        let (mut for_tool, rest) = crate::core::favorites::split_external(
-            &group
-                .items
-                .iter()
-                .map(|item| item.path.clone())
-                .collect::<Vec<_>>(),
-            &exts,
-        );
-        // 不存在的檔案計數後剔除，不送給外部程式、也不在 MadEdit 嘗試開啟。
-        let missing = for_tool.iter().filter(|p| !p.exists()).count();
+        let (mut for_tool, rest) = crate::core::favorites::split_external(&paths, &exts);
+        let missing_tool = for_tool.iter().filter(|p| !p.exists()).count();
         for_tool.retain(|p| p.exists());
 
-        // 其餘（副檔名不符合的）檔案仍由 MadEdit 開啟。
         let mut opened = 0;
-        let mut missing_rest = 0;
+        let mut missing = 0;
         for path in rest {
             if !path.exists() {
-                missing_rest += 1;
+                missing += 1;
             } else if self.open_path(&path) {
                 opened += 1;
             }
@@ -783,65 +776,115 @@ impl App {
                     .to_string(),
             );
         } else {
-            let tool_name = self.settings.ext_tool_name.clone();
             let configured = self.settings.ext_tool_path.trim().to_string();
-            // 逐檔解析組件 exe：組內可能同時有文字／表格／簡報，各走各的
-            // 組件（wps.exe／et.exe／wpp.exe）。路徑留空時自動尋找已安裝的
-            // WPS（升級換版本目錄也不用重新設定）；填了路徑則以使用者設定
-            // 優先（可指向組件 exe、office6、版本目錄或 ksolaunch.exe）。
-            let mut failed_spawn = 0;
-            let mut failed_resolve = 0;
-            for path in &for_tool {
-                let ext = path
-                    .extension()
-                    .map(|e| e.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                let exe = if configured.is_empty() {
-                    crate::core::favorites::find_wps_exe()
-                        .map(|p| crate::core::favorites::swap_wps_component(&p, &ext))
-                } else {
-                    crate::core::favorites::resolve_tool_exe(
-                        std::path::Path::new(&configured),
-                        &ext,
-                    )
-                };
-                let Some(exe) = exe else {
-                    failed_resolve += 1;
-                    continue;
-                };
-                if let Err(e) = std::process::Command::new(&exe).arg(path).spawn() {
-                    failed_spawn += 1;
-                    crate::probe::record(format!(
-                        "EXT_TOOL_SPAWN_FAILED exe={} path={} err={e}",
-                        exe.display(),
-                        path.display()
-                    ));
-                }
-            }
-            if failed_spawn > 0 {
-                parts.push(
-                    self.t("fav.ext_launch_failed", "無法啟動 {q}")
-                        .replace("{q}", &tool_name),
-                );
-            } else if failed_resolve > 0 {
-                parts.push(
-                    self.t(
-                        "fav.ext_tool_missing",
-                        "外部工具未設定或找不到：請在選項 → 一般填入程式路徑",
-                    )
+            // 啟動放背景執行緒：串行握手（等上一個行程移交完成，3 秒封頂）會
+            // 佔用數秒，不能卡住介面。狀態列先顯示正在打開的檔案清單；完成後
+            // 經 channel 收割最終狀態（logic 每幀收割，最小化時也會醒）。
+            let names = for_tool
+                .iter()
+                .map(|p| {
+                    p.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                })
+                .collect::<Vec<_>>()
+                .join("、");
+            self.set_status(
+                self.tf("fav.ext_opening", "正在打開:{q}……", None, Some(&names))
                     .to_string(),
-                );
-            } else {
-                parts.push(
+            );
+            // 最終狀態的附加片段（MadEdit 側開啟數與不存在數）在主執行緒先譯好。
+            let mut extra: Vec<String> = Vec::new();
+            if opened > 0 {
+                extra.push(
                     self.tf(
-                        "fav.ext_opened",
-                        "已用 {q} 開啟 {n} 個檔案",
-                        Some(for_tool.len()),
-                        Some(&tool_name),
+                        "fav.ext_also",
+                        "另有 {n} 個檔案在 MadEdit 開啟",
+                        Some(opened),
+                        None,
                     )
                     .to_string(),
                 );
             }
+            let missing = missing + missing_tool;
+            if missing > 0 {
+                extra.push(
+                    self.tf("fav.ext_missing", "{n} 個檔案不存在", Some(missing), None)
+                        .to_string(),
+                );
+            }
+
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.ext_tool_status = Some(rx);
+            std::thread::Builder::new()
+                .name("ext-tool-launch".into())
+                .spawn(move || {
+                    // 逐檔解析組件 exe：組內可能同時有文字／表格／簡報，各走各的
+                    // 組件（wps.exe／et.exe／wpp.exe）。路徑留空時自動尋找已安裝的
+                    // WPS（升級換版本目錄也不用重新設定）；填了路徑則以使用者設定
+                    // 優先（可指向組件 exe、office6、版本目錄或 ksolaunch.exe）。
+                    let mut failed_spawn = 0;
+                    let mut failed_resolve = 0;
+                    // 嚴格按收藏順序裝載：每啟動一個行程就等它移交完成（行程退出 =
+                    // WPS 已接單）再啟動下一個；冷啟動時第一個行程本身就是常駐實例、
+                    // 不會退出，等待以 3 秒封頂後繼續（此時實例已在依到達順序排隊）。
+                    let mut prev_child: Option<std::process::Child> = None;
+                    for path in &for_tool {
+                        let ext = path
+                            .extension()
+                            .map(|e| e.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        let exe = if configured.is_empty() {
+                            crate::core::favorites::find_wps_exe()
+                                .map(|p| crate::core::favorites::swap_wps_component(&p, &ext))
+                        } else {
+                            crate::core::favorites::resolve_tool_exe(
+                                std::path::Path::new(&configured),
+                                &ext,
+                            )
+                        };
+                        let Some(exe) = exe else {
+                            failed_resolve += 1;
+                            continue;
+                        };
+                        if let Some(mut prev) = prev_child.take() {
+                            let deadline =
+                                std::time::Instant::now() + std::time::Duration::from_secs(3);
+                            loop {
+                                match prev.try_wait() {
+                                    Ok(Some(_)) => break, // 已移交（或已退出）
+                                    Ok(None) if std::time::Instant::now() < deadline => {
+                                        std::thread::sleep(std::time::Duration::from_millis(50));
+                                    }
+                                    _ => break, // 超時（常駐實例）或偵測失敗：繼續下一個
+                                }
+                            }
+                        }
+                        match std::process::Command::new(&exe).arg(path).spawn() {
+                            Ok(child) => prev_child = Some(child),
+                            Err(e) => {
+                                failed_spawn += 1;
+                                crate::probe::record(format!(
+                                    "EXT_TOOL_SPAWN_FAILED exe={} path={} err={e}",
+                                    exe.display(),
+                                    path.display()
+                                ));
+                            }
+                        }
+                    }
+                    drop(prev_child);
+                    // 類型化結果：翻譯與附加片段（also／missing）由主執行緒處理。
+                    let outcome = if failed_spawn > 0 {
+                        ExtToolOutcome::SpawnFailed
+                    } else if failed_resolve > 0 {
+                        ExtToolOutcome::ResolveFailed
+                    } else {
+                        ExtToolOutcome::Opened(for_tool.len())
+                    };
+                    let _ = tx.send((outcome, extra));
+                })
+                .ok();
+            return;
         }
         if opened > 0 {
             parts.push(
@@ -854,7 +897,7 @@ impl App {
                 .to_string(),
             );
         }
-        let missing = missing + missing_rest;
+        let missing = missing + missing_tool;
         if missing > 0 {
             parts.push(
                 self.tf("fav.ext_missing", "{n} 個檔案不存在", Some(missing), None)
@@ -862,39 +905,6 @@ impl App {
             );
         }
         self.set_status(parts.join("；"));
-    }
-
-    /// 實際開啟群組中的所有檔案（取代開啟流程的第二步）
-    pub(super) fn open_group_now(&mut self, gi: usize) {
-        let paths: Option<Vec<PathBuf>> = self
-            .settings
-            .favorites
-            .get(gi)
-            .map(|g| g.items.iter().map(|item| item.path.clone()).collect());
-        let Some(paths) = paths else {
-            return;
-        };
-        self.fav_selected = Some(gi);
-        let (mut opened, mut missing) = (0, 0);
-        for path in paths {
-            if !path.exists() {
-                missing += 1;
-            } else if self.open_path(&path) {
-                opened += 1;
-            }
-        }
-        let msg = if missing == 0 {
-            self.tf("fav.opened", "已開啟 {n} 個檔案", Some(opened), None)
-        } else {
-            let missing = missing.to_string();
-            self.tf(
-                "fav.opened_missing",
-                "已開啟 {n} 個檔案，{q} 個檔案不存在",
-                Some(opened),
-                Some(&missing),
-            )
-        };
-        self.set_status(msg);
     }
 }
 

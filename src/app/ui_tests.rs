@@ -14179,7 +14179,15 @@ fn test_open_group_external_splits_by_extension() {
     // 外部工具路徑指向不存在的程式：使用者設定優先於自動尋找，於是「找不到」
     // 而不會真的啟動 WPS；狀態列提示未設定或找不到。
     h.state_mut().settings.ext_tool_path = dir.join("no_such_tool.exe").display().to_string();
-    h.state_mut().open_favorite_group_external(0);
+    h.state_mut().open_favorite_group(0);
+    // 啟動在背景執行緒：先顯示「正在打開…」，等它換成最終狀態再斷言。
+    assert!(
+        wait_until(&mut h, 200, |st| st
+            .status
+            .as_ref()
+            .is_some_and(|(m, _)| !m.contains("正在打開"))),
+        "背景啟動應在時限內完成並更新狀態列"
+    );
     h.run_steps(2);
     let st = h.state();
     assert_eq!(st.tabs.len(), 1, "只有副檔名不符的文字檔在 MadEdit 開啟");

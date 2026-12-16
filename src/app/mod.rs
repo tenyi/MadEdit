@@ -276,6 +276,8 @@ pub struct App {
     /// 收藏群組「取代開啟」：關閉流程（含儲存確認）全部結束後接續開啟的群組索引；
     /// 使用者取消關閉時一併清除，不會開啟群組
     pending_open_group: Option<usize>,
+    /// 外部工具（收藏群組開啟）的背景啟動執行緒結果；logic 每幀收割一次
+    ext_tool_status: Option<std::sync::mpsc::Receiver<(favorites::ExtToolOutcome, Vec<String>)>>,
     /// 等待使用者確認是否建立的檔案（開啟不存在的檔案時排隊）
     pending_create: Vec<PathBuf>,
     macros: MacroState,
@@ -467,6 +469,7 @@ impl App {
             shown_confirm: None,
             pending_close: None,
             pending_open_group: None,
+            ext_tool_status: None,
             pending_create: Vec::new(),
             macros: MacroState::default(),
             spell: None,
@@ -2701,6 +2704,37 @@ fn apply_theme_colors(visuals: &mut egui::Visuals, colors: &ThemeColors) {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // 外部工具背景啟動完成：收割類型化結果，翻譯成狀態列訊息（每幀一次）。
+        if let Some(rx) = self.ext_tool_status.as_ref()
+            && let Ok((outcome, extra)) = rx.try_recv()
+        {
+            let mut parts: Vec<String> = Vec::new();
+            match outcome {
+                favorites::ExtToolOutcome::SpawnFailed => parts.push(
+                    self.t("fav.ext_launch_failed", "無法啟動外部工具")
+                        .to_string(),
+                ),
+                favorites::ExtToolOutcome::ResolveFailed => parts.push(
+                    self.t(
+                        "fav.ext_tool_missing",
+                        "外部工具未設定或找不到：請在選項 → 一般填入程式路徑",
+                    )
+                    .to_string(),
+                ),
+                favorites::ExtToolOutcome::Opened(n) => parts.push(
+                    self.tf(
+                        "fav.ext_opened",
+                        "已用外部工具開啟 {n} 個檔案",
+                        Some(n),
+                        None,
+                    )
+                    .to_string(),
+                ),
+            }
+            parts.extend(extra);
+            self.set_status(parts.join("；"));
+            self.ext_tool_status = None;
+        }
         // Diagnostics flight recorder: while a script is running, record frame gaps over
         // 2s (a clue to what stalls the UI) and a heartbeat every 5s (to correlate the
         // vanished window with how far the script got). When idle eframe does not
