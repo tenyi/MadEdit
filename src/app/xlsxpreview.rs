@@ -7,8 +7,9 @@
 //! load on a background thread which calls `ctx.request_repaint()` when done;
 //! the main thread harvests results each frame with `try_recv`. A
 //! "length + modification time" file stamp gates re-reading on changes.
-//! Preview limits: first 500 rows x 60 columns, cells clipped at 120
-//! characters, with a grey note below the table when the sheet is larger.
+//! There is no row/column cap: uniform row heights let the table virtualize
+//! rows (only visible rows are laid out per frame); cells are clipped at 120
+//! characters and truncated on screen with an ellipsis.
 
 use calamine::{Reader, open_workbook_auto};
 use eframe::egui::{self, Rect};
@@ -19,9 +20,8 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use super::i18n::Lang;
 
-/// Row / column / cell-character preview limits.
-const MAX_ROWS: usize = 500;
-const MAX_COLS: usize = 60;
+/// Cell-character preview limit (cells are single-line: longer text is
+/// clipped here and truncated on screen with an ellipsis).
 const MAX_CELL_CHARS: usize = 120;
 /// The whole sheet is loaded into memory, so oversized files are rejected up
 /// front with the typed `TooLarge` error.
@@ -46,16 +46,28 @@ pub enum XlsxError {
     SheetIndexOutOfRange,
 }
 
-/// Preview data for one worksheet (already clipped to MAX_ROWS x MAX_COLS).
+/// Preview data for one worksheet: the calamine range stays shared and cells
+/// are fetched per visible row (the table virtualizes rows, so a sheet's size
+/// does not affect the per-frame cost).
 pub struct SheetData {
     pub sheet_index: usize,
     pub sheet_names: Vec<String>,
-    pub rows: Vec<Vec<String>>,
-    pub max_cols: usize,
-    /// Longest cell display width per column (drives column widths).
-    pub col_chars: Vec<usize>,
+    pub range: Arc<calamine::Range<calamine::Data>>,
     pub total_rows: usize,
     pub total_cols: usize,
+    /// Longest cell display width per column (drives column widths; computed
+    /// once on the worker thread over the whole sheet).
+    pub col_chars: Vec<usize>,
+}
+
+impl SheetData {
+    /// Text of one cell (`""` for empty / out-of-range positions).
+    pub fn cell(&self, row: usize, col: usize) -> String {
+        self.range
+            .get_value((row as u32, col as u32))
+            .map(cell_text)
+            .unwrap_or_default()
+    }
 }
 
 /// Cell to text; clipped at 120 characters with a trailing ellipsis.
@@ -93,37 +105,26 @@ pub fn load_sheet(path: &Path, sheet_index: usize) -> Result<SheetData, XlsxErro
         .map_err(|err| XlsxError::Sheet(format!("{err}")))?;
 
     let (total_rows, total_cols) = range.get_size();
-    let mut rows: Vec<Vec<String>> = Vec::with_capacity(total_rows.min(MAX_ROWS));
-    let mut max_cols = 0usize;
+    // One full pass to estimate column widths (display width, CJK counts
+    // double). Runs on the worker thread once per sheet load.
     let mut col_chars: Vec<usize> = Vec::new();
-    for (row_idx, row) in range.rows().enumerate() {
-        if row_idx >= MAX_ROWS {
-            break;
+    for row in range.rows() {
+        if col_chars.len() < row.len() {
+            col_chars.resize(row.len(), 0);
         }
-        let cols = row.len().min(MAX_COLS);
-        max_cols = max_cols.max(cols);
-        let cells = (0..cols).map(|c| cell_text(&row[c])).collect::<Vec<_>>();
-        if col_chars.len() < cols {
-            col_chars.resize(cols, 0);
+        for (c, cell) in row.iter().enumerate() {
+            col_chars[c] = col_chars[c].max(text_display_width(&cell_text(cell)));
         }
-        for (c, cell) in cells.iter().enumerate() {
-            col_chars[c] = col_chars[c].max(text_display_width(cell));
-        }
-        rows.push(cells);
     }
-    for row in &rows {
-        max_cols = max_cols.max(row.len());
-    }
-    col_chars.resize(max_cols, 0);
+    col_chars.resize(total_cols, 0);
 
     Ok(SheetData {
         sheet_index,
         sheet_names,
-        rows,
-        max_cols,
-        col_chars,
+        range: Arc::new(range),
         total_rows,
         total_cols,
+        col_chars,
     })
 }
 
@@ -207,6 +208,30 @@ fn paint_grid_row(
     }
 }
 
+/// Draws `text` centered horizontally and vertically inside the current cell
+/// rect (used for the column-letter header and the row-number gutter so both
+/// match the cell content's font and stay centered in grown rows).
+fn centered_label(ui: &mut egui::Ui, text: &str) {
+    ui.with_layout(
+        egui::Layout::centered_and_justified(egui::Direction::TopDown),
+        |ui| {
+            ui.label(text);
+        },
+    );
+}
+
+/// Grid lines for one header cell: a bottom edge (separating header from
+/// body) and a right edge (delimiting the column, so the empty gutter header
+/// reads as its own column). Cells sit flush, so the per-cell lines join.
+fn header_grid_lines(ui: &egui::Ui, rect: Rect) {
+    let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+    let painter = ui.painter();
+    let pp = ui.ctx().pixels_per_point().max(0.5);
+    let snap = |v: f32| ((v * pp).round() + 0.5) / pp;
+    painter.hline(rect.left()..=rect.right(), snap(rect.bottom()), stroke);
+    painter.vline(snap(rect.right()), rect.top()..=rect.bottom(), stroke);
+}
+
 pub struct XlsxPreview {
     /// Dock position; shares the `Placement` set with the Markdown preview.
     pub placement: super::mdpreview::Placement,
@@ -220,6 +245,10 @@ pub struct XlsxPreview {
     /// In-flight load job (a live receiver means busy).
     rx: Option<Receiver<Loaded>>,
     error: Option<XlsxError>,
+    /// Selected cell range corners (row, col), from click / drag; Ctrl+C
+    /// copies the range as tab-separated text.
+    sel_anchor: Option<(usize, usize)>,
+    sel_head: Option<(usize, usize)>,
     /// This panel's rect for the current frame (App pointer-event routing).
     pub rect: Rect,
 }
@@ -234,6 +263,8 @@ impl Default for XlsxPreview {
             data: None,
             rx: None,
             error: None,
+            sel_anchor: None,
+            sel_head: None,
             rect: Rect::NOTHING,
         }
     }
@@ -260,6 +291,8 @@ impl XlsxPreview {
             self.sheet_names = Vec::new();
             self.data = None;
             self.error = None;
+            self.sel_anchor = None;
+            self.sel_head = None;
         }
         if self.data.is_none() && self.error.is_none() {
             self.spawn(ctx, path);
@@ -391,33 +424,69 @@ impl XlsxPreview {
     /// Preview panel; returns a close request (Esc and the toolbar button).
     pub fn ui(&mut self, ui: &mut egui::Ui, lang: Lang) -> XlsxAction {
         self.rect = ui.max_rect();
-        if !self.docked() && ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
-            return XlsxAction::Close;
+        // Esc first clears a cell selection; only when nothing is selected
+        // does it close the (tabbed) preview.
+        if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
+            if self.sel_anchor.take().is_some() | self.sel_head.take().is_some() {
+                ui.ctx().request_repaint();
+            } else if !self.docked() {
+                return XlsxAction::Close;
+            }
         }
         let busy = self.rx.is_some();
         let mut close = false;
-        let title = crate::app::i18n::translate(lang, "md.preview_title", "預覽");
-        egui::Panel::top("xlsx-preview-toolbar").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(title).strong());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let close_label = crate::app::i18n::translate(lang, "btn.close", "關閉");
-                    if ui.button(close_label).clicked() {
-                        close = true;
-                    }
+        // Sheet tab bar docked at the top in the flat-tab style shared with the
+        // editor tab bar / File View panel (a selected tab merges into the pane
+        // below it). Disabled while a load is in flight. Drawn even when an
+        // error is shown: switching sheets is the retry path. The close button
+        // sits at the right end of the same row (the close action must stay
+        // available while busy, so it lives outside the disabled scope).
+        let mut switch_to = None;
+        egui::Panel::top("xlsx-preview-tabs")
+            .frame(egui::Frame::new().inner_margin(egui::Margin {
+                left: 8,
+                right: 8,
+                top: 2,
+                // No bottom margin: the selected tab must touch the table
+                // below (the flat tab merges into the pane).
+                bottom: 0,
+            }))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_enabled_ui(!busy, |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        let content_bg = ui.visuals().panel_fill;
+                        for (idx, name) in self.sheet_names.iter().enumerate() {
+                            let selected = idx == self.sheet_index;
+                            if super::form::flat_tab(
+                                ui,
+                                ("xlsx-sheet-tab", idx),
+                                name,
+                                selected,
+                                content_bg,
+                                None,
+                            )
+                            .body
+                            .clicked()
+                            {
+                                switch_to = Some(idx);
+                            }
+                        }
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let close_label = crate::app::i18n::translate(lang, "btn.close", "關閉");
+                        if ui.small_button(close_label).clicked() {
+                            close = true;
+                        }
+                    });
                 });
             });
-        });
         if close {
             return XlsxAction::Close;
         }
-        // The body region is reserved for the whole frame (error / reading /
-        // loaded alike) so the sheet tab bar below stays pinned to the panel
-        // bottom with no layout jump when a load finishes. Without this, a
-        // `new_child` body would not advance the parent cursor and the tab bar
-        // would render at the panel top for the non-table states.
+        // Body fills whatever remains below the tab bar
+        // (error / reading / loaded alike, so the layout never jumps).
         let body_rect = ui.available_rect_before_wrap();
-        ui.allocate_exact_size(body_rect.size(), egui::Sense::hover());
         let mut body = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt("xlsx-preview-body")
@@ -429,42 +498,13 @@ impl XlsxPreview {
             if Self::message_panel(&mut body, lang, text, true, true) {
                 self.retry(ui.ctx());
             }
-        } else if let Some(data) = &self.data {
-            self.sheet_table(&mut body, data);
-            body.add_space(4.0);
-            if data.total_rows > data.rows.len() || data.total_cols > data.max_cols {
-                let text = crate::app::i18n::fill_pair(
-                    crate::app::i18n::translate(
-                        lang,
-                        "xlsx.truncated",
-                        "預覽僅顯示前 {n} 行 × {q} 欄（共 {r} 行 × {s} 欄）",
-                    ),
-                    data.rows.len(),
-                    &data.max_cols.to_string(),
-                    data.total_rows,
-                    &data.total_cols.to_string(),
-                );
-                body.label(egui::RichText::new(text).small().color(egui::Color32::GRAY));
-            }
+        } else if let Some(data) = self.data.clone() {
+            self.sheet_table(&mut body, &data);
         } else {
             // In flight (or just requested): show the reading hint.
             let hint = crate::app::i18n::translate(lang, "xlsx.reading", "讀取中…");
             Self::message_panel(&mut body, lang, hint.into(), false, false);
         }
-        // Bottom sheet tab bar; disabled while a load is in flight. Drawn even
-        // when an error is shown: switching sheets is the retry path.
-        let mut switch_to = None;
-        ui.horizontal_wrapped(|ui| {
-            for (idx, name) in self.sheet_names.iter().enumerate() {
-                let selected = idx == self.sheet_index;
-                if ui
-                    .add_enabled(!busy, egui::Button::selectable(selected, name))
-                    .clicked()
-                {
-                    switch_to = Some(idx);
-                }
-            }
-        });
         if let Some(idx) = switch_to
             && idx != self.sheet_index
         {
@@ -472,96 +512,214 @@ impl XlsxPreview {
             self.sheet_index = idx;
             self.data = None;
             self.error = None;
+            self.sel_anchor = None;
+            self.sel_head = None;
             ui.ctx().request_repaint();
         }
         XlsxAction::None
     }
 
-    /// Known limitation: the whole previewed sheet (up to 500 rows) is laid out
-    /// every frame, cloning nothing but traversing all cells as borrowed
-    /// `&str`s. Row virtualization is not possible right now because wrapped
-    /// cells make row heights uneven (rows cannot be measured off-screen).
-    fn sheet_table(&self, ui: &mut egui::Ui, data: &SheetData) {
+    /// Virtualized sheet table: uniform row heights (cells are single-line,
+    /// truncated with an ellipsis) let the table render only the visible rows,
+    /// so sheet size does not affect the per-frame cost.
+    fn sheet_table(&mut self, ui: &mut egui::Ui, data: &SheetData) {
         let grid = ui.visuals().widgets.noninteractive.bg_stroke;
-        egui::ScrollArea::both()
+        let row_height = 24.0_f32;
+        // Ctrl+C copies the selected range as tab-separated text (rows joined
+        // by CRLF), spreadsheet-style. The platform copy shortcut surfaces as
+        // `Event::Copy` (raw `Key::C` events are often processed by IMEs and
+        // never delivered), so match both.
+        let copy_requested = ui.ctx().input(|i| {
+            i.events.iter().any(|e| {
+                matches!(e, egui::Event::Copy)
+                    || matches!(
+                        e,
+                        egui::Event::Key {
+                            key: egui::Key::C,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } if modifiers.command && !modifiers.shift && !modifiers.alt
+                    )
+            })
+        });
+        if copy_requested && let (Some(anchor), Some(head)) = (self.sel_anchor, self.sel_head) {
+            let r0 = anchor.0.min(head.0);
+            let r1 = anchor.0.max(head.0);
+            let c0 = anchor.1.min(head.1);
+            let c1 = anchor.1.max(head.1);
+            let text = (r0..=r1)
+                .map(|r| {
+                    (c0..=c1)
+                        .map(|c| data.cell(r, c))
+                        .collect::<Vec<_>>()
+                        .join("\t")
+                })
+                .collect::<Vec<_>>()
+                .join("\r\n");
+            ui.ctx().copy_text(text);
+        }
+        // Fixed gutter width that fits the widest row number, so the gutter
+        // header and body cells align exactly (an `auto` column measures the
+        // empty header differently and drifts).
+        let gutter_w =
+            ((data.total_rows.to_string().chars().count() as f32) * 9.0 + 20.0).clamp(32.0, 80.0);
+        // Column widths from the estimated display width (CJK counts double),
+        // so CJK-heavy columns are not clipped.
+        let widths: Vec<f32> = (0..data.total_cols)
+            .map(|c| {
+                ((*data.col_chars.get(c).unwrap_or(&8) as f32) * 9.0 + 18.0).clamp(36.0, 1200.0)
+            })
+            .collect();
+        let content_w = gutter_w + widths.iter().sum::<f32>();
+        // Horizontal scrolling here; vertical scrolling is the table's own
+        // (required for row virtualization). The inner ui is stretched to the
+        // visible width when the sheet is narrower, so the table's vertical
+        // scrollbar sits at the panel's right edge (like the editor), not at
+        // the last column's edge.
+        egui::ScrollArea::horizontal()
             .id_salt("xlsx-preview-table")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                ui.set_min_width(ui.clip_rect().width().max(content_w));
                 // Neighbouring cells must sit flush against each other,
                 // otherwise the separator lines can never join.
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                let row_height = 24.0_f32;
                 let mut table = TableBuilder::new(ui)
                     .striped(true)
-                    .vscroll(false)
+                    .vscroll(true)
+                    // Without this the table shrinks to its content width and
+                    // the vertical scrollbar hugs the last column instead of
+                    // the panel's right edge.
+                    .auto_shrink([false, false])
                     .min_scrolled_height(0.0);
-                table = table.column(Column::auto().resizable(false));
-                for c in 0..data.max_cols {
-                    let chars = *data.col_chars.get(c).unwrap_or(&8) as f32;
-                    // Column width from the estimated display width (CJK
-                    // counts double), so CJK-heavy columns do not wrap.
-                    let w = (chars * 9.0 + 18.0).clamp(36.0, 1200.0);
-                    table = table.column(Column::initial(w).resizable(true));
+                table = table.column(Column::initial(gutter_w).resizable(true));
+                for w in &widths {
+                    table = table.column(Column::initial(*w).resizable(true));
                 }
-                // Grid lines are painted per ROW, not per cell: only then do
-                // the vertical separators span a row that grew taller than its
-                // nominal height (wrapped text).
-                let mut cell_rects: Vec<Rect> = Vec::with_capacity(data.max_cols + 2);
-                let mut separators: Vec<f32> = Vec::with_capacity(data.max_cols + 2);
+                // Grid lines are painted per ROW, so the vertical separators
+                // span the whole (uniform-height) row.
+                let mut cell_rects: Vec<Rect> = Vec::with_capacity(data.total_cols + 2);
+                let mut separators: Vec<f32> = Vec::with_capacity(data.total_cols + 2);
                 let mut painter: Option<egui::Painter> = None;
                 let mut row_bottom = 0.0_f32;
                 table
                     .header(row_height, |mut header| {
                         header.col(|ui| {
-                            ui.strong("");
+                            let rect = ui.max_rect();
+                            centered_label(ui, "");
+                            header_grid_lines(ui, rect);
                         });
-                        for c in 0..data.max_cols {
+                        for c in 0..data.total_cols {
                             header.col(|ui| {
-                                ui.strong(column_letter(c));
+                                let rect = ui.max_rect();
+                                centered_label(ui, &column_letter(c));
+                                header_grid_lines(ui, rect);
                             });
                         }
                     })
-                    .body(|mut body| {
-                        for (row_idx, row) in data.rows.iter().enumerate() {
+                    .body(|table| {
+                        // Row virtualization: the closure only runs for rows
+                        // currently visible in the table's own viewport.
+                        let selected = match (self.sel_anchor, self.sel_head) {
+                            (Some(a), Some(h)) => {
+                                Some((a.0.min(h.0), a.0.max(h.0), a.1.min(h.1), a.1.max(h.1)))
+                            }
+                            _ => None,
+                        };
+                        let in_selection = |r: usize, c: usize| {
+                            selected.is_some_and(|(r0, r1, c0, c1)| {
+                                r >= r0 && r <= r1 && c >= c0 && c <= c1
+                            })
+                        };
+                        table.rows(row_height, data.total_rows, |mut table_row| {
+                            let row_idx = table_row.index();
                             cell_rects.clear();
                             row_bottom = 0.0;
-                            body.row(row_height, |mut table_row| {
+                            let (used, _) = table_row.col(|ui| {
+                                cell_rects.push(ui.max_rect());
+                                painter = Some(ui.painter().clone());
+                                if in_selection(row_idx, usize::MAX) {
+                                    // Whole row inside a selected range.
+                                    ui.painter().rect_filled(
+                                        ui.max_rect(),
+                                        0.0,
+                                        ui.style().visuals.selection.bg_fill,
+                                    );
+                                }
+                                // Same font and color as cell content,
+                                // centered across the full row height.
+                                centered_label(ui, &format!("{}", row_idx + 1));
+                            });
+                            row_bottom = row_bottom.max(used.bottom());
+                            for c in 0..data.total_cols {
+                                let text = data.cell(row_idx, c);
                                 let (used, _) = table_row.col(|ui| {
                                     cell_rects.push(ui.max_rect());
-                                    painter = Some(ui.painter().clone());
-                                    ui.label(
-                                        egui::RichText::new(format!("{}", row_idx + 1))
-                                            .small()
-                                            .weak(),
+                                    if in_selection(row_idx, c) {
+                                        ui.painter().rect_filled(
+                                            ui.max_rect(),
+                                            0.0,
+                                            ui.style().visuals.selection.bg_fill,
+                                        );
+                                    }
+                                    if !text.is_empty() {
+                                        // Padding only — no per-cell box:
+                                        // the grid lines mark the cells.
+                                        egui::Frame::new()
+                                            .inner_margin(egui::Margin::symmetric(4, 3))
+                                            .show(ui, |ui| {
+                                                ui.add(egui::Label::new(text).truncate());
+                                            });
+                                    }
+                                    // Cell selection: click sets a single
+                                    // cell; dragging extends it — during a
+                                    // drag only the origin cell receives
+                                    // drag events, so the head cell is
+                                    // hit-tested from the pointer position
+                                    // below (a range is copied by Ctrl+C).
+                                    let resp = ui.interact(
+                                        ui.max_rect(),
+                                        egui::Id::unique(("xlsx-cell", row_idx, c)),
+                                        egui::Sense::click_and_drag(),
                                     );
+                                    if resp.clicked() || resp.drag_started() {
+                                        self.sel_anchor = Some((row_idx, c));
+                                        self.sel_head = Some((row_idx, c));
+                                    }
                                 });
                                 row_bottom = row_bottom.max(used.bottom());
-                                for c in 0..data.max_cols {
-                                    let text: &str =
-                                        row.get(c).map(String::as_str).unwrap_or_default();
-                                    let (used, _) = table_row.col(|ui| {
-                                        cell_rects.push(ui.max_rect());
-                                        if !text.is_empty() {
-                                            // Padding only — no per-cell box:
-                                            // the grid lines mark the cells.
-                                            egui::Frame::new()
-                                                .inner_margin(egui::Margin::symmetric(4, 3))
-                                                .show(ui, |ui| {
-                                                    ui.label(text);
-                                                });
+                            }
+                            // Extend the selection while a drag that started
+                            // on a cell is in progress: hit-test the pointer
+                            // against this row's cells (cell_rects[0] is the
+                            // gutter, cells start at index 1).
+                            if self.sel_anchor.is_some()
+                                && let Some(row_painter) = &painter
+                            {
+                                let pointer = row_painter.ctx().input(|i| i.pointer.clone());
+                                if pointer.any_down()
+                                    && let Some(pos) = pointer.interact_pos()
+                                    && cell_rects
+                                        .first()
+                                        .is_some_and(|r| r.top() <= pos.y && pos.y <= r.bottom())
+                                {
+                                    for (i, rect) in cell_rects.iter().enumerate().skip(1) {
+                                        if rect.left() <= pos.x && pos.x <= rect.right() {
+                                            self.sel_head = Some((row_idx, i - 1));
+                                            break;
                                         }
-                                    });
-                                    row_bottom = row_bottom.max(used.bottom());
+                                    }
                                 }
-                                paint_grid_row(
-                                    &painter,
-                                    &cell_rects,
-                                    &mut separators,
-                                    row_bottom,
-                                    grid,
-                                );
-                            });
-                        }
+                            }
+                            paint_grid_row(
+                                &painter,
+                                &cell_rects,
+                                &mut separators,
+                                row_bottom,
+                                grid,
+                            );
+                        });
                     });
             });
     }
@@ -670,15 +828,15 @@ mod tests {
         let first = load_sheet(&path, 0).expect("first sheet loads");
         assert_eq!(first.sheet_names, vec!["資料", "Sheet2"]);
         assert_eq!(first.sheet_index, 0);
-        assert_eq!(first.rows.len(), 3);
-        assert_eq!(first.max_cols, 4);
-        assert_eq!(first.rows[0][0], "名稱");
-        assert_eq!(first.rows[1][2], "30");
+        assert_eq!(first.total_rows, 3);
+        assert_eq!(first.total_cols, 4);
+        assert_eq!(first.cell(0, 0), "名稱");
+        assert_eq!(first.cell(1, 2), "30");
 
         let second = load_sheet(&path, 1).expect("second sheet loads");
         assert_eq!(second.sheet_index, 1);
-        assert_eq!(second.rows[0][0], "阿貓");
-        assert_eq!(second.rows[0][1], "汪汪");
+        assert_eq!(second.cell(0, 0), "阿貓");
+        assert_eq!(second.cell(0, 1), "汪汪");
 
         assert!(
             matches!(load_sheet(&path, 2), Err(XlsxError::SheetIndexOutOfRange)),

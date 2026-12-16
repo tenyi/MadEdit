@@ -14158,6 +14158,47 @@ fn wait_until(
 /// Spreadsheet preview (XLSX): opening the fixture and issuing the command
 /// shows the preview tab once the background load finishes; Esc closes and
 /// recycles it, handing focus back to the document view.
+/// Switching away from a tab with an open preview and back restores the
+/// preview display, so the tab context menu's checkmark and the shown view
+/// always agree (the preview flags used to be global and got lost on switch).
+#[test]
+fn test_switching_tabs_keeps_preview_state_per_tab() {
+    let dir = std::env::temp_dir().join(format!("madedit-xlsx-tabswitch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sheet = dir.join("sample.xlsx");
+    std::fs::write(
+        &sheet,
+        include_bytes!("../../tests/fixtures/preview/sample-xlsx-preview.xlsx"),
+    )
+    .unwrap();
+    let text = dir.join("note.txt");
+    std::fs::write(&text, "hello").unwrap();
+
+    let mut h = harness();
+    h.state_mut().open_path(&sheet);
+    h.run_steps(2);
+    h.state_mut().pending.push(C::PreviewXlsx);
+    h.run_steps(3);
+    assert!(h.state().is_xlsx_preview_tab(), "前置：表格預覽已開啟");
+
+    // Open a second tab (activates it) and check the first tab keeps its
+    // preview state while the new tab shows no preview.
+    h.state_mut().open_path(&text);
+    h.run_steps(2);
+    assert!(
+        h.state().tabs[0].xlsx_preview.is_some(),
+        "切走後原分頁應保留預覽狀態"
+    );
+    assert!(!h.state().is_xlsx_preview_tab(), "新分頁不應顯示預覽");
+
+    // Switch back to the first tab: its preview is shown again.
+    h.state_mut().activate(0);
+    h.run_steps(2);
+    assert!(h.state().is_xlsx_preview_tab(), "切回分頁應恢復顯示預覽");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn test_xlsx_preview_opens_closes_and_shows_cells() {
     let dir = std::env::temp_dir().join(format!("madedit-xlsx-preview-{}", std::process::id()));
@@ -14193,7 +14234,7 @@ fn test_xlsx_preview_opens_closes_and_shows_cells() {
     assert!(pv.error().is_none(), "不應有讀取錯誤");
     let sheet = pv.sheet().expect("sheet data");
     assert_eq!(sheet.sheet_names, vec!["資料", "Sheet2"]);
-    assert_eq!(sheet.rows[1][2], "30");
+    assert_eq!(sheet.cell(1, 2), "30");
 
     // Esc (when not docked as a side panel) closes and recycles the preview;
     // the editor reclaims focus on the next frame.

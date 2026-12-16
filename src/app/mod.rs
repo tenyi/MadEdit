@@ -539,6 +539,12 @@ impl App {
         for f in files {
             app.open_path(&f);
         }
+        // Sync the preview display flags with the active tab's own preview
+        // state (the flags are global, the state is per tab; after batch
+        // restores/opening they may have been left on the last opened tab).
+        if !app.tabs.is_empty() {
+            app.activate_view(app.active, false);
+        }
         if app.tabs.is_empty() {
             app.new_document();
         }
@@ -710,18 +716,31 @@ impl App {
         if idx >= self.tabs.len() {
             return;
         }
-        let preview = preview
-            && self.tabs[idx]
-                .md_preview
-                .as_ref()
-                .is_some_and(|pv| pv.placement == mdpreview::Placement::Tab);
+        let tab = &self.tabs[idx];
+        let md_tab = tab
+            .md_preview
+            .as_ref()
+            .is_some_and(|pv| pv.placement == mdpreview::Placement::Tab);
         if idx != self.active || preview != self.is_preview_tab() {
             self.prev_active = self.active;
             self.prev_preview_tab = self.is_preview_tab();
         }
         self.active = idx;
-        self.preview_tab_active = preview;
-        self.focus_editor = !preview;
+        // Preview state lives on each tab: switching to a tab restores whatever
+        // preview it had open, so the display and the tab context menu's
+        // 預覽 checkmark always agree. The `preview` flag only selects the
+        // Markdown preview's own flat tab page.
+        self.preview_tab_active = preview && md_tab;
+        self.svg_preview_tab_active = tab.svg_preview.is_some();
+        self.img_preview_tab_active = tab.img_preview.is_some();
+        self.pdf_preview_tab_active = tab.pdf_preview.is_some();
+        self.xlsx_preview_tab_active = tab.xlsx_preview.is_some();
+        let showing = self.preview_tab_active
+            || self.svg_preview_tab_active
+            || self.img_preview_tab_active
+            || self.pdf_preview_tab_active
+            || self.xlsx_preview_tab_active;
+        self.focus_editor = !showing;
         // 切換到這個分頁時立即檢查外部修改，背景分頁不必等下一個輪詢週期。
         self.check_disk_changes();
     }
@@ -1457,8 +1476,14 @@ impl App {
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         let focused = ctx.memory(|m| m.focused());
-        let editor_focus =
-            !self.is_preview_tab() && (focused.is_none() || self.editor_has_focus(ctx));
+        // Any active preview tab counts as non-editor: editor shortcuts (notably
+        // Ctrl+C/X/V) must not swallow the events the preview needs.
+        let preview_shown = self.is_preview_tab()
+            || self.is_svg_preview_tab()
+            || self.is_img_preview_tab()
+            || self.is_pdf_preview_tab()
+            || self.is_xlsx_preview_tab();
+        let editor_focus = !preview_shown && (focused.is_none() || self.editor_has_focus(ctx));
         let mut fired: Vec<C> = Vec::new();
         let mut alt_fired = false;
         let mut pasted: Option<String> = None;

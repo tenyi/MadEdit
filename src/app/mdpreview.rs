@@ -825,7 +825,7 @@ impl MarkdownPreview {
                 self.synced_line = None;
                 self.preview_source = None;
             }
-            let lbl_close = t("md.close", "關閉預覽");
+            let lbl_close = t("btn.close", "關閉");
             close = form::icon_button(ui, egui::Button::new("×"), lbl_close, lbl_close).clicked();
             if !self.image_uris.is_empty()
                 && ui
