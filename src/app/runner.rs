@@ -35,7 +35,12 @@ enum Msg {
 
 // Keep both memory use and delivery latency bounded for output without newlines.
 // A decoder belongs to one logical line so a chunk boundary may split a character.
-fn forward_output(pipe: impl Read, tx: SyncSender<Msg>, from_stderr: bool) {
+fn forward_output(
+    pipe: impl Read,
+    tx: SyncSender<Msg>,
+    from_stderr: bool,
+    repaint: Option<egui::Context>,
+) {
     const CHUNK: u64 = 16 * 1024;
     let mut reader = BufReader::new(pipe);
     let mut bytes = Vec::with_capacity(CHUNK as usize);
@@ -73,17 +78,24 @@ fn forward_output(pipe: impl Read, tx: SyncSender<Msg>, from_stderr: bool) {
             }
             decoder = None;
         }
-        if !(starts_line && ends_line && text.is_empty())
-            && tx
-                .send(Msg::Output {
-                    text,
-                    starts_line,
-                    ends_line,
-                    from_stderr,
-                })
-                .is_err()
-        {
-            break;
+        if !(starts_line && ends_line && text.is_empty()) {
+            // Wake the root viewport even when the window is hidden: eframe skips
+            // `App::ui` for a minimized, occluded or locked window, so without this
+            // repaint request the output would sit in the channel until the next
+            // logic-only pass. Only a delivered line wakes the UI, not a skipped
+            // empty line.
+            let sent = tx.send(Msg::Output {
+                text,
+                starts_line,
+                ends_line,
+                from_stderr,
+            });
+            if sent.is_err() {
+                break;
+            }
+            if let Some(ctx) = &repaint {
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }
         }
     }
 }
@@ -172,6 +184,10 @@ pub struct ScriptRunner {
     temp_file: Option<tempfile::TempPath>,
     /// 使用者按下停止
     pub stopped: bool,
+    /// The UI context shared with the reader threads: each received output line asks
+    /// for a repaint so the panel updates even while the window is hidden and eframe
+    /// runs logic-only passes. Set once from `App::with_settings`.
+    repaint: Option<egui::Context>,
     /// 最近一次有效的選取範圍（字元索引），供右鍵「複製」使用；
     /// 文字框失焦時 egui 會收合選取，因此另行記住
     sel: Option<(usize, usize)>,
@@ -206,11 +222,24 @@ impl Default for ScriptRunner {
             temp_file: None,
             stopped: false,
             sel: None,
+            repaint: None,
         }
     }
 }
 
 impl ScriptRunner {
+    /// Whether a child process is currently running. `App::logic` keeps a slow repaint
+    /// request alive while this is true so the event loop never sleeps through output.
+    pub fn is_running(&self) -> bool {
+        self.running
+    }
+
+    /// Give the runner a UI context for cross-thread repaint requests (`egui::Context`
+    /// is `Send + Sync`; calling `request_repaint` from a worker thread is supported).
+    pub fn set_repaint_ctx(&mut self, ctx: egui::Context) {
+        self.repaint = Some(ctx);
+    }
+
     /// 新增一行輸出（同步維護可選取文字框用的全文）
     pub(crate) fn push_line(&mut self, line: String) {
         self.push_output(line, true, true);
@@ -291,6 +320,18 @@ impl ScriptRunner {
     pub fn stop(&mut self) {
         self.stopped = true;
         self.kill_tree();
+    }
+
+    /// File name of the running script; None when nothing runs or no path is
+    /// recorded. The close-while-running confirmation shows it to the user.
+    pub fn script_name(&self) -> Option<String> {
+        if !self.running {
+            return None;
+        }
+        self.script_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
     }
 
     /// 記錄檔的完整路徑：優先使用者覆寫（log_path），否則「腳本所在目錄／腳本檔名.result」
@@ -465,7 +506,12 @@ impl ScriptRunner {
         let stdout = child.stdout.take().expect("stdout piped");
         let stderr = child.stderr.take().expect("stderr piped");
         let mut stdin = child.stdin.take().expect("stdin piped");
-        let (tx, rx) = sync_channel::<Msg>(32);
+        // The bound is a safety net, not a flow-control device: a visible window drains
+        // the channel within a frame, so it only fills up while no frame runs at all
+        // (minimized, occluded or locked window). 4096 lines is a few MB of memory and
+        // keeps a chatty script from blocking on a full output pipe for that long.
+        let (tx, rx) = sync_channel::<Msg>(4096);
+        let repaint = self.repaint.clone();
         let input_errors = tx.clone();
         let (input_tx, input_rx) = sync_channel::<String>(4);
         std::thread::spawn(move || {
@@ -477,6 +523,11 @@ impl ScriptRunner {
                 bytes.extend_from_slice(b"\r\n");
                 if let Err(err) = stdin.write_all(&bytes) {
                     let _ = input_errors.send(Msg::InputFailed(err.to_string()));
+                    // Wake the UI so `poll` reports the failure instead of it sitting
+                    // in the channel while the window is hidden.
+                    if let Some(ctx) = &repaint {
+                        ctx.request_repaint_of(egui::ViewportId::ROOT);
+                    }
                     break;
                 }
             }
@@ -491,11 +542,13 @@ impl ScriptRunner {
             vec![(Box::new(stdout), false), (Box::new(stderr), true)];
         for (pipe, from_stderr) in readers {
             let tx = tx.clone();
+            let repaint = self.repaint.clone();
             pipe_workers.push(std::thread::spawn(move || {
-                forward_output(pipe, tx, from_stderr)
+                forward_output(pipe, tx, from_stderr, repaint)
             }));
         }
         let temp_file = self.temp_file.take();
+        let repaint = self.repaint.clone();
         self.worker = Some({
             let child = Arc::clone(&child);
             std::thread::spawn(move || {
@@ -513,6 +566,10 @@ impl ScriptRunner {
                 }
                 drop(temp_file);
                 let _ = tx.send(Msg::Done(code));
+                // The child exited while the window may still be hidden: wake the loop.
+                if let Some(ctx) = &repaint {
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                }
             })
         });
         self.child = Some(child);
@@ -546,20 +603,40 @@ impl ScriptRunner {
         self.input = value.trim().to_owned();
     }
 
-    /// 收取子程序輸出與結束事件；背景執行緒活著時安排重繪
+    /// Drain queued child output and the exit event. The reader threads wake the UI
+    /// when output arrives, so no timed repaint is scheduled here; but when a full
+    /// batch is consumed there may still be a backlog in the channel, so an immediate
+    /// repaint is requested to drain the rest on the next frame.
     pub fn poll(&mut self, ctx: &egui::Context) -> Option<String> {
         let mut input_error = None;
         // 先取出接收端，才能在同一輪迴圈裡同時收訊息與改動自身
         let rx = self.rx.take()?;
         let mut keep_rx = true;
-        for _ in 0..64 {
-            match rx.try_recv() {
-                Ok(Msg::Output {
+        // 512 messages per call: a hidden window only wakes around every 100 ms
+        // (minimized) or 250 ms (locked screen), so a chatty script can queue far
+        // more than the old 64-message batch between two logic-only passes.
+        const MAX_BATCH: usize = 512;
+        let mut received = 0usize;
+        for _ in 0..MAX_BATCH {
+            let msg = match rx.try_recv() {
+                Ok(msg) => {
+                    received += 1;
+                    msg
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.running = false;
+                    keep_rx = false;
+                    break;
+                }
+            };
+            match msg {
+                Msg::Output {
                     text,
                     starts_line,
                     ends_line,
                     from_stderr,
-                }) => {
+                } => {
                     // A protocol line counts only as a whole line on stdout
                     if !from_stderr
                         && starts_line
@@ -571,13 +648,13 @@ impl ScriptRunner {
                     }
                     self.push_output(text, starts_line, ends_line)
                 }
-                Ok(Msg::InputFailed(err)) => {
+                Msg::InputFailed(err) => {
                     if crate::probe::enabled() {
                         crate::probe::record(format!("INPUT_FAILED {err}"));
                     }
                     input_error = Some(err)
                 }
-                Ok(Msg::Done(result)) => {
+                Msg::Done(result) => {
                     self.running = false;
                     // 凍結耗時：結束後面板不再繼續計時
                     self.elapsed = self.started.map(|t| t.elapsed().as_secs_f32());
@@ -620,21 +697,16 @@ impl ScriptRunner {
                     keep_rx = false;
                     break;
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.running = false;
-                    keep_rx = false;
-                    break;
-                }
             }
         }
+        // The batch was cut short by the cap: more messages are waiting in the
+        // channel, so ask for the next frame now instead of waiting for the slow
+        // keep-alive repaint in `App::logic`. Skip this when the run just ended:
+        // the Done branch already asked for a repaint.
+        if keep_rx && received == MAX_BATCH {
+            ctx.request_repaint();
+        }
         if keep_rx {
-            // 50ms instead of 16ms: any panel change re-layouts the whole text (measured
-            // ~45ms/frame at 20k lines), so denser repaint requests just cost the UI
-            // thread layout time. At 50ms the request rate drops from ~62/s to ~20/s
-            // (real fps is still bounded by frame cost), noticeably lowering UI usage
-            // during long runs; output is shown at most 50ms later, imperceptible.
-            ctx.request_repaint_after(std::time::Duration::from_millis(50));
             self.rx = Some(rx);
         }
         input_error
@@ -1181,7 +1253,11 @@ impl App {
                 let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                 // egui 的單行 TextEdit 在按 Enter 時會**先交出焦點**，所以不能用 has_focus 判斷，
                 // 必須用「失去焦點的那一幀且按著 Enter」：點別處失焦不送出，按 Enter 送出
-                if resp.lost_focus() && enter {
+                // While a confirmation dialog is open, the row is in the
+                // just-lost-focus state one frame after the dialog took the
+                // keyboard: that Enter belongs to the dialog and must not be
+                // submitted to the script.
+                if resp.lost_focus() && enter && self.confirm.is_none() {
                     let line = std::mem::take(&mut self.runner.input);
                     if let Err(e) = self.runner.send_line(&line) {
                         let hint = format!(
@@ -1287,6 +1363,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_script_name_reports_only_a_running_script() {
+        let mut runner = ScriptRunner::default();
+        // Not running: no name even with a recorded path.
+        runner.script_path = Some(std::path::PathBuf::from("/work/long_job.nut"));
+        assert_eq!(runner.script_name(), None);
+        // Running without a recorded path (started via start_process): still Some-free.
+        runner.running = true;
+        runner.script_path = None;
+        assert_eq!(runner.script_name(), None);
+        assert!(runner.is_running());
+        // Running with a path: the file name only.
+        runner.script_path = Some(std::path::PathBuf::from("/work/long_job.nut"));
+        assert_eq!(runner.script_name().as_deref(), Some("long_job.nut"));
+        runner.running = false;
+        assert!(!runner.is_running());
+        assert_eq!(runner.script_name(), None);
+    }
+
+    #[test]
     fn test_interpreter_mapping_by_extension() {
         let (nut, nut_args) = interpreter_for(".nut").expect("nut");
         // 優先 MadEdit.exe 同目錄的 nut.exe；測試環境沒有該檔時回退 PATH 名
@@ -1379,7 +1474,7 @@ mod tests {
     fn long_output_preserves_split_utf8_in_the_panel_and_log() {
         let text = format!("{}中文{}", "x".repeat(16383), "z".repeat(17000));
         let (tx, rx) = sync_channel(8);
-        forward_output(text.as_bytes(), tx, false);
+        forward_output(text.as_bytes(), tx, false, None);
         let mut runner = ScriptRunner::default();
         let log = tempfile::NamedTempFile::new().unwrap();
         runner.log_path = Some(log.path().to_owned());
@@ -1602,6 +1697,7 @@ mod tests {
             &b"prompt?\nMADEDIT-INPUT:-dxfPath x -Runs 2\nplain line\n"[..],
             tx,
             false,
+            None,
         );
         let mut runner = ScriptRunner::default();
         runner.rx = Some(rx);
@@ -1630,7 +1726,7 @@ mod tests {
         // real poll path instead of the private helper
         runner.input_touched = true;
         let (tx, rx) = sync_channel(8);
-        forward_output(&b"MADEDIT-INPUT:-other\n"[..], tx, false);
+        forward_output(&b"MADEDIT-INPUT:-other\n"[..], tx, false, None);
         runner.rx = Some(rx);
         runner.poll(&egui::Context::default());
         assert_eq!(runner.input, "-dxfPath x -Runs 2", "user typing wins");
@@ -1646,7 +1742,7 @@ mod tests {
     #[test]
     fn test_stderr_protocol_line_is_ordinary_output() {
         let (tx, rx) = sync_channel(8);
-        forward_output(&b"MADEDIT-INPUT:from stderr\n"[..], tx, true);
+        forward_output(&b"MADEDIT-INPUT:from stderr\n"[..], tx, true, None);
         let mut runner = ScriptRunner::default();
         runner.rx = Some(rx);
         runner.poll(&egui::Context::default());
@@ -1661,6 +1757,68 @@ mod tests {
             "the stderr line is shown verbatim: {:?}",
             runner.lines
         );
+    }
+
+    /// While the UI never polls (the window is hidden, so eframe runs no `App::ui`),
+    /// a chatty script must still run to completion: the reader threads keep draining
+    /// the pipe into the bounded channel instead of blocking on a full output pipe.
+    #[test]
+    fn test_output_is_not_held_up_while_the_ui_is_idle() {
+        let mut runner = ScriptRunner::default();
+        #[cfg(windows)]
+        let (program, args) = (
+            "cmd".to_string(),
+            vec![
+                "/C".to_string(),
+                "for /L %i in (1,1,3000) do @echo line%i".to_string(),
+            ],
+        );
+        #[cfg(not(windows))]
+        let (program, args) = (
+            "sh".to_string(),
+            vec![
+                "-c".to_string(),
+                "i=1; while [ $i -le 3000 ]; do echo line$i; i=$((i+1)); done".to_string(),
+            ],
+        );
+        runner.start_process(&program, &args, None).expect("spawn");
+        // Deliberately never call `poll`: this mirrors a hidden window where eframe
+        // does not run `App::ui` at all.
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        while Instant::now() < deadline
+            && !runner
+                .worker
+                .as_ref()
+                .is_some_and(|worker| worker.is_finished())
+        {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(
+            runner
+                .worker
+                .as_ref()
+                .is_some_and(|worker| worker.is_finished()),
+            "the child must finish on its own without the UI polling output"
+        );
+        // Now drain: poll (as `App::logic` does) until the Done message lands. The
+        // worker has already finished, so the messages are already queued; only sleep
+        // when poll has not caught up with them yet.
+        let ctx = egui::Context::default();
+        while runner.running {
+            assert!(Instant::now() < deadline, "timed out draining the output");
+            runner.poll(&ctx);
+            if runner.running {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        assert_eq!(runner.exit, Some(Ok(0)), "the child exited normally");
+        let count = runner
+            .lines
+            .iter()
+            .filter(|l| l.starts_with("line"))
+            .count();
+        assert_eq!(count, 3000, "all 3000 lines arrived: got {count}");
+        assert!(runner.lines.last().is_some_and(|l| l == "line3000"));
     }
 
     /// Submitting a line re-enables protocol prefills, and a new process starts with an
