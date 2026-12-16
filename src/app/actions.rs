@@ -235,19 +235,7 @@ impl App {
         };
         if let Some(path) = tab.doc.path.clone() {
             // 版本戳：長度 + 修改時間；hex 編輯未存檔時仍顯示磁碟內容（與檔案簽名一致）。
-            let stamp = std::fs::metadata(&path)
-                .ok()
-                .and_then(|m| {
-                    Some(
-                        m.len()
-                            ^ m.modified()
-                                .ok()?
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .ok()?
-                                .as_secs(),
-                    )
-                })
-                .unwrap_or(0);
+            let stamp = super::file_stamp(&path);
             pv.refresh(&ctx, &path, stamp);
         }
         let area = ui.available_rect_before_wrap();
@@ -314,6 +302,171 @@ impl App {
         self.activate_view(self.active, false);
     }
 
+    /// Opens / focuses the PDF preview of the current `.pdf` document.
+    pub(super) fn preview_pdf(&mut self) {
+        if !self
+            .doc()
+            .path
+            .as_ref()
+            .is_some_and(|p| super::is_pdf_path(p))
+        {
+            self.set_status(self.t("pdf.not_pdf", "PDF 預覽僅支援 .pdf 檔案"));
+            return;
+        }
+        {
+            let tab = self.tab_mut();
+            let pv = tab
+                .pdf_preview
+                .get_or_insert_with(super::pdfpreview::PdfPreview::default);
+            if pv.placement != super::mdpreview::Placement::Tab {
+                pv.set_placement(super::mdpreview::Placement::Tab);
+            }
+        }
+        self.pdf_preview_tab_active = true;
+        self.img_preview_tab_active = false;
+        self.svg_preview_tab_active = false;
+        self.xlsx_preview_tab_active = false;
+        self.preview_tab_active = false;
+        self.activate_view(self.active, false);
+    }
+
+    /// Opens / focuses the spreadsheet preview of the current
+    /// `.xlsx` / `.xlsm` / `.xls` document.
+    pub(super) fn preview_xlsx(&mut self) {
+        if !self
+            .doc()
+            .path
+            .as_ref()
+            .is_some_and(|p| super::is_spreadsheet_path(p))
+        {
+            self.set_status(self.t("xlsx.not_table", "表格預覽僅支援 XLSX/XLSM/XLS 檔案"));
+            return;
+        }
+        {
+            let tab = self.tab_mut();
+            let pv = tab
+                .xlsx_preview
+                .get_or_insert_with(super::xlsxpreview::XlsxPreview::default);
+            if pv.placement != super::mdpreview::Placement::Tab {
+                pv.set_placement(super::mdpreview::Placement::Tab);
+            }
+        }
+        self.xlsx_preview_tab_active = true;
+        self.img_preview_tab_active = false;
+        self.svg_preview_tab_active = false;
+        self.pdf_preview_tab_active = false;
+        self.preview_tab_active = false;
+        self.activate_view(self.active, false);
+    }
+
+    /// Shows the PDF preview page or side panel; pages re-render from disk
+    /// when the file stamp changes.
+    pub fn show_pdf_preview(&mut self, ui: &mut egui::Ui) {
+        use super::mdpreview::Placement;
+        let ctx = ui.ctx().clone();
+        let lang = self.ui_lang();
+        let max_side = ctx.input(|i| i.max_texture_side) as u32;
+        let dirs = self.pdf_dirs();
+        let tab = self.tab_mut();
+        let Some(mut pv) = tab.pdf_preview.take() else {
+            return;
+        };
+        pv.poll(&ctx);
+        if let Some(path) = tab.doc.path.clone() {
+            pv.refresh(&ctx, &path, super::file_stamp(&path), &dirs, max_side);
+        }
+        let area = ui.available_rect_before_wrap();
+        let action = match pv.placement {
+            Placement::Tab => pv.ui(ui, lang),
+            placement => {
+                let (panel, half) = if placement == Placement::Right {
+                    (egui::Panel::right("pdf-preview-right"), area.width() / 2.0)
+                } else {
+                    (
+                        egui::Panel::bottom("pdf-preview-bottom"),
+                        area.height() / 2.0,
+                    )
+                };
+                panel
+                    .resizable(true)
+                    .default_size(half)
+                    .min_size(120.0)
+                    .show(ui, |ui| {
+                        let rect = ui.available_rect_before_wrap();
+                        let mut content = ui.new_child(
+                            egui::UiBuilder::new()
+                                .id_salt("pdf-preview-content")
+                                .max_rect(rect),
+                        );
+                        content.shrink_clip_rect(rect);
+                        pv.ui(&mut content, lang)
+                    })
+                    .inner
+            }
+        };
+        if action == super::pdfpreview::PdfAction::None {
+            self.preview_tab_active = pv.placement == Placement::Tab;
+            self.tab_mut().pdf_preview = Some(pv);
+        } else {
+            self.preview_tab_active = false;
+            self.pdf_preview_tab_active = false;
+            self.focus_editor = true;
+        }
+    }
+
+    /// Shows the spreadsheet preview page or side panel; sheets re-read from
+    /// disk when the file stamp changes.
+    pub fn show_xlsx_preview(&mut self, ui: &mut egui::Ui) {
+        use super::mdpreview::Placement;
+        let ctx = ui.ctx().clone();
+        let lang = self.ui_lang();
+        let tab = self.tab_mut();
+        let Some(mut pv) = tab.xlsx_preview.take() else {
+            return;
+        };
+        pv.poll(&ctx);
+        if let Some(path) = tab.doc.path.clone() {
+            pv.refresh(&ctx, &path, super::file_stamp(&path));
+        }
+        let area = ui.available_rect_before_wrap();
+        let action = match pv.placement {
+            Placement::Tab => pv.ui(ui, lang),
+            placement => {
+                let (panel, half) = if placement == Placement::Right {
+                    (egui::Panel::right("xlsx-preview-right"), area.width() / 2.0)
+                } else {
+                    (
+                        egui::Panel::bottom("xlsx-preview-bottom"),
+                        area.height() / 2.0,
+                    )
+                };
+                panel
+                    .resizable(true)
+                    .default_size(half)
+                    .min_size(120.0)
+                    .show(ui, |ui| {
+                        let rect = ui.available_rect_before_wrap();
+                        let mut content = ui.new_child(
+                            egui::UiBuilder::new()
+                                .id_salt("xlsx-preview-content")
+                                .max_rect(rect),
+                        );
+                        content.shrink_clip_rect(rect);
+                        pv.ui(&mut content, lang)
+                    })
+                    .inner
+            }
+        };
+        if action == super::xlsxpreview::XlsxAction::None {
+            self.preview_tab_active = pv.placement == Placement::Tab;
+            self.tab_mut().xlsx_preview = Some(pv);
+        } else {
+            self.preview_tab_active = false;
+            self.xlsx_preview_tab_active = false;
+            self.focus_editor = true;
+        }
+    }
+
     /// 安裝 Markdown 預覽所需的圖片載入器（延到第一次預覽，不拖慢啟動；重複呼叫無妨）
     fn install_md_loaders(&mut self, ctx: &egui::Context) {
         // 圖表載入器要後裝，egui 會先問後裝的載入器
@@ -367,6 +520,8 @@ impl App {
             Some(ext) if matches!(ext, "bmp" | "jpg" | "jpeg" | "png" | "gif" | "webp") => {
                 self.preview_image()
             }
+            Some("pdf") => self.preview_pdf(),
+            Some(ext) if matches!(ext, "xlsx" | "xlsm" | "xls") => self.preview_xlsx(),
             // 未存檔的文件沒有副檔名：Markdown 語法仍可預覽
             None if self.doc().is_markdown() => self.preview_markdown(),
             _ => self.set_status(self.t("preview.unsupported", "此檔案類型沒有對應的預覽")),
@@ -380,10 +535,14 @@ impl App {
             tab.md_preview = None;
             tab.svg_preview = None;
             tab.img_preview = None;
+            tab.pdf_preview = None;
+            tab.xlsx_preview = None;
         }
         self.preview_tab_active = false;
         self.svg_preview_tab_active = false;
         self.img_preview_tab_active = false;
+        self.pdf_preview_tab_active = false;
+        self.xlsx_preview_tab_active = false;
         self.focus_editor = true;
     }
 
@@ -1134,7 +1293,8 @@ impl App {
             }
             // 切換目前分頁的預覽（依副檔名分發到 Markdown／HTML／圖形預覽）；不改寫開檔自動預覽選項
             // 舊的分項預覽命令（巨集／舊設定相容）同樣走此邏輯
-            C::PreviewAuto | C::PreviewMarkdown | C::PreviewSvg | C::PreviewImage => {
+            C::PreviewAuto | C::PreviewMarkdown | C::PreviewSvg | C::PreviewImage
+            | C::PreviewPdf | C::PreviewXlsx => {
                 if self.is_tab_preview_open(self.active) {
                     self.close_all_previews();
                 } else {

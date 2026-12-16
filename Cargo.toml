@@ -15,6 +15,7 @@ semver = "1"
 tempfile = "3"
 arboard = "3"
 chrono = "0.4"
+calamine = "0.27"
 dirs = "7"
 # 開啟檔案時自動判斷 Big5、GBK、Shift_JIS 等非 UTF-8 編碼（UTF-8/UTF-16 由 encoding_rs 處理）
 chardetng = "0.1.17"
@@ -47,6 +48,11 @@ sys-locale = "0.3"
 syntect = { version = "5.2", default-features = false, features = ["default-syntaxes", "default-themes", "regex-onig", "yaml-load", "plist-load"] }
 unicode-width = "0.2"
 latex-rust = "3.0.1"
+# Runtime binding for the PDF preview: no default features (no `image`,
+# avoiding coupling with this project's image 0.25) and no build-time binary
+# downloads; the dynamic library is loaded at runtime from beside the
+# executable (or via PDFIUM_DYNAMIC_LIB_PATH).
+pdfium-render = { version = "0.8.37", default-features = false, features = ["thread_safe", "pdfium_latest"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 raw-window-handle = "0.6"

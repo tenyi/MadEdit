@@ -25,8 +25,8 @@ pub struct ImagePreview {
     /// 停靠位置；與 Markdown 預覽共用同一組 `Placement`
     pub placement: super::mdpreview::Placement,
     rendered: Option<Rendered>,
-    /// 檔案版本戳（長度 + 修改時間），檔案沒變就沿上次解碼結果
-    stamp: u64,
+    /// 檔案版本戳（長度 + 修改時間奈秒），檔案沒變就沿上次解碼結果
+    stamp: u128,
     /// 相對於適配大小的縮放；1.0 = 剛好填滿面板
     zoom: f32,
     /// 切換停靠位置時重設縮放
@@ -41,7 +41,7 @@ impl Default for ImagePreview {
         Self {
             placement: super::mdpreview::Placement::Tab,
             rendered: None,
-            stamp: u64::MAX,
+            stamp: u128::MAX,
             zoom: 1.0,
             reset_zoom: true,
             rect: Rect::NOTHING,
@@ -63,7 +63,7 @@ impl ImagePreview {
     }
 
     /// 讀檔並解碼；`stamp` 不同才重讀（檔案簽名：長度 + 修改時間）。
-    pub fn refresh(&mut self, ctx: &egui::Context, path: &Path, stamp: u64) {
+    pub fn refresh(&mut self, ctx: &egui::Context, path: &Path, stamp: u128) {
         if self.rendered.is_some() && self.stamp == stamp {
             return;
         }

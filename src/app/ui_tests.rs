@@ -14120,3 +14120,254 @@ fn test_find_e2e_scope_click_while_window_closed_then_reopen_clears_the_range() 
     );
     assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
 }
+
+/// Same-length saves one nanosecond apart must produce different preview
+/// stamps (the seconds-based XOR stamp missed them).
+#[test]
+fn test_preview_stamp_distinguishes_same_length_saves() {
+    use super::stamp_from;
+    let a = stamp_from(100, 1_000_000_000_000);
+    let b = stamp_from(100, 1_000_000_000_001);
+    assert_ne!(a, b, "同長度、mtime 相差 1 奈秒的戳必須不同");
+    assert_ne!(
+        stamp_from(100, 5),
+        stamp_from(101, 5),
+        "同 mtime、長度不同的戳必須不同"
+    );
+    assert_eq!(stamp_from(0, 0), 0);
+}
+
+/// Runs steps until `ready` turns true (background workers report through a
+/// channel and wake the UI with `request_repaint`). Returns false when the
+/// budget runs out — callers must assert on it, never ignore a timeout.
+fn wait_until(
+    h: &mut Harness<'static, App>,
+    budget: usize,
+    mut ready: impl FnMut(&App) -> bool,
+) -> bool {
+    for _ in 0..budget {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        h.run_steps(1);
+        if ready(h.state()) {
+            return true;
+        }
+    }
+    ready(h.state())
+}
+
+/// Spreadsheet preview (XLSX): opening the fixture and issuing the command
+/// shows the preview tab once the background load finishes; Esc closes and
+/// recycles it, handing focus back to the document view.
+#[test]
+fn test_xlsx_preview_opens_closes_and_shows_cells() {
+    let dir = std::env::temp_dir().join(format!("madedit-xlsx-preview-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("sample.xlsx");
+    std::fs::write(
+        &file,
+        include_bytes!("../../tests/fixtures/preview/sample-xlsx-preview.xlsx"),
+    )
+    .unwrap();
+
+    let mut h = harness();
+    h.state_mut().open_path(&file);
+    h.run_steps(2);
+    h.state_mut().pending.push(C::PreviewXlsx);
+    h.run_steps(3);
+    assert!(
+        h.state().is_xlsx_preview_tab(),
+        "預覽命令應打開表格預覽分頁"
+    );
+    assert!(
+        wait_until(&mut h, 200, |st| st.tabs[0]
+            .xlsx_preview
+            .as_ref()
+            .and_then(|pv| pv.sheet())
+            .is_some()),
+        "背景讀取應在時限內完成"
+    );
+    let st = h.state();
+    let pv = st.tabs[0].xlsx_preview.as_ref().expect("sheet loaded");
+    assert!(st.is_xlsx_preview_tab(), "讀取完成後仍在預覽分頁");
+    assert!(pv.error().is_none(), "不應有讀取錯誤");
+    let sheet = pv.sheet().expect("sheet data");
+    assert_eq!(sheet.sheet_names, vec!["資料", "Sheet2"]);
+    assert_eq!(sheet.rows[1][2], "30");
+
+    // Esc (when not docked as a side panel) closes and recycles the preview;
+    // the editor reclaims focus on the next frame.
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(!h.state().is_xlsx_preview_tab(), "Esc 應關閉預覽分頁");
+    assert!(
+        h.state().tabs[0].xlsx_preview.is_none(),
+        "關閉後應回收預覽狀態"
+    );
+    // The fixture may open as text or (binary xlsx) as hex; focus returns to whichever view is shown.
+    let doc_mode = h.state().tabs[0].doc.mode;
+    let doc_id = h.state().tabs[0].doc.id;
+    let focused_back = if doc_mode == crate::core::model::EditMode::Hex {
+        super::hexview::hex_id(doc_id)
+    } else {
+        crate::app::view::editor_id(doc_id)
+    };
+    {
+        println!(
+            "XLSX focused={:?} editor={:?}",
+            h.ctx.memory(|m| m.focused()),
+            focused_back
+        );
+    }
+    assert_eq!(
+        h.ctx.memory(|m| m.focused()),
+        Some(focused_back),
+        "關閉預覽後焦點應回編輯區"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An uppercase `.XLSX` extension must preview too (extension checks are
+/// case-insensitive).
+#[test]
+fn test_xlsx_preview_accepts_uppercase_extension() {
+    let dir = std::env::temp_dir().join(format!("madedit-xlsx-ext-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("UPPER.XLSX");
+    std::fs::write(
+        &file,
+        include_bytes!("../../tests/fixtures/preview/sample-xlsx-preview.xlsx"),
+    )
+    .unwrap();
+
+    let mut h = harness();
+    h.state_mut().open_path(&file);
+    h.run_steps(2);
+    h.state_mut().pending.push(C::PreviewXlsx);
+    h.run_steps(3);
+    assert!(h.state().is_xlsx_preview_tab(), "副檔名判斷應大小寫不敏感");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// PDF preview's "request fails but pdfium exists" path: point at the real
+/// DLL in `vendor/` and assert a corrupt PDF yields `PdfError::Open(_)` rather
+/// than `LibraryMissing`. Skipped on CI (mac/linux without the DLL).
+#[test]
+fn test_pdf_preview_reports_open_error_not_library_missing() {
+    let vendor = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor");
+    if !vendor.join("pdfium.dll").exists()
+        && !vendor.join("libpdfium.so").exists()
+        && !vendor.join("libpdfium.dylib").exists()
+    {
+        eprintln!("skipped: vendor/ has no pdfium dynamic library on this platform");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("madedit-pdf-bad-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("bad.pdf");
+    std::fs::write(&file, b"%PDF-1.4\nnot really a pdf").unwrap();
+
+    let mut h = harness();
+    h.state_mut().pdf_candidate_dirs = Some(vec![vendor]);
+    h.state_mut().open_path(&file);
+    h.run_steps(2);
+    h.state_mut().pending.push(C::PreviewPdf);
+    h.run_steps(3);
+    assert!(
+        h.state().is_pdf_preview_tab(),
+        "預覽命令應打開 PDF 預覽分頁"
+    );
+    assert!(
+        wait_until(&mut h, 200, |st| st.tabs[0]
+            .pdf_preview
+            .as_ref()
+            .is_some_and(|pv| !pv.is_busy())),
+        "渲染執行緒應在時限內回報"
+    );
+    let pv = h.state().tabs[0]
+        .pdf_preview
+        .as_ref()
+        .expect("preview kept");
+    assert!(
+        matches!(pv.error(), Some(super::pdfium::PdfError::Open(_))),
+        "非法 PDF 應回報 Open 類型化錯誤，而非 LibraryMissing"
+    );
+    assert!(
+        h.state().is_pdf_preview_tab(),
+        "出錯後應留在預覽分頁（可重試），不跳回編輯區"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// PDF preview's success path: render a minimal valid PDF with the real DLL
+/// from `vendor/` and assert the page loaded, the count is right and the image
+/// is non-empty; Esc closes and recycles, handing focus back to the document
+/// view. Skipped on platforms without the DLL.
+#[test]
+fn test_pdf_preview_renders_minimal_pdf_and_closes() {
+    let vendor = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor");
+    if !vendor.join("pdfium.dll").exists()
+        && !vendor.join("libpdfium.so").exists()
+        && !vendor.join("libpdfium.dylib").exists()
+    {
+        eprintln!("skipped: vendor/ has no pdfium dynamic library on this platform");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("madedit-pdf-preview-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("minimal.pdf");
+    std::fs::write(&file, super::pdfium::tests::minimal_test_pdf()).unwrap();
+
+    let mut h = harness();
+    h.state_mut().pdf_candidate_dirs = Some(vec![vendor]);
+    h.state_mut().open_path(&file);
+    h.run_steps(2);
+    h.state_mut().pending.push(C::PreviewPdf);
+    h.run_steps(3);
+    assert!(
+        h.state().is_pdf_preview_tab(),
+        "預覽命令應打開 PDF 預覽分頁"
+    );
+    assert!(
+        wait_until(&mut h, 200, |st| st.tabs[0]
+            .pdf_preview
+            .as_ref()
+            .is_some_and(|pv| pv.loaded_page().is_some())),
+        "頁面渲染應在時限內完成"
+    );
+    {
+        let st = h.state();
+        let pv = st.tabs[0].pdf_preview.as_ref().expect("page rendered");
+        assert!(pv.error().is_none(), "不應有渲染錯誤");
+        let (page, count, width, height) = pv.loaded_page().expect("loaded page");
+        assert_eq!((page, count), (0, 1), "應渲染第 1 頁且文件共 1 頁");
+        assert!(width > 0 && height > 0, "影像尺寸應為正：{width}x{height}");
+    }
+
+    // Esc (when not docked as a side panel) closes and recycles the preview;
+    // the editor reclaims focus on the next frame.
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(!h.state().is_pdf_preview_tab(), "Esc 應關閉預覽分頁");
+    assert!(
+        h.state().tabs[0].pdf_preview.is_none(),
+        "關閉後應回收預覽狀態"
+    );
+    // The fixture may open as text or (binary xlsx) as hex; focus returns to whichever view is shown.
+    let doc_mode = h.state().tabs[0].doc.mode;
+    let doc_id = h.state().tabs[0].doc.id;
+    let focused_back = if doc_mode == crate::core::model::EditMode::Hex {
+        super::hexview::hex_id(doc_id)
+    } else {
+        crate::app::view::editor_id(doc_id)
+    };
+    assert_eq!(
+        h.ctx.memory(|m| m.focused()),
+        Some(focused_back),
+        "關閉預覽後焦點應回編輯區"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

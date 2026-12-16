@@ -18,6 +18,8 @@ mod macros;
 mod mdmath;
 mod mdpreview;
 mod menus;
+mod pdfium;
+mod pdfpreview;
 mod preview;
 mod print;
 mod runner;
@@ -26,6 +28,7 @@ mod svgpreview;
 #[cfg(windows)]
 mod titlebar;
 mod updates;
+mod xlsxpreview;
 
 /// Windows 自繪標題欄的應用程式圖示（egui 貼圖，從內嵌 PNG 載入一次後快取）。
 #[cfg(windows)]
@@ -79,6 +82,10 @@ pub struct Tab {
     pub svg_preview: Option<svgpreview::SvgPreview>,
     /// 此分頁的點陣圖片預覽（檢視 > 預覽為 > 圖形（圖片））
     pub img_preview: Option<imgpreview::ImagePreview>,
+    /// This tab's PDF preview.
+    pub pdf_preview: Option<pdfpreview::PdfPreview>,
+    /// This tab's spreadsheet preview (XLSX/XLSM/XLS).
+    pub xlsx_preview: Option<xlsxpreview::XlsxPreview>,
 }
 
 impl Tab {
@@ -91,6 +98,8 @@ impl Tab {
             md_preview: None,
             svg_preview: None,
             img_preview: None,
+            pdf_preview: None,
+            xlsx_preview: None,
         }
     }
 }
@@ -115,6 +124,51 @@ pub(crate) fn is_raster_image_path(path: &Path) -> bool {
             )
         })
         .unwrap_or(false)
+}
+
+/// Whether the path is a previewable PDF.
+pub(crate) fn is_pdf_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+}
+
+/// Whether the path is a previewable spreadsheet: xlsx/xlsm/xls,
+/// case-insensitively.
+pub(crate) fn is_spreadsheet_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "xlsx" | "xlsm" | "xls"))
+}
+
+/// File stamp for previews: modification time at nanosecond precision
+/// combined with the file length. It changes whenever the file changes, so
+/// previews re-read only then. Metadata that cannot be read yields 0.
+///
+/// Trade-off: metadata only — no content hashing. The stamp is sampled every
+/// frame while a preview is visible, so reading whole files would be far too
+/// expensive; nanosecond mtime catches same-length saves within one second
+/// that the previous seconds-based XOR stamp missed.
+pub(crate) fn file_stamp(path: &Path) -> u128 {
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|m| {
+            let nanos = m
+                .modified()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_nanos();
+            Some(stamp_from(m.len(), nanos))
+        })
+        .unwrap_or(0)
+}
+
+/// Pure combination of a file's length and mtime nanos into one stamp:
+/// nanos in the high 128-bit half, length XORed into the low half. Extracted
+/// for tests (same length, nanos one apart must give different stamps).
+pub(crate) fn stamp_from(len: u64, nanos: u128) -> u128 {
+    (nanos << 64) ^ (len as u128)
 }
 
 /// 需要使用者確認的動作
@@ -178,6 +232,14 @@ pub struct App {
     svg_preview_tab_active: bool,
     /// 目前選取的是點陣圖片預覽分頁
     img_preview_tab_active: bool,
+    /// The PDF preview page is currently selected.
+    pdf_preview_tab_active: bool,
+    /// The spreadsheet preview page is currently selected.
+    xlsx_preview_tab_active: bool,
+    /// Pdfium candidate directories for preview rendering. Empty in normal
+    /// operation (`pdfium::default_candidate_dirs()` is used); tests point it
+    /// at `vendor/` so they never mutate process-global environment variables.
+    pdf_candidate_dirs: Option<Vec<PathBuf>>,
     prev_active: usize,
     prev_preview_tab: bool,
     fonts: FontManager,
@@ -378,6 +440,9 @@ impl App {
             preview_tab_active: false,
             svg_preview_tab_active: false,
             img_preview_tab_active: false,
+            pdf_preview_tab_active: false,
+            xlsx_preview_tab_active: false,
+            pdf_candidate_dirs: None,
             prev_active: 0,
             prev_preview_tab: false,
             fonts: FontManager::new(),
@@ -688,10 +753,39 @@ impl App {
                 .is_some_and(|tab| tab.img_preview.is_some())
     }
 
-    /// 指定分頁是否已開啟任一種預覽（Markdown、SVG 或點陣圖片）
+    /// Whether the PDF preview page is currently shown.
+    pub(crate) fn is_pdf_preview_tab(&self) -> bool {
+        self.pdf_preview_tab_active
+            && self
+                .tabs
+                .get(self.active)
+                .is_some_and(|tab| tab.pdf_preview.is_some())
+    }
+
+    /// Whether the spreadsheet preview page is currently shown.
+    pub(crate) fn is_xlsx_preview_tab(&self) -> bool {
+        self.xlsx_preview_tab_active
+            && self
+                .tabs
+                .get(self.active)
+                .is_some_and(|tab| tab.xlsx_preview.is_some())
+    }
+
+    /// Pdfium candidate directories for preview rendering (tests may override).
+    pub(crate) fn pdf_dirs(&self) -> Vec<PathBuf> {
+        self.pdf_candidate_dirs
+            .clone()
+            .unwrap_or_else(|| pdfium::cached_default_candidate_dirs().clone())
+    }
+
+    /// 指定分頁是否已開啟任一種預覽（Markdown、SVG、點陣圖片、PDF 或表格）
     pub(crate) fn is_tab_preview_open(&self, idx: usize) -> bool {
         self.tabs.get(idx).is_some_and(|tab| {
-            tab.md_preview.is_some() || tab.svg_preview.is_some() || tab.img_preview.is_some()
+            tab.md_preview.is_some()
+                || tab.svg_preview.is_some()
+                || tab.img_preview.is_some()
+                || tab.pdf_preview.is_some()
+                || tab.xlsx_preview.is_some()
         })
     }
 
@@ -706,10 +800,14 @@ impl App {
                     .is_some_and(|pv| pv.placement == mdpreview::Placement::Tab);
                 let svg = tab.svg_preview.is_some();
                 let img = tab.img_preview.is_some();
+                let pdf = tab.pdf_preview.is_some();
+                let xlsx = tab.xlsx_preview.is_some();
                 std::iter::once((i, false))
                     .chain(preview.then_some((i, true)))
                     .chain(svg.then_some((i, false)))
                     .chain(img.then_some((i, false)))
+                    .chain(pdf.then_some((i, false)))
+                    .chain(xlsx.then_some((i, false)))
             })
             .collect()
     }
@@ -2860,6 +2958,22 @@ impl eframe::App for App {
         {
             self.show_img_preview(ui);
         }
+        if self
+            .tabs
+            .get(self.active)
+            .and_then(|tab| tab.pdf_preview.as_ref())
+            .is_some_and(|pv| pv.docked())
+        {
+            self.show_pdf_preview(ui);
+        }
+        if self
+            .tabs
+            .get(self.active)
+            .and_then(|tab| tab.xlsx_preview.as_ref())
+            .is_some_and(|pv| pv.docked())
+        {
+            self.show_xlsx_preview(ui);
+        }
         // 分隔線的拖曳範圍會跨入編輯區；留出抓取空間，避免稍後建立的捲軸搶走事件。
         let mut editor_margin = egui::Margin::ZERO;
         if let Some(pv) = self
@@ -2898,6 +3012,30 @@ impl eframe::App for App {
                 mdpreview::Placement::Tab => {}
             }
         }
+        if let Some(pv) = self
+            .tabs
+            .get(self.active)
+            .and_then(|tab| tab.pdf_preview.as_ref())
+        {
+            let gap = ui.style().interaction.resize_grab_radius_side.ceil() as i8 + 1;
+            match pv.placement {
+                mdpreview::Placement::Right => editor_margin.right = gap,
+                mdpreview::Placement::Bottom => editor_margin.bottom = gap,
+                mdpreview::Placement::Tab => {}
+            }
+        }
+        if let Some(pv) = self
+            .tabs
+            .get(self.active)
+            .and_then(|tab| tab.xlsx_preview.as_ref())
+        {
+            let gap = ui.style().interaction.resize_grab_radius_side.ceil() as i8 + 1;
+            match pv.placement {
+                mdpreview::Placement::Right => editor_margin.right = gap,
+                mdpreview::Placement::Bottom => editor_margin.bottom = gap,
+                mdpreview::Placement::Tab => {}
+            }
+        }
         // Opaque panel color: the find / go-to bars and the gaps around them must not show the
         // window's clear color, which is dark even in light mode.
         let editor_frame = egui::Frame::new()
@@ -2914,6 +3052,10 @@ impl eframe::App for App {
                     self.show_svg_preview(ui);
                 } else if self.is_img_preview_tab() {
                     self.show_img_preview(ui);
+                } else if self.is_pdf_preview_tab() {
+                    self.show_pdf_preview(ui);
+                } else if self.is_xlsx_preview_tab() {
+                    self.show_xlsx_preview(ui);
                 } else {
                     self.disk_banner(ui);
                     self.find_bar(ui);

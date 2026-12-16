@@ -165,6 +165,16 @@ pub fn fill(template: &str, n: Option<usize>, q: Option<&str>) -> String {
     s
 }
 
+/// Like [`fill`], with a second `{r}` / `{s}` number pair (used by previews).
+/// `{n}` / `{q}` behaviour matches [`fill`].
+pub fn fill_pair(template: &str, n: usize, q: &str, r: usize, s: &str) -> String {
+    template
+        .replace("{n}", &n.to_string())
+        .replace("{q}", q)
+        .replace("{r}", &r.to_string())
+        .replace("{s}", s)
+}
+
 /// 語言選單上「跟隨系統」要翻成目前介面語言，其他語言維持自己的名稱。
 pub fn language_choice_label(ui_lang: Lang, choice: UiLanguage) -> &'static str {
     if choice == UiLanguage::System {

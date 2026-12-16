@@ -10,3 +10,9 @@
 
 __pycache__/
 .projectmem/
+
+# Pdfium runtime binaries for the PDF preview: provenance and licenses are
+# documented in README.md; keep the large DLL out of git (untracked on purpose).
+/vendor/pdfium.dll
+/vendor/libpdfium.so
+/vendor/libpdfium.dylib

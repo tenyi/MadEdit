@@ -9,6 +9,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - Options > General > Graphics selects the graphics backend for the next start (DirectX 12 by default, Vulkan or OpenGL) and shows the GPU and backend currently in use. If the chosen backend cannot start, the setting falls back to the default and the next start says so.
 - Options > General > Graphics also selects the GPU preference for the next start — system default, power saving or high performance — with a hint to use the GPU the display is connected to.
+- `.pdf` files can be previewed in a tab or docked panel (View > Preview): pages render with pdfium on a background thread, with a pager (previous / next / page count) in the toolbar and Esc to close a tabbed preview. Windows builds need `pdfium.dll` in `vendor/` (staged beside the executable at build time); macOS/Linux users place their own pdfium dynamic library beside the executable or point `PDFIUM_DYNAMIC_LIB_PATH` at its folder. License texts ship in `vendor/PDFIUM-LICENSE.txt` and `vendor/PDFIUM-BINARIES-LICENSE.txt` (the DLL itself is not tracked by git).
+- `.xlsx` / `.xlsm` / `.xls` workbooks preview as Excel-style grid tables in a tab or docked panel: the first 500 rows × 60 columns with cells clipped at 120 characters, a grey note when the sheet is larger, and selectable sheet tabs at the bottom. Reading uses calamine; the file is rejected with a clear message above 64 MiB.
 
 ### Changed
 - Windows: the default graphics backend is now DirectX 12 (previously Vulkan, wgpu's default pick).
@@ -24,6 +26,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 #### 新增
 - 「選項 > 一般 > 圖形」可選擇下次啟動的圖形後端（預設 DirectX 12，另可選 Vulkan 或 OpenGL），並顯示目前使用的 GPU 與後端；所選後端無法啟動時會自動改回預設，並在下次啟動時提示。
 - 「選項 > 一般 > 圖形」亦可選擇下次啟動的 GPU 偏好——跟隨系統、省電或高效能，並附上「建議使用接顯示器的顯示卡」的提示。
+- `.pdf` 檔案可以在獨立分頁或並排面板預覽（檢視 > 預覽）：以 pdfium 在背景執行緒逐頁點陣化，工具列有翻頁按鈕與頁碼，分頁模式按 Esc 關閉。Windows 建置需要把 `pdfium.dll` 放在 `vendor/`（建置時自動暫存到執行檔旁）；macOS/Linux 使用者請自行將 pdfium 動態庫放在執行檔旁，或以 `PDFIUM_DYNAMIC_LIB_PATH` 指向其所在資料夾。授權文件隨附於 `vendor/PDFIUM-LICENSE.txt` 與 `vendor/PDFIUM-BINARIES-LICENSE.txt`（DLL 本體不納入 git 追蹤）。
+- `.xlsx`／`.xlsm`／`.xls` 活頁簿可以表格預覽：Excel 風格網格顯示在獨立分頁或並排面板，前 500 行 × 60 欄、每格最多 120 字，超出時在表下以灰色說明，底部可點選切換工作表。讀取用 calamine；超過 64 MiB 的檔案會以明確訊息拒絕。
 
 #### 變更
 - Windows 的預設圖形後端改為 DirectX 12（原本是 Vulkan，即 wgpu 的預設選擇）。

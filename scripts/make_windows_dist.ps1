@@ -92,6 +92,16 @@ if (Test-Path $ZipFile) {
 New-Item -ItemType Directory -Path $StageDir | Out-Null
 Copy-Item $Bin -Destination (Join-Path $StageDir "$AppName.exe")
 
+# PDF 預覽的 pdfium 執行期：DLL 與兩份授權文件一起放進包（vendor/ 的檔案不入 git）。
+$PdfiumDll = Join-Path $Root "vendor\pdfium.dll"
+if (Test-Path $PdfiumDll) {
+    Write-Host "==> 附帶 pdfium 執行期..."
+    Copy-Item $PdfiumDll -Destination $StageDir
+    Copy-Item (Join-Path $Root "vendor\PDFIUM-LICENSE.txt"), (Join-Path $Root "vendor\PDFIUM-BINARIES-LICENSE.txt") -Destination $StageDir
+} else {
+    Write-Warning "vendor\pdfium.dll 不存在：本包不含 PDF 預覽執行期，使用者需自行取得 pdfium.dll"
+}
+
 $DictSrc = Join-Path $Root "assets\dictionaries"
 if (Test-Path $DictSrc) {
     Copy-Item $DictSrc -Destination (Join-Path $StageDir "dictionaries") -Recurse

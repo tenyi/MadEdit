@@ -22,6 +22,20 @@ pub fn icon_button(ui: &mut Ui, button: egui::Button<'_>, tip: &str, name: &str)
     response
 }
 
+/// Like [`icon_button`], but draws the button disabled when `enabled` is false;
+/// the accessibility name is still set so screen readers keep announcing it.
+pub fn icon_button_enabled(
+    ui: &mut Ui,
+    enabled: bool,
+    button: egui::Button<'_>,
+    tip: &str,
+    name: &str,
+) -> Response {
+    let response = ui.add_enabled(enabled, button).on_hover_text(tip);
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, name));
+    response
+}
+
 /// Red of a hovered "remove" or "close" glyph.
 pub const REMOVE_HOVER: Color32 = Color32::from_rgb(232, 17, 35);
 

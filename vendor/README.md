@@ -29,3 +29,13 @@ cargo test --manifest-path vendor/accesskit_macos/Cargo.toml --test integration
 八項測試涵蓋無障礙初始查詢、處理器釋放、一般類別還原、KVO 觀察者在 Drop 後正常移除、Drop 後回呼與 adapter 重建。AppKit 必須在主執行緒執行，因此不能換成一般 Rust 測試 harness。
 
 正式版 `0.27.2` 已包含上述修正，根目錄 patch 已移除。通過這組 KVO 測試與真實 Touch Bar Mac 的視窗關閉、開存檔及退出操作後，即可刪除本目錄。
+
+## Pdfium runtime (untracked)
+
+pdfium.dll is a Chromium pdfium build bundled with the author's MTT-File-Manager-RUST
+project; no exact upstream version string is recorded in the binary metadata, so the file is
+identified by its SHA-256: 7167AEE6BB3D2724EE62FD83BBEB8883EDC786A6E1999782857D4952536A0ED3.
+Licensing: PDFIUM-LICENSE.txt (PDFium, Copyright 2014 The PDFium Authors) and
+PDFIUM-BINARIES-LICENSE.txt (binary redistribution notice). All three files stay untracked
+by git; Windows builds place the DLL in vendor/ and macOS/Linux users supply their own
+pdfium dynamic library beside the executable.
