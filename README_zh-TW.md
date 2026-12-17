@@ -2,7 +2,7 @@
 
 **以現代 Rust 與 egui 重新打造的跨平台、輕量、極速文字 / 列塊 / 十六進位編輯器**  
 
-[English](README.md) | 繁體中文
+[English](README.md) | 繁體中文 | [简体中文](README_zh-CN.md)
 
 ---
 
@@ -325,6 +325,7 @@ make dist-appimage ARCH=x86_64
 
 - [English](README.md)（主要版本）
 - [繁體中文](README_zh-TW.md)
+- [简体中文](README_zh-CN.md)
 
 `README.md` 是內容基準。它有變動時，須在同一次提交中同步更新所有翻譯版 README。
 

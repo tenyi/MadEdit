@@ -2,7 +2,7 @@
 
 **A modern, lightweight, fast, cross-platform Text / Column / Hex editor, rebuilt with Rust and egui.**
 
-English | [繁體中文](README_zh-TW.md)
+English | [繁體中文](README_zh-TW.md) | [简体中文](README_zh-CN.md)
 
 ---
 
@@ -325,6 +325,7 @@ To try packaging without creating a Release, run the Release workflow manually f
 
 - [English](README.md) (primary)
 - [繁體中文](README_zh-TW.md)
+- [简体中文](README_zh-CN.md)
 
 `README.md` is the source of truth. When it changes, update every translated README in the same commit.
 
