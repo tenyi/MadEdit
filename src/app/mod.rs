@@ -2721,6 +2721,13 @@ impl eframe::App for App {
                     )
                     .to_string(),
                 ),
+                favorites::ExtToolOutcome::CloseTimeout => parts.push(
+                    self.t(
+                        "fav.ext_close_timeout",
+                        "WPS 仍有未關閉的視窗（可能有未存檔提示），請處理後再開啟群組",
+                    )
+                    .to_string(),
+                ),
                 favorites::ExtToolOutcome::Opened(n) => parts.push(
                     self.tf(
                         "fav.ext_opened",

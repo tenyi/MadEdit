@@ -248,6 +248,126 @@ pub fn find_wps_exe() -> Option<PathBuf> {
     None
 }
 
+/// 優雅關閉所有 WPS 組件（wps.exe／et.exe／wpp.exe）的可見頂層視窗：逐個送
+/// WM_CLOSE（有未存檔修改時 WPS 會自己彈提示讓使用者決定，不強殺），然後在
+/// `timeout` 內輪詢視窗是否全部消失。`timeout` 到了仍有視窗（例如未存檔提示
+/// 在等使用者點擊）回傳 false，呼叫端應放棄本次批量開啟。非 Windows 平台
+/// 恆為 true（本功能僅在 Windows 驗證）。
+#[cfg(windows)]
+pub fn close_office_windows(timeout: std::time::Duration) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::WM_CLOSE;
+
+    post_close_to_office_windows();
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if !has_visible_office_windows() {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return !has_visible_office_windows();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        // 補送一輪：WPS 的次視窗（如歡迎頁）可能後到。
+        post_close_to_office_windows();
+        let _ = WM_CLOSE;
+    }
+}
+
+/// 非 Windows 平台：無 WPS 視窗可關，直接視為完成。
+#[cfg(not(windows))]
+pub fn close_office_windows(_timeout: std::time::Duration) -> bool {
+    true
+}
+
+/// 目前在跑的 WPS 組件行程 PID 清單（Toolhelp 行程快照）。
+#[cfg(windows)]
+fn office_window_pids() -> Vec<u32> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let names = ["wps.exe", "et.exe", "wpp.exe"];
+    let mut pids = Vec::new();
+    unsafe {
+        let snapshot = match CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
+            Ok(h) => h,
+            Err(_) => return pids,
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snapshot, &mut entry).is_ok() {
+            loop {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|c| *c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_ascii_lowercase();
+                if names.contains(&name.as_str()) {
+                    pids.push(entry.th32ProcessID);
+                }
+                if Process32NextW(snapshot, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snapshot);
+    }
+    pids
+}
+
+/// 枚舉所有屬於 WPS 組件行程的可見頂層視窗。
+#[cfg(windows)]
+fn collect_office_windows(pids: &[u32]) -> Vec<windows::Win32::Foundation::HWND> {
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
+    };
+
+    // 回呼在 EnumWindows 呼叫期間同步執行，指向本地清單的指標是安全的。
+    let mut all: Vec<HWND> = Vec::new();
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> windows::core::BOOL {
+        let list = unsafe { &mut *(lparam.0 as *mut Vec<HWND>) };
+        list.push(hwnd);
+        windows::core::BOOL(1)
+    }
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM(&mut all as *mut Vec<HWND> as isize));
+    }
+    all.into_iter()
+        .filter(|hwnd| unsafe {
+            let mut pid = 0u32;
+            let _ = GetWindowThreadProcessId(*hwnd, Some(&mut pid));
+            pids.contains(&pid) && IsWindowVisible(*hwnd).as_bool()
+        })
+        .collect()
+}
+
+/// 對 WPS 組件的所有可見頂層視窗送 WM_CLOSE（優雅關閉）。
+#[cfg(windows)]
+fn post_close_to_office_windows() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+
+    let pids = office_window_pids();
+    for hwnd in collect_office_windows(&pids) {
+        unsafe {
+            let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// 是否還有 WPS 組件的可見頂層視窗。
+#[cfg(windows)]
+fn has_visible_office_windows() -> bool {
+    let pids = office_window_pids();
+    !collect_office_windows(&pids).is_empty()
+}
+
 /// Windows 的 canonicalize 會加上 `\\?\` 前綴；收藏顯示與儲存時去掉，仍然指向同一個檔案。
 /// UNC 路徑的 `\\?\UNC\server\share` 還原成 `\\server\share`。
 /// 去除 Windows 的 verbatim 前綴（`\\?\`、`\\?\UNC\`）；cmd 等外部程式不認得這種路徑

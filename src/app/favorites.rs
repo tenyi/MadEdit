@@ -74,6 +74,8 @@ pub(super) enum ExtToolOutcome {
     SpawnFailed,
     /// 有檔案解析不到可用的外部程式（路徑無效且自動尋找失敗）。
     ResolveFailed,
+    /// 先關閉外部程式視窗時超時（例如未存檔提示在等待使用者）。
+    CloseTimeout,
     /// 全部啟動成功；附成功數量。
     Opened(usize),
 }
@@ -744,6 +746,15 @@ impl App {
     /// 設定的檔案逐個啟動外部程式（單實例程式如 WPS 會併進同一視窗的頁籤），
     /// 其餘檔案仍在 MadEdit 開啟。啟動不等待外部程式結束；失敗只記狀態列訊息。
     pub(super) fn open_group_now(&mut self, gi: usize) {
+        // 上一次的外部工具啟動還在背景進行時忽略本次（避免兩個啟動執行緒互相
+        // 搶順序、重複關閉視窗）。
+        if self.ext_tool_status.is_some() {
+            self.set_status(
+                self.t("fav.ext_in_progress", "上一次的群組開啟仍在進行中…")
+                    .to_string(),
+            );
+            return;
+        }
         let paths: Option<Vec<PathBuf>> = self
             .settings
             .favorites
@@ -819,6 +830,16 @@ impl App {
             std::thread::Builder::new()
                 .name("ext-tool-launch".into())
                 .spawn(move || {
+                    // 先優雅關閉 WPS 目前打開的所有視窗（等同「取代目前分頁」語
+                    // 义；有未存檔修改時 WPS 會自己提示，使用者處理後視窗才會
+                    // 消失）。超時仍有視窗就放棄本次批量開啟，避免指令撞上對話框。
+                    if !crate::core::favorites::close_office_windows(
+                        std::time::Duration::from_secs(15),
+                    ) {
+                        crate::probe::record("EXT_TOOL_CLOSE_TIMEOUT".to_string());
+                        let _ = tx.send((ExtToolOutcome::CloseTimeout, extra));
+                        return;
+                    }
                     // 逐檔解析組件 exe：組內可能同時有文字／表格／簡報，各走各的
                     // 組件（wps.exe／et.exe／wpp.exe）。路徑留空時自動尋找已安裝的
                     // WPS（升級換版本目錄也不用重新設定）；填了路徑則以使用者設定
