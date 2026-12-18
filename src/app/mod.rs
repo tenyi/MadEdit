@@ -323,6 +323,8 @@ pub struct App {
     fav_root_open: bool,
     /// 歷史檔案面板的拖動狀態（松手才落位；跨幀必須放在會話級）
     favorites_drag: Option<favorites::FavDrag>,
+    /// 上次做「所在群組自動展開」的激活文件路徑；只在切換文件時觸發一次，不搶手動收起
+    fav_active_expanded: Option<std::path::PathBuf>,
     /// 上次登記「最近存取」的（文件 id、是否預覽分頁）；啟用分頁變化才刷新最近清單
     recent_noted: Option<(u64, bool)>,
     /// 開啟中的預覽列印視窗
@@ -503,6 +505,7 @@ impl App {
             shell_icons: shell_icons::IconCache::default(),
             fav_root_open: true,
             favorites_drag: None,
+            fav_active_expanded: None,
             recent_noted: None,
             preview: None,
             compare: None,

@@ -187,7 +187,23 @@ impl App {
 
     fn file_view_list(&mut self, ui: &mut egui::Ui, action: &mut Option<FavAction>) {
         let names_only = self.settings.favorites_show_names_only;
-        let selected = self.fav_selected;
+        // 當前使用中文件的路徑：收藏列表裡對應的項目行高亮顯示，方便對照正在編輯的檔案。
+        let active_path = self.doc().path.clone();
+        // 激活文件切換時，把包含它的群組自動展開；只在切換時觸發一次，手動收起不被搶。
+        if let Some(p) = &active_path {
+            if self.fav_active_expanded.as_ref() != Some(p) {
+                for group in &mut self.settings.favorites {
+                    if group
+                        .items
+                        .iter()
+                        .any(|it| crate::core::favorites::same_file(&it.path, p))
+                    {
+                        group.expanded = true;
+                    }
+                }
+                self.fav_active_expanded = Some(p.clone());
+            }
+        }
         let root_open = self.fav_root_open;
         let recent_open = self.settings.favorites_recent_expanded;
         // 渲染前快照拖動狀態；渲染中只採集落點，渲染後統一落位與清理。
@@ -234,7 +250,9 @@ impl App {
                         (group.name.clone(), group.expanded, group.items.len())
                     };
                     let group_w = group_row_natural_width(ui, &name, count, GROUP_INDENT, &RowIcon::Folder);
-                    let resp = group_row(ui, &name, count, expanded, selected == Some(gi), GROUP_INDENT, &RowIcon::Folder, Some(group_w), true, false);
+                    // 群組行不畫選中高亮：項目行的激活高亮已足以定位文件所在群組，
+                    // fav_selected 仍記錄選中群組供「新增…」等操作使用，只是不再著色。
+                    let resp = group_row(ui, &name, count, expanded, false, GROUP_INDENT, &RowIcon::Folder, Some(group_w), true, false);
                     let rect = resp.rect;
                     // MFC 樹控件分區語義（與 MTT sidebar_panel/list.rs 一致）：雙擊整行只批量
                     // 開啟（獨立動作，不伴隨展開切換、不閃）；箭頭區單擊展開／收起；其餘單擊慣性。
@@ -298,7 +316,8 @@ impl App {
                             };
                             let remove_label = self.t("fav.remove_favorite", "移除此收藏");
                             let item_w = item_row_natural_width(ui, &label, ITEM_INDENT, true, &RowIcon::File);
-                            let (resp, remove) = item_row(ui, &label, ITEM_INDENT, false, true, &remove_label, &RowIcon::File, Some(item_w), true);
+                            let active_here = active_path.as_deref().is_some_and(|p| crate::core::favorites::same_file(p, &path));
+                            let (resp, remove) = item_row(ui, &label, ITEM_INDENT, active_here, true, &remove_label, &RowIcon::File, Some(item_w), true);
                             let rect = resp.rect;
                             if resp.drag_started() {
                                 *action = Some(FavAction::SetDrag(Some(FavDrag::Item { group: gi, index: ii })));
@@ -1365,7 +1384,7 @@ pub(crate) fn item_row(
         } else if row_hovered {
             painter.rect_filled(rect, 4.0, hover_fill);
         }
-        let show_close = closable && (row_hovered || selected);
+        let show_close = closable && row_hovered;
         let x_w = if closable { CLOSE_WIDTH } else { 0.0 };
         let body = egui::TextStyle::Body.resolve(ui.style());
         let color = if selected {

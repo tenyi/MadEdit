@@ -385,7 +385,7 @@ pub(crate) fn clean_path(path: PathBuf) -> PathBuf {
 }
 
 /// 兩個路徑是否指向同一個檔案。檔案不存在或無法存取時退回字面比較。
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(x), Ok(y)) => x == y,
         _ => a == b,
