@@ -67,7 +67,7 @@ fn main() -> eframe::Result {
         viewport = viewport.with_decorations(false);
     }
     if let Ok(icon) =
-        eframe::icon_data::from_png_bytes(include_bytes!("../assets/madedit-icon.png"))
+        eframe::icon_data::from_png_bytes(app::icons::app_icon_bytes(settings.app_icon_theme))
     {
         viewport = viewport.with_icon(icon);
     }
@@ -135,11 +135,19 @@ fn main() -> eframe::Result {
 
 #[cfg(test)]
 mod tests {
-    /// 內嵌的視窗圖示（原版調色盤格式 PNG）必須能被 eframe 解碼
+    use crate::app::icons;
+    use crate::core::settings::AppIconTheme;
+
+    /// All embedded application icon variants must decode for eframe's viewport icon.
     #[test]
     fn test_window_icon_decodes() {
-        let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/madedit-icon.png"))
-            .unwrap();
-        assert_eq!((icon.width, icon.height), (48, 48));
+        for theme in AppIconTheme::ALL {
+            let icon = eframe::icon_data::from_png_bytes(icons::app_icon_bytes(theme)).unwrap();
+            assert!(icon.width >= 48 && icon.height >= 48);
+        }
+        let default_icon =
+            eframe::icon_data::from_png_bytes(include_bytes!("../assets/madedit-icon.png"))
+                .unwrap();
+        assert_eq!((default_icon.width, default_icon.height), (512, 512));
     }
 }

@@ -46,6 +46,76 @@ pub enum ThemeChoice {
     Dark,
 }
 
+/// Toolbar icon set selectable in Options > Appearance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ToolbarIconTheme {
+    #[default]
+    #[serde(rename = "aqua")]
+    Aqua,
+    #[serde(rename = "enamel")]
+    Enamel,
+    #[serde(rename = "aluminum")]
+    Aluminum,
+    #[serde(rename = "classic")]
+    Classic,
+}
+
+impl ToolbarIconTheme {
+    pub const ALL: [Self; 4] = [Self::Aqua, Self::Enamel, Self::Aluminum, Self::Classic];
+}
+
+/// Toolbar icon display size selectable in Options > Appearance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ToolbarIconSize {
+    #[serde(rename = "small")]
+    Small,
+    #[default]
+    #[serde(rename = "medium")]
+    Medium,
+    #[serde(rename = "large")]
+    Large,
+    #[serde(rename = "extra_large")]
+    ExtraLarge,
+}
+
+impl ToolbarIconSize {
+    #[cfg(test)]
+    pub const ALL: [Self; 4] = [Self::Small, Self::Medium, Self::Large, Self::ExtraLarge];
+
+    /// Logical icon edge length in egui points.
+    pub const fn px(self) -> f32 {
+        match self {
+            Self::Small => 16.0,
+            Self::Medium => 20.0,
+            Self::Large => 24.0,
+            Self::ExtraLarge => 32.0,
+        }
+    }
+}
+
+/// Application icon selectable in Options > Appearance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AppIconTheme {
+    #[default]
+    #[serde(rename = "stationery")]
+    Stationery,
+    #[serde(rename = "mad_teeth")]
+    MadTeeth,
+    #[serde(rename = "instrument")]
+    Instrument,
+    #[serde(rename = "classic")]
+    Classic,
+}
+
+impl AppIconTheme {
+    pub const ALL: [Self; 4] = [
+        Self::Stationery,
+        Self::MadTeeth,
+        Self::Instrument,
+        Self::Classic,
+    ];
+}
+
 /// Graphics backend used at startup; takes effect after a restart. Variant names are the
 /// persisted names in settings.json. `Auto` prefers DirectX 12 with an OpenGL fallback on
 /// Windows and uses the platform default elsewhere.
@@ -585,6 +655,15 @@ pub struct Settings {
     pub theme: ThemeChoice,
     /// Bundled interface and syntax preset. An empty name selects MadEdit's defaults.
     pub theme_preset: String,
+    /// Toolbar icon set (3D skeuomorphic presets or classic pixel art).
+    pub toolbar_icon_theme: ToolbarIconTheme,
+    /// Toolbar icon size (Small 16 / Medium 20 / Large 24 / Extra Large 32 pt).
+    pub toolbar_icon_size: ToolbarIconSize,
+    /// Enabled toolbar item IDs; `None` shows the default full toolbar.
+    #[serde(default)]
+    pub toolbar_items: Option<Vec<String>>,
+    /// Runtime application icon (window/taskbar/Dock and About dialog).
+    pub app_icon_theme: AppIconTheme,
     pub use_plasma_colors: bool,
     pub theme_colors_light: ThemeColors,
     pub theme_colors_dark: ThemeColors,
@@ -730,6 +809,10 @@ impl Default for Settings {
             spell_language: "en_US".into(),
             theme: ThemeChoice::System,
             theme_preset: String::new(),
+            toolbar_icon_theme: ToolbarIconTheme::default(),
+            toolbar_icon_size: ToolbarIconSize::default(),
+            toolbar_items: None,
+            app_icon_theme: AppIconTheme::default(),
             use_plasma_colors: false,
             theme_colors_light: ThemeColors::default(),
             theme_colors_dark: ThemeColors::default(),
@@ -1665,5 +1748,58 @@ mod tests {
         std::fs::write(&file, bad).unwrap();
         let (_, bad_err) = Settings::load_from(&file);
         assert!(bad_err.is_some());
+    }
+
+    #[test]
+    fn test_icon_themes_round_trip_and_with_edits() {
+        let def = Settings::default();
+        assert_eq!(def.toolbar_icon_theme, ToolbarIconTheme::Aqua);
+        assert_eq!(def.toolbar_icon_size, ToolbarIconSize::Medium);
+        assert_eq!(def.toolbar_icon_size.px(), 20.0);
+        assert_eq!(def.app_icon_theme, AppIconTheme::Stationery);
+
+        for tb in ToolbarIconTheme::ALL {
+            for sz in ToolbarIconSize::ALL {
+                for app in AppIconTheme::ALL {
+                    let mut s = Settings::default();
+                    s.toolbar_icon_theme = tb;
+                    s.toolbar_icon_size = sz;
+                    s.app_icon_theme = app;
+                    let json = serde_json::to_string(&s).unwrap();
+                    let parsed: Settings = serde_json::from_str(&json).unwrap();
+                    assert_eq!(parsed.toolbar_icon_theme, tb);
+                    assert_eq!(parsed.toolbar_icon_size, sz);
+                    assert_eq!(parsed.app_icon_theme, app);
+                }
+            }
+        }
+
+        // Missing fields in older settings.json fall back to the defaults.
+        let older: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(older.toolbar_icon_theme, ToolbarIconTheme::Aqua);
+        assert_eq!(older.toolbar_icon_size, ToolbarIconSize::Medium);
+        assert_eq!(older.app_icon_theme, AppIconTheme::Stationery);
+
+        // Options dialog edits apply through Settings::with_edits.
+        let base = Settings::default();
+        let mut edited = base.clone();
+        edited.toolbar_icon_theme = ToolbarIconTheme::Aluminum;
+        edited.toolbar_icon_size = ToolbarIconSize::Large;
+        edited.toolbar_items = Some(vec!["new".into(), "filesave".into()]);
+        edited.app_icon_theme = AppIconTheme::Instrument;
+        let merged = base.with_edits(&base, &edited);
+        assert_eq!(merged.toolbar_icon_theme, ToolbarIconTheme::Aluminum);
+        assert_eq!(merged.toolbar_icon_size, ToolbarIconSize::Large);
+        assert_eq!(
+            merged.toolbar_items,
+            Some(vec!["new".to_string(), "filesave".to_string()])
+        );
+        assert_eq!(merged.app_icon_theme, AppIconTheme::Instrument);
+
+        // Resetting toolbar_items from Some(...) back to None must survive with_edits.
+        let mut reset = merged.clone();
+        reset.toolbar_items = None;
+        let restored = merged.with_edits(&merged, &reset);
+        assert_eq!(restored.toolbar_items, None);
     }
 }

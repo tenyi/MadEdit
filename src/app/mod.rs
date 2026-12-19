@@ -12,7 +12,7 @@ pub mod fonts;
 mod form;
 pub mod hexview;
 mod i18n;
-mod icons;
+pub(crate) mod icons;
 mod imgpreview;
 mod macros;
 mod mdmath;
@@ -27,14 +27,17 @@ mod svgpreview;
 mod titlebar;
 mod updates;
 
-/// Windows 自繪標題欄的應用程式圖示（egui 貼圖，從內嵌 PNG 載入一次後快取）。
+/// Windows 自繪標題欄的應用程式圖示（egui 貼圖，依選擇的圖示主題載入並快取）。
 #[cfg(windows)]
-fn load_app_icon(ctx: &egui::Context) -> TextureHandle {
-    let img = image::load_from_memory(include_bytes!("../../assets/madedit-icon.png"))
-        .expect("app icon decodes");
+fn load_app_icon(ctx: &egui::Context, theme: AppIconTheme) -> TextureHandle {
+    let img = image::load_from_memory(icons::app_icon_bytes(theme)).expect("app icon decodes");
     let size = [img.width() as usize, img.height() as usize];
     let image = egui::ColorImage::from_rgba_unmultiplied(size, &img.to_rgba8());
-    ctx.load_texture("madedit-app-icon", image, egui::TextureOptions::default())
+    ctx.load_texture(
+        format!("madedit-app-icon-{theme:?}"),
+        image,
+        egui::TextureOptions::LINEAR,
+    )
 }
 #[cfg(test)]
 mod ui_tests;
@@ -52,8 +55,8 @@ use crate::core::editor;
 use crate::core::encoding;
 use crate::core::model::{EditMode, NewLineFormat};
 use crate::core::settings::{
-    DEFAULT_UI_FONT_SIZE, SessionFile, Settings, SettingsLoadError, ThemeChoice, ThemeColors,
-    theme_preset,
+    AppIconTheme, DEFAULT_UI_FONT_SIZE, SessionFile, Settings, SettingsLoadError, ThemeChoice,
+    ThemeColors, ToolbarIconTheme, theme_preset,
 };
 use crate::core::spell::SpellChecker;
 
@@ -271,6 +274,10 @@ pub struct App {
     compare_job: Option<compare::CompareJob>,
     /// Graphics adapter the app is running on, shown in Options > Graphics.
     gpu: Option<GpuInfo>,
+    /// Last toolbar icon theme uploaded as egui textures.
+    loaded_toolbar_icons: Option<ToolbarIconTheme>,
+    /// Last application icon theme applied to the About dialog, window, and Dock.
+    loaded_app_icon: Option<AppIconTheme>,
 }
 
 /// Graphics adapter the app is running on, shown in Options > Graphics.
@@ -408,8 +415,10 @@ impl App {
             compare: None,
             compare_job: None,
             gpu,
+            loaded_toolbar_icons: None,
+            loaded_app_icon: None,
         };
-        app.load_icons(&cc.egui_ctx);
+        app.sync_icons(&cc.egui_ctx);
         app.rebuild_bindings();
         app.apply_theme(&cc.egui_ctx);
         // 資源管理器頁籤：從設定還原分欄/篩選/位置
@@ -1285,36 +1294,72 @@ impl App {
         }
     }
 
-    fn load_icons(&mut self, ctx: &egui::Context) {
+    /// Synchronizes toolbar and application icons whenever the effective appearance changes.
+    fn sync_icons(&mut self, ctx: &egui::Context) {
         let texture = |name: String, img: &image::RgbaImage, options: egui::TextureOptions| {
             let size = [img.width() as usize, img.height() as usize];
             let ci = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
             ctx.load_texture(name, ci, options)
         };
-        // Pixel art stays crisp when enlarged, but the 32 px art is drawn at 16 pt, i.e. shrunk
-        // on 1x displays, where nearest sampling drops every other row and column and with
-        // them thin outlines; linear minification averages them instead.
-        let pixel_art = egui::TextureOptions {
-            minification: egui::TextureFilter::Linear,
-            ..egui::TextureOptions::NEAREST
-        };
-        for &(name, bytes) in icons::ICONS {
-            if let Some(img) = icons::decode(bytes) {
-                let dark = icons::dark_variant(&img);
-                self.icons.insert(
-                    name,
-                    (
-                        texture(name.to_string(), &img, pixel_art),
-                        texture(format!("{name}-dark"), &dark, pixel_art),
-                    ),
-                );
+        let toolbar_theme = *self.appearance_value(|s| &s.toolbar_icon_theme);
+        if self.loaded_toolbar_icons != Some(toolbar_theme) {
+            // Classic pixel art keeps nearest magnification with linear minification and a
+            // lightened silhouette for dark panels. High-res 3D skeuomorphic icons use linear
+            // filtering and already have full shading/contrast on both light and dark panels.
+            let pixel_art = egui::TextureOptions {
+                minification: egui::TextureFilter::Linear,
+                ..egui::TextureOptions::NEAREST
+            };
+            let is_classic = toolbar_theme == ToolbarIconTheme::Classic;
+            for &(name, bytes) in icons::toolbar_icons(toolbar_theme) {
+                if let Some(img) = icons::decode(bytes) {
+                    if is_classic {
+                        let dark = icons::dark_variant(&img);
+                        self.icons.insert(
+                            name,
+                            (
+                                texture(format!("{name}-classic"), &img, pixel_art),
+                                texture(format!("{name}-classic-dark"), &dark, pixel_art),
+                            ),
+                        );
+                    } else {
+                        let tex = texture(
+                            format!("{name}-{toolbar_theme:?}"),
+                            &img,
+                            egui::TextureOptions::LINEAR,
+                        );
+                        self.icons.insert(name, (tex.clone(), tex));
+                    }
+                }
             }
+            self.loaded_toolbar_icons = Some(toolbar_theme);
         }
-        // Application icon for the About dialog; it is colorful, so both themes share it. It is
-        // enlarged by a non-integer factor (48 px to 56 pt), which nearest sampling makes blocky.
-        if let Some(img) = icons::decode(include_bytes!("../../assets/madedit-icon.png")) {
-            let tex = texture("app".into(), &img, egui::TextureOptions::LINEAR);
-            self.icons.insert("app", (tex.clone(), tex));
+
+        let app_theme = *self.appearance_value(|s| &s.app_icon_theme);
+        if self.loaded_app_icon != Some(app_theme) {
+            let bytes = icons::app_icon_bytes(app_theme);
+            if let Some(img) = icons::decode(bytes) {
+                let tex = texture(
+                    format!("app-{app_theme:?}"),
+                    &img,
+                    egui::TextureOptions::LINEAR,
+                );
+                self.icons.insert("app", (tex.clone(), tex));
+            }
+            #[cfg(windows)]
+            {
+                self.app_icon = None;
+            }
+            if !cfg!(test) {
+                if let Ok(icon) = eframe::icon_data::from_png_bytes(bytes) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(std::sync::Arc::new(
+                        icon,
+                    ))));
+                }
+                #[cfg(target_os = "macos")]
+                crate::macos::set_app_icon(bytes);
+            }
+            self.loaded_app_icon = Some(app_theme);
         }
     }
 
@@ -2943,6 +2988,7 @@ impl eframe::App for App {
         self.show_dialogs(&ctx);
         self.apply_theme(&ctx);
         self.sync_fonts(&ctx);
+        self.sync_icons(&ctx);
         self.show_print_preview(&ctx);
         self.show_compare(&ctx);
         self.show_confirm(&ctx);
@@ -3016,9 +3062,10 @@ impl App {
             && !self.post_it
             && ui.available_width() >= menus::QUICK_CONTROLS_WIDTH;
         let menus_shown = self.settings.show_menubar && !self.post_it;
+        let app_theme = *self.appearance_value(|s| &s.app_icon_theme);
         let icon = self
             .app_icon
-            .get_or_insert_with(|| load_app_icon(ui.ctx()))
+            .get_or_insert_with(|| load_app_icon(ui.ctx(), app_theme))
             .clone();
         // 欄高 = 選單按鈕自然高 × 1.5。自然高由字型與樣式推導（字高 + 上下內距，且不小於
         // 互動尺寸），不測量已佈局的結果，因此不會出現逐幀回饋放大。

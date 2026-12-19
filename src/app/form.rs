@@ -868,9 +868,9 @@ pub struct IconChoice<'a> {
 /// filled and outlined in the accent colour, so the mode in use is visible at a glance and the
 /// group reads as "pick one of these three" instead of three unrelated buttons. Each choice is
 /// announced as a radio button rather than a toggle. Returns the index of the picked choice.
-pub fn icon_choices(ui: &mut Ui, choices: &[IconChoice<'_>]) -> Option<usize> {
+pub fn icon_choices(ui: &mut Ui, choices: &[IconChoice<'_>], icon_px: f32) -> Option<usize> {
     let visuals = ui.visuals().clone();
-    let icon = egui::vec2(16.0, 16.0);
+    let icon = egui::vec2(icon_px, icon_px);
     let size = icon + ui.spacing().button_padding * 2.0;
     // Rows lay controls out right to left; keep the choices in reading order anyway.
     let rtl = ui.layout().prefer_right_to_left();

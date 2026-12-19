@@ -107,7 +107,7 @@ PREFIX="${PREFIX:-${HOME}/.local}"
 APP_DIR="${PREFIX}/lib/madedit"
 
 mkdir -p "${APP_DIR}" "${PREFIX}/bin" \
-         "${PREFIX}/share/applications" "${PREFIX}/share/icons/hicolor/48x48/apps"
+         "${PREFIX}/share/applications" "${PREFIX}/share/icons/hicolor/512x512/apps"
 rm -rf "${APP_DIR}/dictionaries" "${APP_DIR}/theme-notices"
 # install 會先移除舊檔再寫入，程式執行中也能升級（cp 會因「文字檔忙碌中」失敗）
 install -m 755 "${SRC}/MadEdit" "${APP_DIR}/MadEdit"
@@ -123,7 +123,7 @@ ln -sf "${APP_DIR}/MadEdit" "${PREFIX}/bin/MadEdit"
 # %F 讓「以此程式開啟」可傳入檔案
 sed "s|^Exec=.*|Exec=${APP_DIR}/MadEdit %F|" "${SRC}/madedit.desktop" \
     > "${PREFIX}/share/applications/madedit.desktop"
-cp "${SRC}/madedit-icon.png" "${PREFIX}/share/icons/hicolor/48x48/apps/"
+cp "${SRC}/madedit-icon.png" "${PREFIX}/share/icons/hicolor/512x512/apps/"
 command -v update-desktop-database >/dev/null && update-desktop-database -q "${PREFIX}/share/applications" || true
 command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q "${PREFIX}/share/icons/hicolor" || true
 

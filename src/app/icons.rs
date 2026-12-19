@@ -11,16 +11,27 @@ use std::collections::VecDeque;
 
 use image::RgbaImage;
 
+use crate::core::settings::{AppIconTheme, ToolbarIconTheme};
+
 /// Names of the icons in `assets/icons/`, embedded at compile time.
 macro_rules! icon_table {
-    ($($name:literal),* $(,)?) => {
-        pub const ICONS: &[(&str, &[u8])] = &[
-            $(($name, include_bytes!(concat!("../../assets/icons/", $name, ".png")))),*
+    ($const_name:ident, $prefix:literal, $($name:literal),* $(,)?) => {
+        pub const $const_name: &[(&str, &[u8])] = &[
+            $(($name, include_bytes!(concat!($prefix, $name, ".png")))),*
         ];
     };
 }
 
-icon_table!(
+macro_rules! all_toolbar_tables {
+    ($($name:literal),* $(,)?) => {
+        icon_table!(ICONS, "../../assets/icons/", $($name),*);
+        icon_table!(ICONS_AQUA, "../../assets/icons-3d/aqua/", $($name),*);
+        icon_table!(ICONS_ENAMEL, "../../assets/icons-3d/enamel/", $($name),*);
+        icon_table!(ICONS_ALUMINUM, "../../assets/icons-3d/aluminum/", $($name),*);
+    };
+}
+
+all_toolbar_tables!(
     "new",
     "fileopen",
     "filesave",
@@ -60,6 +71,26 @@ icon_table!(
     "help",
     "down",
 );
+
+/// Returns the embedded toolbar icon PNGs for the requested theme.
+pub fn toolbar_icons(theme: ToolbarIconTheme) -> &'static [(&'static str, &'static [u8])] {
+    match theme {
+        ToolbarIconTheme::Aqua => ICONS_AQUA,
+        ToolbarIconTheme::Enamel => ICONS_ENAMEL,
+        ToolbarIconTheme::Aluminum => ICONS_ALUMINUM,
+        ToolbarIconTheme::Classic => ICONS,
+    }
+}
+
+/// Returns the embedded PNG bytes for the selected application icon.
+pub fn app_icon_bytes(theme: AppIconTheme) -> &'static [u8] {
+    match theme {
+        AppIconTheme::Stationery => include_bytes!("../../assets/madedit-icon.png"),
+        AppIconTheme::MadTeeth => include_bytes!("../../assets/app-icons/mad-teeth.png"),
+        AppIconTheme::Instrument => include_bytes!("../../assets/app-icons/instrument.png"),
+        AppIconTheme::Classic => include_bytes!("../../assets/app-icons/classic.png"),
+    }
+}
 
 /// Pixels darker than this relative luminance have less than about 3:1 contrast against the
 /// dark panel (gray 27), so they are lightened when they form the icon's silhouette.
@@ -389,6 +420,49 @@ mod tests {
             [0, 0, 0, 255],
             "enclosed text pixel keeps its color"
         );
+    }
+
+    #[test]
+    fn test_all_icon_themes_decode_with_consistent_keys() {
+        let expected_names: Vec<&str> = ICONS.iter().map(|&(n, _)| n).collect();
+        for theme in ToolbarIconTheme::ALL {
+            let table = toolbar_icons(theme);
+            let names: Vec<&str> = table.iter().map(|&(n, _)| n).collect();
+            assert_eq!(names, expected_names, "icon key mismatch for {theme:?}");
+            for &(name, bytes) in table {
+                let img = decode(bytes)
+                    .unwrap_or_else(|| panic!("failed to decode {theme:?}/{name}.png"));
+                assert!(img.width() >= 16 && img.height() >= 16);
+                if theme != ToolbarIconTheme::Classic {
+                    assert_eq!((img.width(), img.height()), (48, 48));
+                    let (mut min_x, mut max_x, mut min_y, mut max_y) = (48u32, 0u32, 48u32, 0u32);
+                    for (x, y, p) in img.enumerate_pixels() {
+                        if p[3] > 180 {
+                            min_x = min_x.min(x);
+                            max_x = max_x.max(x);
+                            min_y = min_y.min(y);
+                            max_y = max_y.max(y);
+                        }
+                    }
+                    let span = (max_x - min_x + 1).max(max_y - min_y + 1);
+                    let cx = (min_x + max_x) as f32 / 2.0;
+                    let cy = (min_y + max_y) as f32 / 2.0;
+                    assert!(
+                        span >= 42,
+                        "{theme:?}/{name} opaque span too small ({span}px)"
+                    );
+                    assert!(
+                        (22.0..=25.0).contains(&cx) && (22.0..=25.0).contains(&cy),
+                        "{theme:?}/{name} off-center ({cx:.1}, {cy:.1})"
+                    );
+                }
+            }
+        }
+        for app_theme in AppIconTheme::ALL {
+            let img = decode(app_icon_bytes(app_theme))
+                .unwrap_or_else(|| panic!("failed to decode app icon {app_theme:?}"));
+            assert!(img.width() >= 48 && img.height() >= 48);
+        }
     }
 
     /// Writes a 2x montage of every icon on the light panel, on the dark panel as drawn before,

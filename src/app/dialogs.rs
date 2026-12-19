@@ -13,8 +13,9 @@ use crate::core::model::EditMode;
 #[cfg(not(target_os = "macos"))]
 use crate::core::settings::GraphicsBackend;
 use crate::core::settings::{
-    DEFAULT_EDITOR_FONT_SIZE, DEFAULT_UI_FONT_SIZE, GpuPreference, OpenViewMode, PrintOptions,
-    Settings, SortOptions, ThemeChoice, ThemeColors, UiLanguage, WidthOptions, theme_presets,
+    AppIconTheme, DEFAULT_EDITOR_FONT_SIZE, DEFAULT_UI_FONT_SIZE, GpuPreference, OpenViewMode,
+    PrintOptions, Settings, SortOptions, ThemeChoice, ThemeColors, ToolbarIconSize,
+    ToolbarIconTheme, UiLanguage, WidthOptions, theme_presets,
 };
 use crate::core::spell;
 use crate::core::syntax;
@@ -296,6 +297,7 @@ const OPTIONS_SIZE: egui::Vec2 = egui::vec2(720.0, 440.0);
 /// Index of the Keys tab in the Options dialog, opened from Help > Keyboard Shortcuts.
 pub(super) const OPTIONS_KEYS_TAB: usize = 4;
 pub(super) const OPTIONS_THEME_TAB: usize = 6;
+pub(super) const OPTIONS_TOOLBAR_TAB: usize = 7;
 
 /// Seconds the About dialog shows "Copied" after "Copy info".
 const COPIED_SECONDS: f64 = 2.0;
@@ -2556,6 +2558,7 @@ impl App {
             self.t("opt.keys", "按鍵"),
             self.t("opt.spell", "拼字檢查"),
             self.t("opt.theme_editor", "主題編輯器"),
+            self.t("opt.toolbar", "工具列"),
         ];
         let l_open = self.t("opt.open_mode", "開檔模式：");
         let l_auto = self.t("opt.open_auto", "自動（二進位檔用十六進位）");
@@ -2618,6 +2621,41 @@ impl App {
                                 (ThemeChoice::Dark, self.t("opt.theme_dark", "深色")),
                             ];
                             s.row(self.t("opt.theme", "介面主題："), |ui| form::segmented(ui, &mut draft.theme, &themes));
+                            let toolbar_icon_label = |choice: ToolbarIconTheme| match choice {
+                                ToolbarIconTheme::Aqua => self.t("opt.toolbar_icons_aqua", "經典 Aqua 3D（預設）"),
+                                ToolbarIconTheme::Enamel => self.t("opt.toolbar_icons_enamel", "寶石琺瑯 3D"),
+                                ToolbarIconTheme::Aluminum => self.t("opt.toolbar_icons_aluminum", "鋁合金深色玻璃 3D"),
+                                ToolbarIconTheme::Classic => self.t("opt.toolbar_icons_classic", "經典像素"),
+                            };
+                            s.row(self.t("opt.toolbar_icons", "工具列圖示："), |ui| {
+                                let current = toolbar_icon_label(draft.toolbar_icon_theme);
+                                egui::ComboBox::from_id_salt("toolbar-icons").selected_text(current).width(200.0).show_ui(ui, |ui| {
+                                    for choice in ToolbarIconTheme::ALL {
+                                        ui.selectable_value(&mut draft.toolbar_icon_theme, choice, toolbar_icon_label(choice));
+                                    }
+                                });
+                            });
+                            let toolbar_sizes = [
+                                (ToolbarIconSize::Small, self.t("opt.toolbar_size_small", "小")),
+                                (ToolbarIconSize::Medium, self.t("opt.toolbar_size_medium", "中")),
+                                (ToolbarIconSize::Large, self.t("opt.toolbar_size_large", "大")),
+                                (ToolbarIconSize::ExtraLarge, self.t("opt.toolbar_size_xlarge", "特大")),
+                            ];
+                            s.row(self.t("opt.toolbar_size", "工具列大小："), |ui| form::segmented(ui, &mut draft.toolbar_icon_size, &toolbar_sizes));
+                            let app_icon_label = |choice: AppIconTheme| match choice {
+                                AppIconTheme::Stationery => self.t("opt.app_icon_stationery", "皮革記事本 3D（預設）"),
+                                AppIconTheme::MadTeeth => self.t("opt.app_icon_mad_teeth", "經典咬牙 3D"),
+                                AppIconTheme::Instrument => self.t("opt.app_icon_instrument", "鋁合金儀表 3D"),
+                                AppIconTheme::Classic => self.t("opt.app_icon_classic", "經典原版"),
+                            };
+                            s.row(self.t("opt.app_icon", "應用程式圖示："), |ui| {
+                                let current = app_icon_label(draft.app_icon_theme);
+                                egui::ComboBox::from_id_salt("app-icon").selected_text(current).width(200.0).show_ui(ui, |ui| {
+                                    for choice in AppIconTheme::ALL {
+                                        ui.selectable_value(&mut draft.app_icon_theme, choice, app_icon_label(choice));
+                                    }
+                                });
+                            });
                             for (label, id, auto, family) in [
                                 (self.t("opt.ui_font", "介面字型："), "ui-font", ui_font_auto, &mut draft.ui_font_family),
                                 (self.t("opt.editor_font", "編輯區字型："), "editor-font", font_auto.as_str(), &mut draft.font_family),
@@ -2894,6 +2932,103 @@ impl App {
                         self.theme_editor_ui(ui, &mut dark, draft, &mut st.syntax_preview);
                         if dark != before {
                             st.theme_preview_dark = Some(dark);
+                        }
+                    }
+                    OPTIONS_TOOLBAR_TAB => {
+                        let total: usize = super::menus::TOOLBAR_GROUPS.iter().map(|g| g.items.len()).sum();
+                        let shown: usize = super::menus::TOOLBAR_GROUPS
+                            .iter()
+                            .flat_map(|g| g.items.iter())
+                            .filter(|e| super::menus::toolbar_item_enabled(&draft.toolbar_items, e.id()))
+                            .count();
+                        form::section(ui, self.t("opt.tb.sec.quick", "快速配置"), |s| {
+                            s.body(|ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    let summary = self
+                                        .t("opt.tb.count", "已顯示 {n} / {q} 個項目")
+                                        .replace("{n}", &shown.to_string())
+                                        .replace("{q}", &total.to_string());
+                                    ui.label(RichText::new(summary).weak());
+                                    if ui.button(self.t("opt.tb.compact", "精簡常用")).clicked() {
+                                        draft.toolbar_items = Some(super::menus::compact_toolbar_ids());
+                                    }
+                                    if ui.button(self.t("opt.tb.reset", "重設為預設")).clicked() {
+                                        draft.toolbar_items = None;
+                                    }
+                                });
+                            });
+                        });
+                        let is_dark = ui.visuals().dark_mode;
+                        for group in super::menus::TOOLBAR_GROUPS {
+                            let group_title = self.t(group.key, group.fallback);
+                            form::section(ui, group_title, |s| {
+                                if group.items.len() > 1 {
+                                    let all_on = group
+                                        .items
+                                        .iter()
+                                        .all(|e| super::menus::toolbar_item_enabled(&draft.toolbar_items, e.id()));
+                                    s.body(|ui| {
+                                        ui.horizontal(|ui| {
+                                            let btn_text = if all_on {
+                                                self.t("opt.tb.uncheck_group", "全部取消")
+                                            } else {
+                                                self.t("opt.tb.check_group", "全選此群組")
+                                            };
+                                            if ui.small_button(btn_text).clicked() {
+                                                for entry in group.items {
+                                                    super::menus::set_toolbar_item_enabled(
+                                                        &mut draft.toolbar_items,
+                                                        entry.id(),
+                                                        !all_on,
+                                                    );
+                                                }
+                                            }
+                                        });
+                                    });
+                                }
+                                for entry in group.items {
+                                    let label = match *entry {
+                                        super::menus::ToolbarEntry::Cmd { cmd, .. } => {
+                                            super::commands::plain_label(&self.cmd_text(cmd))
+                                        }
+                                        super::menus::ToolbarEntry::EditModes => self
+                                            .t("opt.tb.edit_modes", "文字 / 列塊 / 十六進位模式")
+                                            .to_string(),
+                                    };
+                                    let mut enabled = super::menus::toolbar_item_enabled(
+                                        &draft.toolbar_items,
+                                        entry.id(),
+                                    );
+                                    let tex = self
+                                        .icons
+                                        .get(entry.icon())
+                                        .map(|(l, d)| if is_dark { d.id() } else { l.id() });
+                                    s.body(|ui| {
+                                        ui.horizontal(|ui| {
+                                            if ui.checkbox(&mut enabled, "").changed() {
+                                                super::menus::set_toolbar_item_enabled(
+                                                    &mut draft.toolbar_items,
+                                                    entry.id(),
+                                                    enabled,
+                                                );
+                                            }
+                                            if let Some(tid) = tex {
+                                                ui.add(egui::Image::new((tid, egui::vec2(16.0, 16.0))));
+                                            }
+                                            if ui
+                                                .add(egui::Label::new(&label).sense(egui::Sense::click()))
+                                                .clicked()
+                                            {
+                                                super::menus::set_toolbar_item_enabled(
+                                                    &mut draft.toolbar_items,
+                                                    entry.id(),
+                                                    !enabled,
+                                                );
+                                            }
+                                        });
+                                    });
+                                }
+                            });
                         }
                     }
                     _ => {
