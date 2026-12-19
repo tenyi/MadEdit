@@ -12,6 +12,9 @@
 
 **MadEdit** 以 **Rust (Edition 2024)** 与即时模式 GUI 框架 **[egui / eframe](https://github.com/emilk/egui)** 重新打造，遵循 **KISS (Keep It Simple, Stupid)** 设计原则，在零 C++ GUI 系统库依赖的前提下，重现原版 MadEdit 的经典界面与命令集（共 176 个命令：原版命令表的 165 个，加上后续新增的命令）。
 
+> [!NOTE]
+> MadEdit **不是**代码编辑器或 IDE，而是一款轻巧的纯文本编辑器（兼支持列块与十六进制模式）。如果您需要以 Rust 开发的代码编辑器或 IDE，请改用 [Zed](https://zed.dev/)。
+
 > 界面最初以 Slint 实现，2026-10 改写为 egui，以便用户任选系统字体（含比例字体），并更完整地处理输入法，详见 [ADR 0011](docs/adr/0011-egui-rewrite.md)。
 
 ---

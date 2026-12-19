@@ -12,6 +12,9 @@ The original C++ / wxWidgets **MadEdit** is a classic tool for many developers a
 
 **MadEdit** is rebuilt with **Rust (Edition 2024)** and the immediate-mode GUI framework **[egui / eframe](https://github.com/emilk/egui)**. It follows the **KISS (Keep It Simple, Stupid)** principle and reproduces the classic MadEdit interface and command set (176 commands: the 165 of the original command table plus a few added since) with zero C++ GUI system library dependencies.
 
+> [!NOTE]
+> MadEdit is **not** a code editor or IDE — it is a lightweight plain text editor (with column/block and hex modes). If you are looking for a code editor or IDE built with Rust, please use [Zed](https://zed.dev/).
+
 > The UI was first built with Slint and rewritten in egui in 2026-10, to let users pick any system font (including proportional fonts) and to handle input methods more completely. See [ADR 0011](docs/adr/0011-egui-rewrite.md).
 
 ---
