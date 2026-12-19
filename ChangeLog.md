@@ -6,8 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- Options > General > Appearance now lets you choose between four toolbar icon sets — three new iOS 5-inspired 3D skeuomorphic sets (Classic Aqua 3D by default, Glossy Enamel 3D, and Brushed Aluminum 3D) plus the original Classic Pixel icons — and four application icon variants (Leather Notepad 3D by default, Classic Teeth 3D, Aluminum Instrument 3D, and Classic Original) that update the running window/taskbar icon, macOS Dock icon, and About dialog live.
+- Options > General > Appearance adds a segmented Toolbar Size control (Small 16 pt, Medium 20 pt by default, Large 24 pt, and Extra Large 32 pt) with live preview.
+- Options > Toolbar (also reachable via "Customize Toolbar..." in the toolbar context menu) lets you toggle individual toolbar items or whole groups with live preview, plus one-click "Compact" (11 core actions) and "Reset to Default" presets; separators between empty groups collapse automatically.
+
 ### Changed
 
+- The default bundled application icon (`assets/madedit-icon.png` and multi-size `assets/madedit-icon.ico`) is updated to the new 512×512 Leather Notepad 3D icon, and the Linux installer script places it under `hicolor/512x512/apps/`.
 - The Linux AppImage build now downloads fixed releases of linuxdeploy (1-alpha-20251107-1) and appimagetool (1.9.1) instead of the moving `continuous` builds. Their SHA-256 hashes are kept in `assets/appimage/manifest.json`, and the build stops if a download, or a previously downloaded copy, does not match.
 
 ### Fixed
@@ -18,8 +25,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### 繁體中文
 
+#### 新增
+
+- 「選項 > 一般 > 外觀」新增 4 組工具列圖示風格可選——3 套全新 iOS 5 風格 3D 寫實圖示（預設「經典 Aqua 3D」、另有「寶石琺瑯 3D」與「鋁合金深色玻璃 3D」）以及原版「經典像素」；同時新增 4 款應用程式圖示可選（預設「皮革記事本 3D」、另有「經典咬牙 3D」、「鋁合金儀表 3D」與「經典原版」），切換時可即時更新執行中的視窗／工作列圖示、macOS Dock 圖示與「關於」對話框。
+- 「選項 > 一般 > 外觀」新增「工具列大小」分段控制（小 16pt、預設中 20pt、大 24pt、特大 32pt），支援即時預覽。
+- 新增「選項 > 工具列」頁籤（亦可從工具列右鍵選單點選「自訂工具列…」開啟），支援逐項或整組勾選／隱藏工具列圖示並即時預覽，並提供「精簡常用」（保留 11 個核心圖示）與「重設為預設」一鍵配置，空白群組間的分隔線會自動收合。
+
 #### 變更
 
+- 內建預設應用程式圖示（`assets/madedit-icon.png` 與多尺寸 `assets/madedit-icon.ico`）更新為 512×512「皮革記事本 3D」圖示，Linux 安裝腳本同步改存至 `hicolor/512x512/apps/`。
 - Linux AppImage 打包改為下載固定版本的 linuxdeploy（1-alpha-20251107-1）與 appimagetool（1.9.1），不再使用持續變動的 `continuous` 版本；兩者的 SHA-256 記錄在 `assets/appimage/manifest.json`，下載的檔案或先前已下載的檔案雜湊不符時，打包會直接中止。
 
 #### 修正

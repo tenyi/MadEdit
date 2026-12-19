@@ -428,6 +428,40 @@ opt.theme	Theme:	界面主题：	テーマ：	테마:	Design:	Tema:	Thème :	Tem
 opt.theme_system	Match System	跟随系统	システムに合わせる	시스템	System	Sistema	Système	Sistema	Sistema
 opt.theme_light	Light	浅色	ライト	밝게	Hell	Claro	Clair	Chiaro	Claro
 opt.theme_dark	Dark	深色	ダーク	어둡게	Dunkel	Oscuro	Sombre	Scuro	Escuro
+opt.toolbar_icons	Toolbar icons:	工具栏图标：	ツールバーアイコン：	도구 모음 아이콘:	Symbolleisten-Symbole:	Iconos de barra:	Icônes de barre :	Icone barra:	Ícones da barra:
+opt.toolbar_icons_aqua	Classic Aqua 3D (Default)	经典 Aqua 3D（默认）	クラシック Aqua 3D（既定）	클래식 Aqua 3D(기본값)	Klassisch Aqua 3D (Standard)	Aqua 3D clásico (predet.)	Aqua 3D classique (défaut)	Aqua 3D classico (predef.)	Aqua 3D clássico (padrão)
+opt.toolbar_icons_enamel	Glossy Enamel 3D	宝石珐琅 3D	エナメル 3D	에나멜 3D	Emaille 3D	Esmalte 3D	Émail 3D	Smalto 3D	Esmalte 3D
+opt.toolbar_icons_aluminum	Brushed Aluminum 3D	拉丝金属深色玻璃 3D	ブラッシュドアルミ 3D	브러시드 알루미늄 3D	Gebürstetes Aluminium 3D	Aluminio cepillado 3D	Aluminium brossé 3D	Alluminio spazzolato 3D	Alumínio escovado 3D
+opt.toolbar_icons_classic	Classic Pixel	经典像素	クラシックピクセル	클래식 픽셀	Klassische Pixel	Píxel clásico	Pixel classique	Pixel classico	Pixel clássico
+opt.toolbar_size	Toolbar size:	工具栏大小：	ツールバーサイズ：	도구 모음 크기:	Symbolleistengröße:	Tamaño de barra:	Taille de barre :	Dimensione barra:	Tamanho da barra:
+opt.toolbar_size_small	Small	小	小	작게	Klein	Pequeño	Petite	Piccola	Pequeno
+opt.toolbar_size_medium	Medium	中	中	보통	Mittel	Mediano	Moyenne	Media	Médio
+opt.toolbar_size_large	Large	大	大	크게	Groß	Grande	Grande	Grande	Grande
+opt.toolbar_size_xlarge	Extra Large	特大	特大	아주 크게	Sehr groß	Muy grande	Très grande	Molto grande	Extra grande
+opt.toolbar	Toolbar	工具栏	ツールバー	도구 모음	Symbolleiste	Barra de herramientas	Barre d'outils	Barra strumenti	Barra de ferramentas
+toolbar.customize	Customize Toolbar...	自定义工具栏...	ツールバーをカスタマイズ...	도구 모음 사용자 지정...	Symbolleiste anpassen...	Personalizar barra...	Personnaliser la barre...	Personalizza barra...	Personalizar barra...
+opt.tb.sec.quick	Quick Presets	快速配置	クイックプリセット	빠른 프리셋	Schnellauswahl	Ajustes rápidos	Préréglages rapides	Preimpostazioni rapide	Predefinições rápidas
+opt.tb.count	Showing {n} / {q} items	已显示 {n} / {q} 个项目	{n} / {q} 項目を表示中	{n} / {q}개 항목 표시 중	{n} / {q} Einträge angezeigt	Mostrando {n} / {q} elementos	{n} / {q} éléments affichés	Mostrati {n} / {q} elementi	Exibindo {n} / {q} itens
+opt.tb.compact	Compact	精简常用	コンパクト	간소화	Kompakt	Compacta	Compacte	Compatta	Compacta
+opt.tb.reset	Reset to Default	重置为默认	既定に戻す	기본값으로 재설정	Zurücksetzen	Restablecer	Réinitialiser	Ripristina predefiniti	Redefinir padrão
+opt.tb.check_group	Select Group	全选此分组	グループを全選択	그룹 전체 선택	Gruppe auswählen	Seleccionar grupo	Tout cocher	Seleziona gruppo	Selecionar grupo
+opt.tb.uncheck_group	Clear Group	全部取消	グループを解除	그룹 전체 해제	Gruppe abwählen	Deseleccionar grupo	Tout décocher	Deseleziona gruppo	Limpar grupo
+opt.tb.edit_modes	Text / Column / Hex Mode	文本 / 列块 / 十六进制模式	テキスト / 矩形 / 16進モード	텍스트 / 열 / 16진 모드	Text / Spalten / Hex-Modus	Modo Texto / Columna / Hex	Mode Texte / Colonne / Hex	Modalità Testo / Colonna / Hex	Modo Texto / Coluna / Hex
+opt.tb.group.file	File	文件	ファイル	파일	Datei	Archivo	Fichier	File	Arquivo
+opt.tb.group.print	Print	打印	印刷	인쇄	Drucken	Imprimir	Imprimer	Stampa	Imprimir
+opt.tb.group.history	Undo / Redo	撤销 / 重做	元に戻す / やり直し	실행 취소 / 다시 실행	Rückgängig / Wiederholen	Deshacer / Rehacer	Annuler / Rétablir	Annulla / Ripristina	Desfazer / Refazer
+opt.tb.group.clipboard	Clipboard	剪贴板	クリップボード	클립보드	Zwischenablage	Portapapeles	Presse-papiers	Appunti	Área de transferência
+opt.tb.group.format	Indent & Comments	缩进与注释	インデントとコメント	들여쓰기 및 주석	Einzug & Kommentare	Sangría y comentarios	Retrait et commentaires	Rientro e commenti	Recuo e comentários
+opt.tb.group.search	Search & Go To	搜索与跳转	検索と移動	찾기 및 이동	Suchen & Gehe zu	Buscar e ir a	Recherche et aller à	Cerca e vai a	Localizar e ir para
+opt.tb.group.wrap	Word Wrap	换行模式	折り返し	줄 바꿈	Zeilenumbruch	Ajuste de línea	Retour à la ligne	A capo automatico	Quebra de linha
+opt.tb.group.mode	Edit Mode	编辑模式	編集モード	편집 모드	Bearbeitungsmodus	Modo de edición	Mode d'édition	Modalità di modifica	Modo de edição
+opt.tb.group.bookmarks	Bookmarks	书签	ブックマーク	책갈피	Lesezeichen	Marcadores	Signets	Segnalibri	Favoritos
+opt.tb.group.preview	Preview	预览	プレビュー	미리 보기	Vorschau	Vista previa	Aperçu	Anteprima	Visualizar
+opt.app_icon	Application icon:	应用程序图标：	アプリアイコン：	앱 아이콘:	App-Symbol:	Icono de aplicación:	Icône d'application :	Icona applicazione:	Ícone do aplicativo:
+opt.app_icon_stationery	Leather Notepad 3D (Default)	皮革记事本 3D（默认）	レザーノート 3D（既定）	가죽 노트 3D(기본값)	Ledernotizbuch 3D (Standard)	Libreta de cuero 3D (predet.)	Carnet cuir 3D (défaut)	Taccuino pelle 3D (predef.)	Caderno de couro 3D (padrão)
+opt.app_icon_mad_teeth	Classic Teeth 3D	经典咬牙 3D	クラシック歯 3D	클래식 이빨 3D	Klassische Zähne 3D	Dientes clásicos 3D	Dents classiques 3D	Denti classici 3D	Dentes clássicos 3D
+opt.app_icon_instrument	Aluminum Instrument 3D	铝合金仪表 3D	アルミ計器 3D	알루미늄 계기 3D	Alu-Instrument 3D	Instrumento aluminio 3D	Instrument alu 3D	Strumento alluminio 3D	Instrumento alumínio 3D
+opt.app_icon_classic	Classic Original	经典原版	クラシックオリジナル	클래식 원본	Klassisches Original	Original clásico	Original classique	Originale classico	Original clássico
 menuEditTheme	Edit Theme Colors…	编辑主题颜色…	テーマ色を編集…	테마 색상 편집…	Designfarben bearbeiten…	Editar colores del tema…	Modifier les couleurs du thème…	Modifica colori del tema…	Editar cores do tema…
 opt.theme_editor	Theme Editor	主题编辑器	テーマエディター	테마 편집기	Designeditor	Editor de temas	Éditeur de thèmes	Editor dei temi	Editor de temas
 theme.preset	Preset	预设	プリセット	프리셋	Vorlage	Preajuste	Préréglage	Preimpostazione	Predefinição

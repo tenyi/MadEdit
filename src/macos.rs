@@ -11,13 +11,13 @@ use std::sync::Mutex;
 use eframe::egui;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{MainThreadOnly, define_class, msg_send, sel};
+use objc2::{AnyThread, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationDidFinishLaunchingNotification,
-    NSApplicationWillFinishLaunchingNotification, NSColor, NSMenu, NSView,
+    NSApplicationWillFinishLaunchingNotification, NSColor, NSImage, NSMenu, NSView,
 };
 use objc2_foundation::{
-    MainThreadMarker, NSAppleEventDescriptor, NSAppleEventManager, NSNotification,
+    MainThreadMarker, NSAppleEventDescriptor, NSAppleEventManager, NSData, NSNotification,
     NSNotificationCenter, NSObject, NSObjectProtocol,
 };
 
@@ -257,6 +257,25 @@ fn paths_from_list(list: &NSAppleEventDescriptor) -> Vec<PathBuf> {
                 .map(|p| PathBuf::from(p.to_string()))
         })
         .collect()
+}
+
+/// Updates the running macOS Dock icon from encoded PNG bytes.
+/// Ignored outside the main thread or in test builds.
+pub fn set_app_icon(png_bytes: &[u8]) {
+    if cfg!(test) {
+        return;
+    }
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let data = NSData::with_bytes(png_bytes);
+    if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
+        let app = NSApplication::sharedApplication(mtm);
+        // SAFETY: Passing a freshly allocated NSImage on the main thread to update the Dock icon.
+        unsafe {
+            app.setApplicationIconImage(Some(&image));
+        }
+    }
 }
 
 #[cfg(test)]

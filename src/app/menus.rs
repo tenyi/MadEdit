@@ -1065,88 +1065,50 @@ impl App {
     }
 
     pub fn toolbar(&mut self, ui: &mut egui::Ui) {
+        let custom_items = self.appearance_value(|s| &s.toolbar_items).clone();
         let resp = ui
             .horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let wrap = self.settings.wrap_mode;
-                self.icon_group(
-                    ui,
-                    &[
-                        ("new", C::New, None),
-                        ("fileopen", C::Open, None),
-                        ("filesave", C::Save, None),
-                        ("saveall", C::SaveAll, None),
-                        ("fileclose", C::Close, None),
-                        ("closeall", C::CloseAll, None),
-                    ],
-                );
-                ui.separator();
-                self.icon_group(ui, &[("print", C::Print, None)]);
-                ui.separator();
-                self.icon_group(ui, &[("undo", C::Undo, None), ("redo", C::Redo, None)]);
-                ui.separator();
-                self.icon_group(
-                    ui,
-                    &[
-                        ("cut", C::Cut, None),
-                        ("copy", C::Copy, None),
-                        ("paste", C::Paste, None),
-                    ],
-                );
-                ui.separator();
-                self.icon_group(
-                    ui,
-                    &[
-                        ("indent", C::IncreaseIndent, None),
-                        ("unindent", C::DecreaseIndent, None),
-                        ("comment", C::Comment, None),
-                        ("uncomment", C::Uncomment, None),
-                    ],
-                );
-                ui.separator();
-                self.icon_group(
-                    ui,
-                    &[
-                        ("find", C::Find, None),
-                        ("findnext", C::FindNext, None),
-                        ("findprev", C::FindPrevious, None),
-                        ("replace", C::Replace, None),
-                        ("goposition", C::GoToLine, None),
-                    ],
-                );
-                ui.separator();
-                self.icon_group(
-                    ui,
-                    &[
-                        ("nowrap", C::NoWrap, Some(wrap == WrapMode::NoWrap)),
-                        (
-                            "wrapbywin",
-                            C::WrapByWindow,
-                            Some(wrap == WrapMode::ByWindow),
-                        ),
-                        (
-                            "wrapbycol",
-                            C::WrapByColumn,
-                            Some(wrap == WrapMode::ByColumn),
-                        ),
-                    ],
-                );
-                ui.separator();
-                self.edit_mode_group(ui);
-                ui.separator();
-                self.icon_group(
-                    ui,
-                    &[
-                        ("bookmark_toggle", C::ToggleBookmark, None),
-                        ("bookmark_next", C::NextBookmark, None),
-                        ("bookmark_prev", C::PreviousBookmark, None),
-                        ("bookmark_clear", C::ClearAllBookmarks, None),
-                    ],
-                );
-                ui.separator();
-                self.icon_group(ui, &[("preview", C::PreviewMarkdown, None)]);
+                let mut any_group_drawn = false;
+                for group in TOOLBAR_GROUPS {
+                    let mut active_cmds: Vec<(&str, C, Option<bool>)> = Vec::new();
+                    let mut show_edit_modes = false;
+                    for entry in group.items {
+                        if !toolbar_item_enabled(&custom_items, entry.id()) {
+                            continue;
+                        }
+                        match *entry {
+                            ToolbarEntry::Cmd { icon, cmd, .. } => {
+                                let selected = match cmd {
+                                    C::NoWrap => Some(wrap == WrapMode::NoWrap),
+                                    C::WrapByWindow => Some(wrap == WrapMode::ByWindow),
+                                    C::WrapByColumn => Some(wrap == WrapMode::ByColumn),
+                                    _ => None,
+                                };
+                                active_cmds.push((icon, cmd, selected));
+                            }
+                            ToolbarEntry::EditModes => show_edit_modes = true,
+                        }
+                    }
+                    if active_cmds.is_empty() && !show_edit_modes {
+                        continue;
+                    }
+                    if any_group_drawn {
+                        ui.separator();
+                    }
+                    if !active_cmds.is_empty() {
+                        self.icon_group(ui, &active_cmds);
+                    }
+                    if show_edit_modes {
+                        self.edit_mode_group(ui);
+                    }
+                    any_group_drawn = true;
+                }
                 if !self.quick_in_menubar {
-                    ui.separator();
+                    if any_group_drawn {
+                        ui.separator();
+                    }
                     self.quick_controls(ui, false);
                 }
             })
@@ -1157,6 +1119,16 @@ impl App {
             self.check(ui, C::ToggleToolbar, s.show_toolbar);
             self.check(ui, C::ToggleMenubar, s.show_menubar);
             self.check(ui, C::ToggleStatusbar, s.show_statusbar);
+            ui.separator();
+            if ui
+                .button(self.t("toolbar.customize", "自訂工具列…"))
+                .clicked()
+            {
+                let mut st = super::dialogs::OptionsState::default();
+                st.tab = super::dialogs::OPTIONS_TOOLBAR_TAB;
+                self.dialog = Some(super::dialogs::Dialog::Options(Box::new(st)));
+                ui.close();
+            }
         });
     }
 
@@ -1165,12 +1137,13 @@ impl App {
         let can_undo = self.doc().can_undo();
         let can_redo = self.doc().can_redo();
         let is_md = self.doc().is_markdown();
+        let icon_px = self.appearance_value(|s| &s.toolbar_icon_size).px();
         for &(icon, c, selected) in group {
             let Some((light, dark)) = self.icons.get(icon) else {
                 continue;
             };
             let tex = if ui.visuals().dark_mode { dark } else { light };
-            let img = egui::Image::new((tex.id(), egui::vec2(16.0, 16.0)));
+            let img = egui::Image::new((tex.id(), egui::vec2(icon_px, icon_px)));
             let mut btn = Button::image(img).frame_when_inactive(false);
             if let Some(sel) = selected {
                 btn = btn.selected(sel);
@@ -1203,6 +1176,7 @@ impl App {
     /// one is in use instead of three unrelated buttons.
     fn edit_mode_group(&mut self, ui: &mut egui::Ui) {
         let mode = self.doc().mode;
+        let icon_px = self.appearance_value(|s| &s.toolbar_icon_size).px();
         let choices = [
             (C::TextMode, EditMode::Text, "textmode"),
             (C::ColumnMode, EditMode::Column, "columnmode"),
@@ -1221,14 +1195,299 @@ impl App {
                 format!("{} ({sc})", self.cmd_text(c))
             };
             items.push(form::IconChoice {
-                image: egui::Image::new((tex.id(), egui::vec2(16.0, 16.0))),
+                image: egui::Image::new((tex.id(), egui::vec2(icon_px, icon_px))),
                 tip,
                 name: plain_label(&self.cmd_text(c)),
                 selected: mode == m,
             });
         }
-        if let Some(index) = form::icon_choices(ui, &items) {
+        if let Some(index) = form::icon_choices(ui, &items, icon_px) {
             self.pending.push(choices[index].0);
         }
+    }
+}
+
+/// One customizable entry in the toolbar.
+#[derive(Clone, Copy)]
+pub(super) enum ToolbarEntry {
+    Cmd {
+        id: &'static str,
+        icon: &'static str,
+        cmd: C,
+    },
+    /// Three-way Text / Column / Hex edit mode toggle strip.
+    EditModes,
+}
+
+impl ToolbarEntry {
+    pub(super) const fn id(self) -> &'static str {
+        match self {
+            Self::Cmd { id, .. } => id,
+            Self::EditModes => "edit_modes",
+        }
+    }
+
+    pub(super) const fn icon(self) -> &'static str {
+        match self {
+            Self::Cmd { icon, .. } => icon,
+            Self::EditModes => "textmode",
+        }
+    }
+}
+
+/// A logical group of toolbar entries; non-empty adjacent groups are separated by dividers.
+pub(super) struct ToolbarGroup {
+    pub(super) key: &'static str,
+    pub(super) fallback: &'static str,
+    pub(super) items: &'static [ToolbarEntry],
+}
+
+pub(super) const TOOLBAR_GROUPS: &[ToolbarGroup] = &[
+    ToolbarGroup {
+        key: "opt.tb.group.file",
+        fallback: "檔案",
+        items: &[
+            ToolbarEntry::Cmd {
+                id: "new",
+                icon: "new",
+                cmd: C::New,
+            },
+            ToolbarEntry::Cmd {
+                id: "fileopen",
+                icon: "fileopen",
+                cmd: C::Open,
+            },
+            ToolbarEntry::Cmd {
+                id: "filesave",
+                icon: "filesave",
+                cmd: C::Save,
+            },
+            ToolbarEntry::Cmd {
+                id: "saveall",
+                icon: "saveall",
+                cmd: C::SaveAll,
+            },
+            ToolbarEntry::Cmd {
+                id: "fileclose",
+                icon: "fileclose",
+                cmd: C::Close,
+            },
+            ToolbarEntry::Cmd {
+                id: "closeall",
+                icon: "closeall",
+                cmd: C::CloseAll,
+            },
+        ],
+    },
+    ToolbarGroup {
+        key: "opt.tb.group.print",
+        fallback: "列印",
+        items: &[ToolbarEntry::Cmd {
+            id: "print",
+            icon: "print",
+            cmd: C::Print,
+        }],
+    },
+    ToolbarGroup {
+        key: "opt.tb.group.history",
+        fallback: "復原／重做",
+        items: &[
+            ToolbarEntry::Cmd {
+                id: "undo",
+                icon: "undo",
+                cmd: C::Undo,
+            },
+            ToolbarEntry::Cmd {
+                id: "redo",
+                icon: "redo",
+                cmd: C::Redo,
+            },
+        ],
+    },
+    ToolbarGroup {
+        key: "opt.tb.group.clipboard",
+        fallback: "剪貼簿",
+        items: &[
+            ToolbarEntry::Cmd {
+                id: "cut",
+                icon: "cut",
+                cmd: C::Cut,
+            },
+            ToolbarEntry::Cmd {
+                id: "copy",
+                icon: "copy",
+                cmd: C::Copy,
+            },
+            ToolbarEntry::Cmd {
+                id: "paste",
+                icon: "paste",
+                cmd: C::Paste,
+            },
+        ],
+    },
+    ToolbarGroup {
+        key: "opt.tb.group.format",
+        fallback: "縮排與註解",
+        items: &[
+            ToolbarEntry::Cmd {
+                id: "indent",
+                icon: "indent",
+                cmd: C::IncreaseIndent,
+            },
+            ToolbarEntry::Cmd {
+                id: "unindent",
+                icon: "unindent",
+                cmd: C::DecreaseIndent,
+            },
+            ToolbarEntry::Cmd {
+                id: "comment",
+                icon: "comment",
+                cmd: C::Comment,
+            },
+            ToolbarEntry::Cmd {
+                id: "uncomment",
+                icon: "uncomment",
+                cmd: C::Uncomment,
+            },
+        ],
+    },
+    ToolbarGroup {
+        key: "opt.tb.group.search",
+        fallback: "搜尋與跳轉",
+        items: &[
+            ToolbarEntry::Cmd {
+                id: "find",
+                icon: "find",
+                cmd: C::Find,
+            },
+            ToolbarEntry::Cmd {
+                id: "findnext",
+                icon: "findnext",
+                cmd: C::FindNext,
+            },
+            ToolbarEntry::Cmd {
+                id: "findprev",
+                icon: "findprev",
+                cmd: C::FindPrevious,
+            },
+            ToolbarEntry::Cmd {
+                id: "replace",
+                icon: "replace",
+                cmd: C::Replace,
+            },
+            ToolbarEntry::Cmd {
+                id: "goposition",
+                icon: "goposition",
+                cmd: C::GoToLine,
+            },
+        ],
+    },
+    ToolbarGroup {
+        key: "opt.tb.group.wrap",
+        fallback: "換行模式",
+        items: &[
+            ToolbarEntry::Cmd {
+                id: "nowrap",
+                icon: "nowrap",
+                cmd: C::NoWrap,
+            },
+            ToolbarEntry::Cmd {
+                id: "wrapbywin",
+                icon: "wrapbywin",
+                cmd: C::WrapByWindow,
+            },
+            ToolbarEntry::Cmd {
+                id: "wrapbycol",
+                icon: "wrapbycol",
+                cmd: C::WrapByColumn,
+            },
+        ],
+    },
+    ToolbarGroup {
+        key: "opt.tb.group.mode",
+        fallback: "編輯模式",
+        items: &[ToolbarEntry::EditModes],
+    },
+    ToolbarGroup {
+        key: "opt.tb.group.bookmarks",
+        fallback: "書籤",
+        items: &[
+            ToolbarEntry::Cmd {
+                id: "bookmark_toggle",
+                icon: "bookmark_toggle",
+                cmd: C::ToggleBookmark,
+            },
+            ToolbarEntry::Cmd {
+                id: "bookmark_next",
+                icon: "bookmark_next",
+                cmd: C::NextBookmark,
+            },
+            ToolbarEntry::Cmd {
+                id: "bookmark_prev",
+                icon: "bookmark_prev",
+                cmd: C::PreviousBookmark,
+            },
+            ToolbarEntry::Cmd {
+                id: "bookmark_clear",
+                icon: "bookmark_clear",
+                cmd: C::ClearAllBookmarks,
+            },
+        ],
+    },
+    ToolbarGroup {
+        key: "opt.tb.group.preview",
+        fallback: "預覽",
+        items: &[ToolbarEntry::Cmd {
+            id: "preview",
+            icon: "preview",
+            cmd: C::PreviewMarkdown,
+        }],
+    },
+];
+
+/// Compact preset: the most frequently used actions so larger toolbar icons fit comfortably.
+const TOOLBAR_COMPACT_IDS: &[&str] = &[
+    "new",
+    "fileopen",
+    "filesave",
+    "undo",
+    "redo",
+    "cut",
+    "copy",
+    "paste",
+    "find",
+    "edit_modes",
+    "preview",
+];
+
+pub(super) fn toolbar_item_enabled(items: &Option<Vec<String>>, id: &str) -> bool {
+    match items {
+        None => true,
+        Some(list) => list.iter().any(|s| s == id),
+    }
+}
+
+pub(super) fn all_toolbar_ids() -> Vec<String> {
+    TOOLBAR_GROUPS
+        .iter()
+        .flat_map(|g| g.items.iter().map(|e| e.id().to_string()))
+        .collect()
+}
+
+pub(super) fn compact_toolbar_ids() -> Vec<String> {
+    TOOLBAR_COMPACT_IDS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
+pub(super) fn set_toolbar_item_enabled(items: &mut Option<Vec<String>>, id: &str, enabled: bool) {
+    let list = items.get_or_insert_with(all_toolbar_ids);
+    if enabled {
+        if !list.iter().any(|s| s == id) {
+            list.push(id.to_string());
+        }
+    } else {
+        list.retain(|s| s != id);
     }
 }
