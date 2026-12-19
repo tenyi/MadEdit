@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.6.15] - 2026-12-19
+
 ### Added
 
 - Options > General > Appearance now lets you choose between four toolbar icon sets — three new iOS 5-inspired 3D skeuomorphic sets (Classic Aqua 3D by default, Glossy Enamel 3D, and Brushed Aluminum 3D) plus the original Classic Pixel icons — and four application icon variants (Leather Notepad 3D by default, Classic Teeth 3D, Aluminum Instrument 3D, and Classic Original) that update the running window/taskbar icon, macOS Dock icon, and About dialog live.
@@ -661,7 +663,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - Initial project. The Slint version implemented encoding support, a custom-drawn editor, a large-file engine, rectangular selection, find and replace, syntax highlighting, go-to-line, line endings, bookmarks, external change monitoring and the classic UI.
 
-[Unreleased]: https://github.com/tenyi/MadEdit/compare/v0.6.14...HEAD
+[Unreleased]: https://github.com/tenyi/MadEdit/compare/v0.6.15...HEAD
+[0.6.15]: https://github.com/tenyi/MadEdit/compare/v0.6.14...v0.6.15
 [0.6.14]: https://github.com/tenyi/MadEdit/compare/v0.6.13...v0.6.14
 [0.6.13]: https://github.com/tenyi/MadEdit/compare/v0.6.12...v0.6.13
 [0.6.12]: https://github.com/tenyi/MadEdit/compare/v0.6.11...v0.6.12
