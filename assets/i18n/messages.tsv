@@ -880,6 +880,10 @@ pdf.rendering	Rendering…	渲染中…	レンダリング中…	렌더링 중�
 pdf.prev_page	Previous page	上一页	前のページ	이전 페이지	Vorige Seite	Página anterior	Page précédente	Pagina precedente	Página anterior
 pdf.next_page	Next page	下一页	次のページ	다음 페이지	Nächste Seite	Página siguiente	Page suivante	Pagina successiva	Próxima página
 pdf.page_label	Page {n} / {q}	页码 {n} / {q}	ページ {n} / {q}	페이지 {n} / {q}	Seite {n} / {q}	Página {n} / {q}	Page {n} / {q}	Pagina {n} / {q}	Página {n} / {q}
+pdf.zoom_in	Zoom in	放大	拡大	확대	Vergrößern	Ampliar	Agrandir	Ingrandisci	Ampliar
+pdf.zoom_out	Zoom out	缩小	縮小	축소	Verkleinern	Reducir	Réduire	Riduci	Reduzir
+pdf.zoom_reset	Reset zoom	重置缩放	ズームをリセット	확대/축소 초기화	Zoom zurücksetzen	Restablecer zoom	Réinitialiser le zoom	Reimposta zoom	Redefinir zoom
+pdf.zoom_label	Zoom {n}%	缩放 {n}%	ズーム {n}%	확대/축소 {n}%	Zoom {n}%	Zoom {n}%	Zoom {n}%	Zoom {n}%	Zoom {n}%
 xlsx.not_table	Spreadsheet preview only supports XLSX/XLSM/XLS files	表格预览仅支持 XLSX/XLSM/XLS 文件	表プレビューは XLSX/XLSM/XLS ファイルのみ対応	표 미리 보기는 XLSX/XLSM/XLS 파일만 지원	Tabellen-Vorschau nur für XLSX/XLSM/XLS-Dateien	La vista previa de hojas de cálculo solo admite archivos XLSX/XLSM/XLS	L'aperçu de tableur ne prend en charge que les fichiers XLSX/XLSM/XLS	L'anteprima dei fogli di calcolo supporta solo file XLSX/XLSM/XLS	A visualização de planilhas só suporta arquivos XLSX/XLSM/XLS
 xlsx.too_large	The file is larger than 64 MiB, which is too big for the spreadsheet preview	文件超过 64 MiB，表格预览不支持这么大的文件	ファイルが 64 MiB を超えるため、表プレビューでは扱えません	파일이 64 MiB를 초과하여 표 미리 보기로 열 수 없습니다	Die Datei ist größer als 64 MiB und für die Tabellen-Vorschau zu groß	El archivo supera los 64 MiB, demasiado grande para la vista previa de hojas de cálculo	Le fichier dépasse 64 Mio, trop volumineux pour l'aperçu de tableur	Il file supera 64 MiB, troppo grande per l'anteprima del foglio di calcolo	O arquivo excede 64 MiB, grande demais para a visualização de planilhas
 xlsx.sheet_range	Sheet index out of range	工作表索引超出范围	シートのインデックスが範囲外です	시트 인덱스가 범위를 벗어났습니다	Tabellenblatt-Index außerhalb des Bereichs	Índice de hoja fuera de rango	Index de feuille hors limites	Indice del foglio fuori intervallo	Índice de planilha fora do intervalo

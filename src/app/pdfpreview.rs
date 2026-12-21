@@ -15,6 +15,15 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use super::i18n::Lang;
 use super::pdfium::{self, PdfError, RENDER_WIDTH_PX, RenderedPage};
 
+/// Zoom changes are debounced: the texture is rescaled by the GPU immediately
+/// and the sharp re-render at the target width starts once the wheel settles.
+const ZOOM_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(250);
+/// Smallest/largest render widths (device px). The upper clamp also guards the
+/// texture against exceeding the adapter's `max_texture_side`.
+const MIN_RENDER_WIDTH: f32 = 240.0;
+/// Wheel zoom step per notch.
+const ZOOM_STEP: f32 = 1.25;
+
 /// Action returned by the preview panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PdfAction {
@@ -24,6 +33,23 @@ pub enum PdfAction {
 
 /// One render outcome (a page image, or a typed error translated at paint time).
 type Rendered = Result<RenderedPage, PdfError>;
+
+/// Device-pixel width for a zoom level, clamped into the safe range. The
+/// 0.9 factor keeps some headroom below the adapter's texture limit.
+pub(crate) fn target_width(zoom: f32, max_texture_side: u32) -> u32 {
+    // The 0.9 factor keeps headroom below the adapter's texture limit; the
+    // upper bound never drops below the floor so `clamp` stays valid even for
+    // an absurdly small adapter limit.
+    let hi = (max_texture_side.max(1) as f32 * 0.9).max(MIN_RENDER_WIDTH);
+    (RENDER_WIDTH_PX as f32 * zoom)
+        .clamp(MIN_RENDER_WIDTH, hi)
+        .round() as u32
+}
+
+/// Zoom percentage shown in the toolbar (100 % = the base render width).
+pub(crate) fn zoom_percent(zoom: f32) -> i32 {
+    (zoom * 100.0).round().max(1.0) as i32
+}
 
 pub struct PdfPreview {
     /// Dock position; shares the `Placement` set with the Markdown preview.
@@ -40,6 +66,14 @@ pub struct PdfPreview {
     /// In-flight render job (a live receiver means busy).
     rx: Option<Receiver<Rendered>>,
     error: Option<PdfError>,
+    /// Zoom factor relative to the base render width (1.0 = `RENDER_WIDTH_PX`).
+    zoom: f32,
+    /// Device width the cached texture was rendered at (0 = nothing cached).
+    rendered_width: u32,
+    /// When the zoom last changed; the debounced re-render waits for this to settle.
+    zoom_changed: Option<std::time::Instant>,
+    /// Adapter texture limit, remembered from the last `refresh`.
+    max_texture_side: u32,
     /// This panel's rect for the current frame (App pointer-event routing).
     pub rect: Rect,
 }
@@ -55,6 +89,10 @@ impl Default for PdfPreview {
             image_page: None,
             rx: None,
             error: None,
+            zoom: 1.0,
+            rendered_width: 0,
+            zoom_changed: None,
+            max_texture_side: 8192,
             rect: Rect::NOTHING,
         }
     }
@@ -86,6 +124,7 @@ impl PdfPreview {
         candidate_dirs: &[PathBuf],
         max_texture_side: u32,
     ) {
+        self.max_texture_side = max_texture_side;
         if self.rx.is_some() {
             return; // one render thread at a time
         }
@@ -97,8 +136,47 @@ impl PdfPreview {
             self.image_page = None;
             self.error = None;
         }
+        let width_stale = self.rendered_width != target_width(self.zoom, max_texture_side);
         if self.image_page != Some(self.page) && self.error.is_none() {
+            // Page navigation (or first show): render right away.
+            self.zoom_changed = None;
             self.spawn(ctx, path, candidate_dirs, max_texture_side);
+        } else if width_stale && self.error.is_none() {
+            // Zoomed but the sharp image is not there yet: wait for the wheel
+            // to settle (debounce), then re-render at the target width. The
+            // GPU keeps showing the rescaled texture meanwhile.
+            let settled = self
+                .zoom_changed
+                .is_none_or(|t| t.elapsed() >= ZOOM_DEBOUNCE);
+            if settled {
+                self.zoom_changed = None;
+                self.spawn(ctx, path, candidate_dirs, max_texture_side);
+            } else {
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// Applies one wheel notch / toolbar step of zoom. Pure state change: the
+    /// display rescale and the debounced re-render follow in the next frames.
+    pub(crate) fn zoom_step(&mut self, grow: bool) {
+        let z = if grow {
+            self.zoom * ZOOM_STEP
+        } else {
+            self.zoom / ZOOM_STEP
+        };
+        self.set_zoom(z);
+    }
+
+    /// Sets the zoom, clamped so the render width stays inside the safe range.
+    pub(crate) fn set_zoom(&mut self, zoom: f32) {
+        let min_zoom = MIN_RENDER_WIDTH / RENDER_WIDTH_PX as f32;
+        let max_zoom =
+            ((self.max_texture_side.max(1) as f32 * 0.9) / RENDER_WIDTH_PX as f32).max(min_zoom);
+        let clamped = zoom.clamp(min_zoom, max_zoom);
+        if (clamped - self.zoom).abs() > f32::EPSILON {
+            self.zoom = clamped;
+            self.zoom_changed = Some(std::time::Instant::now());
         }
     }
 
@@ -113,6 +191,7 @@ impl PdfPreview {
                         self.page_count = page.page_count;
                         self.page = page.page_index;
                         self.image_page = Some(page.page_index);
+                        self.rendered_width = page.width;
                         // Upload the pixels once here instead of every frame
                         // (≈8.7 MB at A4 / 1240 px). `load_texture` is enough:
                         // the old handle is dropped when replaced, so the Id
@@ -163,12 +242,12 @@ impl PdfPreview {
         let path = path.to_path_buf();
         let dirs = candidate_dirs.to_vec();
         let page = self.page;
+        let width = target_width(self.zoom, self.max_texture_side);
         let repaint = ctx.clone();
         let spawned = std::thread::Builder::new()
             .name("pdf-preview".into())
             .spawn(move || {
-                let result =
-                    pdfium::render_page(&path, page, RENDER_WIDTH_PX, &dirs, max_texture_side);
+                let result = pdfium::render_page(&path, page, width, &dirs, max_texture_side);
                 let _ = tx.send(result);
                 // Wake the UI on completion; results are harvested next frame
                 // (no timed polling).
@@ -303,11 +382,47 @@ impl PdfPreview {
                     if ui.button(close_label).clicked() {
                         close = true;
                     }
+                    // Zoom controls: Ctrl+wheel works too; plain wheel keeps
+                    // scrolling the page. The percent label doubles as reset.
+                    let zoom_out = crate::app::i18n::translate(lang, "pdf.zoom_out", "縮小");
+                    let zoom_in = crate::app::i18n::translate(lang, "pdf.zoom_in", "放大");
+                    let zoom_reset =
+                        crate::app::i18n::translate(lang, "pdf.zoom_reset", "重設縮放");
+                    let percent = zoom_percent(self.zoom);
+                    if ui.button("＋").on_hover_text(zoom_in).clicked() {
+                        self.zoom_step(true);
+                    }
+                    let zoom_label = crate::app::i18n::fill(
+                        crate::app::i18n::translate(lang, "pdf.zoom_label", "縮放 {n}%"),
+                        Some(percent as usize),
+                        None,
+                    );
+                    if ui
+                        .button(egui::RichText::new(zoom_label).monospace())
+                        .on_hover_text(zoom_reset)
+                        .clicked()
+                    {
+                        self.set_zoom(1.0);
+                    }
+                    if ui.button("－").on_hover_text(zoom_out).clicked() {
+                        self.zoom_step(false);
+                    }
                 });
             });
         });
         if close {
             return PdfAction::Close;
+        }
+        // Ctrl+wheel / trackpad pinch arrive as egui's `zoom_delta` (which does
+        // not scroll the page); a plain wheel keeps scrolling normally. One
+        // step per frame while the pointer rests on the preview. Applied before
+        // the texture is borrowed below, so the zoom takes effect this frame.
+        let over_preview = ui.rect_contains_pointer(self.rect);
+        let zoom_delta = ui
+            .ctx()
+            .input(|i| if over_preview { i.zoom_delta() } else { 1.0 });
+        if zoom_delta != 1.0 {
+            self.zoom_step(zoom_delta > 1.0);
         }
         let shown = self
             .tex
@@ -315,7 +430,11 @@ impl PdfPreview {
             .filter(|_| self.image_page == Some(self.page));
         match (shown, &self.error) {
             (Some(tex), _) => {
-                let size = egui::vec2(tex.size()[0] as f32, tex.size()[1] as f32);
+                // Display at the zoomed size immediately: the cached texture is
+                // GPU-rescaled until the debounced sharp re-render replaces it.
+                let scale = target_width(self.zoom, self.max_texture_side) as f32
+                    / self.rendered_width.max(1) as f32;
+                let size = egui::vec2(tex.size()[0] as f32 * scale, tex.size()[1] as f32 * scale);
                 egui::ScrollArea::vertical()
                     .id_salt("pdf-preview-scroll")
                     .auto_shrink([false, false])
@@ -395,5 +514,24 @@ mod tests {
         // Unknown count (0): treated as a single page, no going forward.
         assert_eq!(pager_enabled(0, 0, false), (false, false));
         assert_eq!(pager_enabled(0, 1, false), (false, false));
+    }
+
+    #[test]
+    fn target_width_clamps_zoom_into_safe_range() {
+        // 1.0 keeps the base render width; small zooms floor out at 240 px;
+        // huge zooms stay below the adapter texture limit.
+        assert_eq!(target_width(1.0, 8192), RENDER_WIDTH_PX);
+        assert_eq!(target_width(0.01, 8192), 240);
+        assert_eq!(target_width(100.0, 8192), 7373);
+        // A tiny adapter limit still yields a usable width.
+        assert_eq!(target_width(1.0, 256), 240);
+    }
+
+    #[test]
+    fn zoom_percent_rounds_to_positive_ints() {
+        assert_eq!(zoom_percent(1.0), 100);
+        assert_eq!(zoom_percent(1.25), 125);
+        assert_eq!(zoom_percent(0.25), 25);
+        assert_eq!(zoom_percent(0.001), 1);
     }
 }
