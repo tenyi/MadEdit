@@ -3,6 +3,8 @@
 //! winit 負責 NSApplication 的 delegate；這裡註冊開檔／結束 Apple Event 並改接
 //! 原生 Quit 選單，保留視窗與輸入法機制。所有事件交給 App 處理，結束前才有機會
 //! 詢問未儲存文件；啟動初期尚無 egui Context 時先排隊。
+//!
+//! `NativeMenu` builds the system menu bar from the shared menu model (`app::menus`).
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -14,12 +16,16 @@ use objc2::runtime::AnyObject;
 use objc2::{AnyThread, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationDidFinishLaunchingNotification,
-    NSApplicationWillFinishLaunchingNotification, NSColor, NSImage, NSMenu, NSView,
+    NSApplicationWillFinishLaunchingNotification, NSColor, NSControlStateValueOff,
+    NSControlStateValueOn, NSEventModifierFlags, NSImage, NSMenu, NSMenuItem, NSView,
 };
 use objc2_foundation::{
     MainThreadMarker, NSAppleEventDescriptor, NSAppleEventManager, NSData, NSNotification,
-    NSNotificationCenter, NSObject, NSObjectProtocol,
+    NSNotificationCenter, NSObject, NSObjectProtocol, NSString,
 };
+
+use crate::app::commands::C;
+use crate::app::menus::{MenuAction, MenuNode, SystemItem, flatten, same_shape};
 
 // Apple Event 四字元代碼：核心事件、開啟文件、直接參數。
 const CORE_EVENT: u32 = u32::from_be_bytes(*b"aevt");
@@ -73,12 +79,15 @@ struct OpenState {
     paths: Vec<PathBuf>,
     context: Option<egui::Context>,
     quit_requested: bool,
+    /// Tags of the native menu items clicked since the last frame.
+    menu_clicks: Vec<isize>,
 }
 
 static OPEN_STATE: Mutex<OpenState> = Mutex::new(OpenState {
     paths: Vec::new(),
     context: None,
     quit_requested: false,
+    menu_clicks: Vec::new(),
 });
 
 thread_local! {
@@ -99,6 +108,18 @@ define_class!(
         #[unsafe(method(requestQuit:))]
         fn request_quit_action(&self, _sender: Option<&AnyObject>) {
             request_quit();
+        }
+
+        // A native menu item: its tag is its position in the menu model.
+        #[unsafe(method(menuAction:))]
+        fn menu_action(&self, sender: Option<&NSMenuItem>) {
+            let Some(item) = sender else { return };
+            if let Ok(mut state) = OPEN_STATE.lock() {
+                state.menu_clicks.push(item.tag());
+                if let Some(ctx) = &state.context {
+                    ctx.request_repaint();
+                }
+            }
         }
 
         // Dock「結束」送出 Apple Event，與選單走相同的確認流程。
@@ -244,6 +265,215 @@ pub fn take_quit_requested() -> bool {
         .lock()
         .map(|mut state| std::mem::take(&mut state.quit_requested))
         .unwrap_or(false)
+}
+
+/// The application's main menu, built from the menu model.
+///
+/// Only the standard application-menu items have key equivalents (⌘, ⌘Q ⌘H ⌥⌘H). Every
+/// other shortcut stays with egui: an AppKit key equivalent would take keys such as ⌘C
+/// from the text fields of dialogs before egui sees them.
+pub struct NativeMenu {
+    model: Vec<MenuNode>,
+    /// The native item of each model node, in `flatten` order.
+    items: Vec<Retained<NSMenuItem>>,
+}
+
+impl NativeMenu {
+    /// Called on the main thread after `install`, whose handler receives the clicks; the
+    /// menu appears with the first `update`.
+    pub fn install() -> Option<Self> {
+        MainThreadMarker::new()?;
+        HANDLER.with(|slot| slot.borrow().is_some()).then_some(())?;
+        Some(Self {
+            model: Vec::new(),
+            items: Vec::new(),
+        })
+    }
+
+    /// Actions of the items clicked since the last call.
+    pub fn take_actions(&mut self) -> Vec<MenuAction> {
+        let tags = OPEN_STATE
+            .lock()
+            .map(|mut state| std::mem::take(&mut state.menu_clicks))
+            .unwrap_or_default();
+        let nodes = flatten(&self.model);
+        tags.into_iter()
+            .filter_map(|tag| match nodes.get(usize::try_from(tag).ok()?) {
+                Some(MenuNode::Item {
+                    action,
+                    enabled: true,
+                    ..
+                }) => Some(action.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Shows `model`: in place when only labels and states changed, otherwise by building
+    /// a new main menu.
+    pub fn update(&mut self, model: Vec<MenuNode>) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        if model == self.model {
+            return;
+        }
+        if !self.items.is_empty() && same_shape(&self.model, &model) {
+            for ((old, new), item) in flatten(&self.model)
+                .into_iter()
+                .zip(flatten(&model))
+                .zip(&self.items)
+            {
+                apply_state(old, new, item);
+            }
+        } else {
+            self.rebuild(mtm, &model);
+        }
+        self.model = model;
+    }
+
+    fn rebuild(&mut self, mtm: MainThreadMarker, model: &[MenuNode]) {
+        let Some(handler) = HANDLER.with(|slot| slot.borrow().clone()) else {
+            return;
+        };
+        let main = new_menu(mtm, "");
+        self.items.clear();
+        for (i, node) in model.iter().enumerate() {
+            // The first submenu is the application menu.
+            self.add_node(mtm, &handler, &main, node, i == 0);
+        }
+        NSApplication::sharedApplication(mtm).setMainMenu(Some(&main));
+    }
+
+    fn add_node(
+        &mut self,
+        mtm: MainThreadMarker,
+        handler: &OpenDocumentsHandler,
+        menu: &NSMenu,
+        node: &MenuNode,
+        app_menu: bool,
+    ) {
+        let tag = self.items.len() as isize;
+        let item = match node {
+            MenuNode::Separator => NSMenuItem::separatorItem(mtm),
+            MenuNode::Note(text) => {
+                let item = new_item(mtm, text, None, "");
+                item.setEnabled(false);
+                item
+            }
+            MenuNode::Sub { label, children } => {
+                let item = new_item(mtm, label, None, "");
+                let submenu = new_menu(mtm, label);
+                item.setSubmenu(Some(&submenu));
+                menu.addItem(&item);
+                // Pre-order: the submenu's own item comes before its children.
+                self.items.push(item);
+                for child in children {
+                    self.add_node(mtm, handler, &submenu, child, app_menu);
+                }
+                return;
+            }
+            MenuNode::Item {
+                label,
+                enabled,
+                checked,
+                action,
+                ..
+            } => {
+                let item = match action {
+                    MenuAction::System(SystemItem::Services) => {
+                        let item = new_item(mtm, label, None, "");
+                        let services = new_menu(mtm, label);
+                        item.setSubmenu(Some(&services));
+                        NSApplication::sharedApplication(mtm).setServicesMenu(Some(&services));
+                        item
+                    }
+                    // A nil target sends these to NSApplication.
+                    MenuAction::System(SystemItem::Hide) => {
+                        new_item(mtm, label, Some(sel!(hide:)), "h")
+                    }
+                    MenuAction::System(SystemItem::HideOthers) => {
+                        let item = new_item(mtm, label, Some(sel!(hideOtherApplications:)), "h");
+                        item.setKeyEquivalentModifierMask(
+                            NSEventModifierFlags::Option | NSEventModifierFlags::Command,
+                        );
+                        item
+                    }
+                    MenuAction::System(SystemItem::ShowAll) => {
+                        new_item(mtm, label, Some(sel!(unhideAllApplications:)), "")
+                    }
+                    _ => {
+                        let key = match action {
+                            MenuAction::Cmd(C::Options) if app_menu => ",",
+                            MenuAction::Cmd(C::Exit) if app_menu => "q",
+                            _ => "",
+                        };
+                        let item = new_item(mtm, label, Some(sel!(menuAction:)), key);
+                        // SAFETY: HANDLER keeps the target alive for the whole process, and
+                        // menuAction: takes the sending NSMenuItem.
+                        unsafe { item.setTarget(Some(handler)) };
+                        item.setTag(tag);
+                        item
+                    }
+                };
+                item.setEnabled(*enabled);
+                item.setState(if *checked == Some(true) {
+                    NSControlStateValueOn
+                } else {
+                    NSControlStateValueOff
+                });
+                item
+            }
+        };
+        menu.addItem(&item);
+        self.items.push(item);
+    }
+}
+
+fn new_menu(mtm: MainThreadMarker, title: &str) -> Retained<NSMenu> {
+    let menu = NSMenu::initWithTitle(mtm.alloc::<NSMenu>(), &NSString::from_str(title));
+    // Items are enabled from the model, not by AppKit's responder-chain validation.
+    menu.setAutoenablesItems(false);
+    menu
+}
+
+fn new_item(
+    mtm: MainThreadMarker,
+    title: &str,
+    action: Option<objc2::runtime::Sel>,
+    key: &str,
+) -> Retained<NSMenuItem> {
+    // SAFETY: every selector passed here is a valid action method of its target.
+    unsafe {
+        NSMenuItem::initWithTitle_action_keyEquivalent(
+            mtm.alloc::<NSMenuItem>(),
+            &NSString::from_str(title),
+            action,
+            &NSString::from_str(key),
+        )
+    }
+}
+
+/// Updates one native item from `old` to `new`, nodes of the same kind.
+fn apply_state(old: &MenuNode, new: &MenuNode, item: &NSMenuItem) {
+    if old.label() != new.label() {
+        let title = NSString::from_str(new.label());
+        item.setTitle(&title);
+        if let Some(submenu) = item.submenu() {
+            submenu.setTitle(&title);
+        }
+    }
+    if let MenuNode::Item {
+        enabled, checked, ..
+    } = new
+    {
+        item.setEnabled(*enabled);
+        item.setState(if *checked == Some(true) {
+            NSControlStateValueOn
+        } else {
+            NSControlStateValueOff
+        });
+    }
 }
 
 fn paths_from_list(list: &NSAppleEventDescriptor) -> Vec<PathBuf> {

@@ -20,6 +20,7 @@ Repository-wide instructions for coding agents. MadEdit is a Rust text, column/b
 | Startup, native open-file events, single instance | [`src/main.rs`](src/main.rs), [`src/macos.rs`](src/macos.rs), [`src/single_instance.rs`](src/single_instance.rs) |
 | App state, tabs, save/close/quit, settings persistence | [`src/app/mod.rs`](src/app/mod.rs) |
 | Commands, shortcuts, dispatch, menus and toolbar | [`commands.rs`](src/app/commands.rs), [`actions.rs`](src/app/actions.rs), [`menus.rs`](src/app/menus.rs) |
+| Native menu bars (macOS main menu, Linux D-Bus global menu) | [`macos.rs`](src/macos.rs) `NativeMenu`, [`linux_menu.rs`](src/linux_menu.rs); both draw the model from [`menus.rs`](src/app/menus.rs) |
 | Text view: shared state, layout, paint, input | [`src/app/view/`](src/app/view/); keep the `view::*` public API stable during internal refactors |
 | Code folding (self-contained module) | [`fold.rs`](src/core/fold.rs) (model/detection), [`foldmap.rs`](src/app/view/foldmap.rs) (display rows). Keep it out of paint/input beyond the gutter marker and the row-mapping delegations |
 | Hex view, find/replace, multi-file search | [`hexview.rs`](src/app/hexview.rs), [`find.rs`](src/app/find.rs), [`findfiles.rs`](src/app/findfiles.rs) |
@@ -95,6 +96,7 @@ The screenshot harness also accepts `MADEDIT_SHOT_CMDS=menuHexMode` and `MADEDIT
 
 ## UI conventions
 
+- Menus are one model (`menus::MenuNode`, built by the `*_menu` functions in `menus.rs`): the egui menu bar, the Windows title bar, the macOS main menu and the Linux global menu all draw it, and every click goes through `App::run_menu_action`. Add menu entries to the model, never to one backend. Native menus bind key equivalents only for the macOS application menu (⌘, ⌘Q ⌘H ⌥⌘H); other shortcuts stay with egui so dialog text fields keep ⌘C/⌘V. They are not installed in tests or screenshot runs.
 - Dispatch commands through `commands::C` and `App::run`; preserve command IDs persisted in settings/macros and keep the table grouped by menu for shortcut sections. Add View toggles to the appropriate submenu. Reuse the `menu`/`check_label` helpers for scrollable, aligned menus.
 - Build settings with `form::section`/`card`, switches and segmented controls. Use `form::icon_button` with a translated action name, including the item name when relevant; a tooltip or symbol alone is not an accessible name. Use unique interaction IDs (`ui.unique_id()` for transient sibling rows), not shared scope IDs.
 - Every dialog starts with `begin_dialog`; reuse `dialog_width`, `dialog_body`, `footer`, `primary_button` and `danger_button`. Keep footer actions reachable at small sizes. Fixed-height scroll areas need both minimum and maximum scrolled height; size separators inside horizontal rows to avoid growing auto-sized windows.

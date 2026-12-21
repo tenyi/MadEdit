@@ -185,6 +185,10 @@ menu.view	View (V)	查看(V)	表示(V)	보기(V)	Ansicht (V)	Ver (V)	Affichage (
 menu.macro	Macro (M)	宏(M)	マクロ(M)	매크로(M)	Makro (M)	Macro (M)	Macro (M)	Macro (M)	Macro (M)
 menu.tools	Tools (T)	工具(T)	ツール(T)	도구(T)	Extras (T)	Herramientas (T)	Outils (T)	Strumenti (T)	Ferramentas (T)
 menu.window	Window (W)	窗口(W)	ウィンドウ(W)	창(W)	Fenster (W)	Ventana (W)	Fenêtre (W)	Finestra (W)	Janela (W)
+mac.services	Services	服务	サービス	서비스	Dienste	Servicios	Services	Servizi	Serviços
+mac.hide	Hide MadEdit	隐藏 MadEdit	MadEdit を非表示	MadEdit 가리기	MadEdit ausblenden	Ocultar MadEdit	Masquer MadEdit	Nascondi MadEdit	Ocultar MadEdit
+mac.hide_others	Hide Others	隐藏其他	ほかを非表示	기타 가리기	Andere ausblenden	Ocultar otros	Masquer les autres	Nascondi altre	Ocultar outros
+mac.show_all	Show All	全部显示	すべてを表示	모두 보기	Alle einblenden	Mostrar todo	Tout afficher	Mostra tutte	Mostrar tudo
 menu.help	Help (H)	帮助(H)	ヘルプ(H)	도움말(H)	Hilfe (H)	Ayuda (H)	Aide (H)	Guida (H)	Ajuda (H)
 menu.recent	Recent Files	最近使用的文件	最近使ったファイル	최근 파일	Zuletzt verwendet	Archivos recientes	Fichiers récents	File recenti	Ficheiros recentes
 menu.none	(None)	（无）	（なし）	(없음)	(Keine)	(Ninguno)	(Aucun)	(Nessuno)	(Nenhum)

@@ -14492,3 +14492,126 @@ fn test_confirm_enter_triggers_safe_primary_and_not_destructive() {
     let _ = std::fs::remove_file(&p_close);
     let _ = std::fs::remove_file(&p_enc);
 }
+
+/// The node reached by following submenu labels from the top of a menu model.
+fn menu_node<'a>(nodes: &'a [super::menus::MenuNode], path: &[&str]) -> &'a super::menus::MenuNode {
+    use super::menus::MenuNode;
+    let (first, rest) = path.split_first().expect("empty menu path");
+    let node = nodes
+        .iter()
+        .find(|n| n.label() == *first)
+        .unwrap_or_else(|| panic!("no menu entry {first:?}"));
+    match (node, rest.is_empty()) {
+        (_, true) => node,
+        (MenuNode::Sub { children, .. }, false) => menu_node(children, rest),
+        _ => panic!("{first:?} is not a submenu"),
+    }
+}
+
+#[test]
+fn test_native_menu_model_mirrors_the_menu_bar_without_shortcuts() {
+    use super::menus::{MenuAction, MenuNode, flatten, same_shape};
+    let mut h = harness();
+    h.state_mut().settings.show_line_numbers = false;
+    let model = h.state().native_menu_model();
+    let titles: Vec<&str> = model.iter().map(|n| n.label()).collect();
+    let menus = [
+        "檔案", "編輯", "搜尋", "檢視", "巨集", "工具", "視窗", "說明",
+    ];
+    if cfg!(target_os = "macos") {
+        assert_eq!(titles[0], "MadEdit");
+        assert_eq!(&titles[1..], menus);
+        assert!(matches!(
+            menu_node(&model, &["MadEdit", "結束"]),
+            MenuNode::Item {
+                action: MenuAction::Cmd(C::Exit),
+                ..
+            }
+        ));
+    } else {
+        assert_eq!(titles, menus);
+    }
+    // Native menus cannot show egui shortcut text; their key equivalents are separate.
+    assert!(flatten(&model).iter().all(|n| match n {
+        MenuNode::Item { shortcut, .. } => shortcut.is_empty(),
+        _ => true,
+    }));
+    let line_numbers = &["檢視", "顯示", "顯示行號"];
+    assert!(matches!(
+        menu_node(&model, line_numbers),
+        MenuNode::Item {
+            checked: Some(false),
+            action: MenuAction::Cmd(C::DisplayLineNumber),
+            ..
+        }
+    ));
+
+    // A state change keeps the shape, so a native menu updates in place.
+    h.state_mut().settings.show_line_numbers = true;
+    let toggled = h.state().native_menu_model();
+    assert!(matches!(
+        menu_node(&toggled, line_numbers),
+        MenuNode::Item {
+            checked: Some(true),
+            ..
+        }
+    ));
+    assert!(same_shape(&model, &toggled));
+    assert_ne!(model, toggled);
+
+    // A new recent file adds an item: the native menu must be rebuilt.
+    h.state_mut().settings.recent_files = vec![std::path::PathBuf::from("/tmp/a_b.txt")];
+    let with_recent = h.state().native_menu_model();
+    assert!(!same_shape(&toggled, &with_recent));
+    assert!(matches!(
+        menu_node(&with_recent, &["檔案", "最近使用的檔案", "1 /tmp/a_b.txt"]),
+        MenuNode::Item { action: MenuAction::OpenRecent(p), checked: None, .. }
+            if p == std::path::Path::new("/tmp/a_b.txt")
+    ));
+}
+
+#[test]
+fn test_menu_actions_apply_the_chosen_value() {
+    use super::menus::MenuAction;
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.run_menu_action(&ctx, MenuAction::TabSize(7));
+    app.run_menu_action(&ctx, MenuAction::LineSpacing(135));
+    app.run_menu_action(&ctx, MenuAction::FontSize(19));
+    app.run_menu_action(&ctx, MenuAction::Syntax("Rust".into()));
+    let auto = app.settings.auto_check_updates;
+    app.run_menu_action(&ctx, MenuAction::AutoCheckUpdates);
+    app.run_menu_action(&ctx, MenuAction::Cmd(C::HexMode));
+    assert_eq!(app.settings.tab_size, 7);
+    assert_eq!(app.settings.line_spacing, 135);
+    assert_eq!(app.settings.font_size, 19.0);
+    assert_eq!(app.doc().syntax, "Rust");
+    assert_eq!(app.settings.auto_check_updates, !auto);
+    assert_eq!(app.pending, [C::HexMode]);
+}
+
+#[test]
+fn test_menu_bar_choice_and_toggle_items_run_from_egui_menus() {
+    let mut h = harness();
+    let auto = h.state().settings.auto_check_updates;
+    h.get_by_label("說明(H)").click();
+    h.run_steps(3);
+    let mark = if auto { "✔" } else { "　" };
+    h.get_by_label(&format!("{mark} 自動檢查更新（每日）"))
+        .click();
+    h.run_steps(3);
+    assert_eq!(h.state().settings.auto_check_updates, !auto);
+
+    h.get_by_label("檢視(V)").click();
+    h.run_steps(3);
+    h.get_by_label("　 排版").click();
+    h.run_steps(3);
+    let tab = h.state().settings.tab_size;
+    h.get_by_label(&format!("　 Tab 欄數：{tab}")).click();
+    h.run_steps(3);
+    let other = if tab == 7 { 6 } else { 7 };
+    h.get_by_label(&format!("　 {other}")).click();
+    h.run_steps(3);
+    assert_eq!(h.state().settings.tab_size, other);
+}
