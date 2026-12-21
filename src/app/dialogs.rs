@@ -3113,6 +3113,14 @@ impl App {
         };
         let kind = std::mem::discriminant(&confirm);
         let opened = self.shown_confirm != Some(kind);
+        if opened
+            && self.shown_confirm.is_none()
+            && let Some(focused) = ctx.memory(|m| m.focused())
+        {
+            // The confirmation takes the keyboard: typing and Enter must not stay in
+            // a focused input behind it, and `enter_pressed` requires no widget focus.
+            ctx.memory_mut(|m| m.surrender_focus(focused));
+        }
         let mut keep = true;
         let modal = egui::Modal::new(egui::Id::unique("confirm"));
         match &confirm {
@@ -3136,7 +3144,9 @@ impl App {
                     let body = self.t("confirm.proportional_body", "目前字型為比例字型，建議關閉等寬模式。等寬模式下，m、W 等較寬的字母會與相鄰的字重疊。");
                     confirm_body(ui, opened, self.t("confirm.proportional_title", "比例字型"), &[body]);
                     footer(ui, |ui| {
-                        if primary_button(ui, self.t("btn.fixed_off", "關閉等寬模式")).clicked() {
+                        if primary_button(ui, self.t("btn.fixed_off", "關閉等寬模式")).clicked()
+                            || enter_pressed(ui, opened)
+                        {
                             choice = Some(true);
                         }
                         if ui.button(self.t("btn.keep_fixed", "保持等寬模式")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
@@ -3180,7 +3190,9 @@ impl App {
                 modal.show(ctx, |ui| {
                     confirm_body(ui, opened, self.t("confirm.unsaved", "尚未儲存"), &[&ask]);
                     footer(ui, |ui| {
-                        if primary_button(ui, self.t("btn.save", "儲存")).clicked() {
+                        if primary_button(ui, self.t("btn.save", "儲存")).clicked()
+                            || enter_pressed(ui, opened)
+                        {
                             choice = Some(0);
                         }
                         if ui.button(self.t("btn.cancel", "取消")).clicked()
@@ -3224,14 +3236,6 @@ impl App {
                 // Closing while a script is running. The destructive action is
                 // never the Enter default: both Enter and Escape cancel. The
                 // script name was captured when the confirmation was raised.
-                // The dialog takes the keyboard: its Enter must not reach the
-                // script input row or the editor behind it.
-                if opened
-                    && self.shown_confirm.is_none()
-                    && let Some(focused) = ctx.memory(|m| m.focused())
-                {
-                    ctx.memory_mut(|m| m.surrender_focus(focused));
-                }
                 let text = self.tf(
                     "confirm.stop_script_text",
                     "腳本「{q}」仍在執行。關閉 MadEdit 時會先終止它，以及它啟動的所有子程序。",
@@ -3323,6 +3327,7 @@ impl App {
                     );
                     footer(ui, |ui| {
                         if primary_button(ui, self.t("btn.save_utf8", "改用 UTF-8 存檔")).clicked()
+                            || enter_pressed(ui, opened)
                         {
                             choice = Some(true);
                         }
@@ -3442,7 +3447,9 @@ impl App {
                         &[&body],
                     );
                     footer(ui, |ui| {
-                        if primary_button(ui, self.t("btn.create", "建立")).clicked() {
+                        if primary_button(ui, self.t("btn.create", "建立")).clicked()
+                            || enter_pressed(ui, opened)
+                        {
                             choice = Some(true);
                         }
                         if ui.button(self.t("btn.cancel", "取消")).clicked()
@@ -3481,6 +3488,7 @@ impl App {
                     );
                     footer(ui, |ui| {
                         if primary_button(ui, self.t("btn.compare_anyway", "仍要比較")).clicked()
+                            || enter_pressed(ui, opened)
                         {
                             choice = Some(true);
                         }

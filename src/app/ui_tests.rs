@@ -14360,3 +14360,135 @@ fn test_find_e2e_scope_click_while_window_closed_then_reopen_clears_the_range() 
     );
     assert!(h.state().tabs[h.state().active].view.find_scope.is_none());
 }
+
+#[test]
+fn test_confirm_create_new_enter_creates_file() {
+    let p = std::env::temp_dir().join(format!(
+        "madedit_ui_create_enter_{}.txt",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&p);
+    let mut h = Harness::builder()
+        .allow_missing_glyphs()
+        .with_size([1000.0, 700.0])
+        .build_eframe(|cc| App::with_settings(cc, vec![p.clone()], None, quiet_settings(), None));
+    h.state_mut().settings.ui_language = crate::core::settings::UiLanguage::ZhTw;
+    h.run_steps(3);
+    assert!(matches!(h.state().confirm, Some(Confirm::CreateNew { .. })));
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().confirm.is_none(), "Enter should confirm creation");
+    assert_eq!(
+        h.state().doc().path.as_deref(),
+        Some(p.as_path()),
+        "new tab should be bound to the requested path"
+    );
+    let _ = std::fs::remove_file(&p);
+}
+
+#[test]
+fn test_confirm_enter_triggers_safe_primary_and_not_destructive() {
+    let tmp = std::env::temp_dir();
+    let pid = std::process::id();
+
+    // 1. ProportionalFont: Enter turns off fixed-width mode.
+    let mut h = harness();
+    h.state_mut().settings.fixed_width = true;
+    h.state_mut().confirm = Some(Confirm::ProportionalFont);
+    h.run_steps(3);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().confirm.is_none());
+    assert!(
+        !h.state().settings.fixed_width,
+        "Enter should accept turning off fixed-width mode"
+    );
+
+    // 2. Focus behind a confirmation (e.g. Find bar) is surrendered so Enter still confirms.
+    let p_new = tmp.join(format!("madedit_ui_create_focus_{pid}.txt"));
+    let _ = std::fs::remove_file(&p_new);
+    h.state_mut().pending.push(C::Find);
+    h.run_steps(3);
+    h.state_mut().confirm = Some(Confirm::CreateNew {
+        path: p_new.clone(),
+    });
+    h.run_steps(3);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().confirm.is_none());
+    assert_eq!(h.state().doc().path.as_deref(), Some(p_new.as_path()));
+
+    // 3. Close: Enter saves a modified backed file and closes the tab.
+    let p_close = tmp.join(format!("madedit_ui_close_enter_{pid}.txt"));
+    std::fs::write(&p_close, "before").unwrap();
+    h.state_mut().open_path(&p_close);
+    h.run_steps(2);
+    h.state_mut().doc_mut().replace_all_text("after");
+    let id = h.state().doc().id;
+    h.state_mut().confirm = Some(Confirm::Close {
+        ids: vec![id],
+        exit: false,
+    });
+    h.run_steps(3);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().confirm.is_none());
+    assert_eq!(std::fs::read_to_string(&p_close).unwrap(), "after");
+    assert!(
+        h.state().index_of(id).is_none(),
+        "saved tab should be closed after Enter"
+    );
+
+    // 4. SaveUnmappable: Enter converts to UTF-8 and saves.
+    let p_enc = tmp.join(format!("madedit_ui_unmappable_enter_{pid}.txt"));
+    std::fs::write(&p_enc, "hello").unwrap();
+    h.state_mut().open_path(&p_enc);
+    h.run_steps(2);
+    h.state_mut().doc_mut().encoding = encoding_rs::BIG5;
+    h.state_mut().doc_mut().replace_all_text("hello 😀");
+    let id = h.state().doc().id;
+    h.state_mut().confirm = Some(Confirm::SaveUnmappable {
+        id,
+        path: Some(p_enc.clone()),
+        message: "unmappable".into(),
+    });
+    h.run_steps(3);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().confirm.is_none());
+    assert_eq!(h.state().doc().encoding, encoding_rs::UTF_8);
+    assert_eq!(std::fs::read_to_string(&p_enc).unwrap(), "hello 😀");
+
+    // 5. Destructive-only confirmations must never run on Enter.
+    let destructive = [
+        Confirm::SaveLossy {
+            id,
+            path: Some(p_enc.clone()),
+        },
+        Confirm::OverwriteExternal {
+            id,
+            path: Some(p_enc.clone()),
+        },
+        Confirm::ReloadModified { id },
+    ];
+    for confirm in destructive {
+        h.state_mut().confirm = Some(confirm);
+        h.run_steps(3);
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        assert!(
+            h.state().confirm.is_some(),
+            "Enter must not dismiss or execute a destructive confirmation"
+        );
+        h.key_press(Key::Escape);
+        h.run_steps(2);
+        assert!(
+            h.state().confirm.is_none(),
+            "Escape should cancel destructive confirmation"
+        );
+    }
+
+    let _ = std::fs::remove_file(&p_new);
+    let _ = std::fs::remove_file(&p_close);
+    let _ = std::fs::remove_file(&p_enc);
+}
