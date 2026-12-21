@@ -176,6 +176,7 @@ pub(crate) enum MenuNode {
     Separator,
 }
 
+#[cfg(any(target_os = "macos", test))]
 impl MenuNode {
     /// The node's own label; separators have none.
     pub(crate) fn label(&self) -> &str {
@@ -205,6 +206,7 @@ pub(crate) fn flatten(nodes: &[MenuNode]) -> Vec<&MenuNode> {
 
 /// Whether two models have the same tree of node kinds, so a native menu built for one can
 /// be updated in place (labels, enabled and check states) to show the other.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn same_shape(a: &[MenuNode], b: &[MenuNode]) -> bool {
     a.len() == b.len()
         && a.iter().zip(b).all(|pair| match pair {
@@ -222,6 +224,7 @@ pub(crate) fn same_shape(a: &[MenuNode], b: &[MenuNode]) -> bool {
         })
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn is_system(_action: &MenuAction) -> bool {
     #[cfg(target_os = "macos")]
     if let MenuAction::System(item) = _action {
