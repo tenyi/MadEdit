@@ -938,9 +938,113 @@ pub fn icon_choices(ui: &mut Ui, choices: &[IconChoice<'_>], icon_px: f32) -> Op
     picked
 }
 
-/// A page entry in a settings sidebar.
-pub fn nav_item(ui: &mut Ui, selected: bool, text: &str) -> Response {
-    list_row(ui, Role::Tab, selected, text, "")
+/// A vertically-gradient rounded rectangle painted as a single triangle-strip mesh.
+pub fn gradient_rounded_rect(
+    rect: egui::Rect,
+    radius: f32,
+    top: Color32,
+    bottom: Color32,
+) -> egui::Shape {
+    let h = rect.height().max(1e-3);
+    let r = radius
+        .min(rect.height() * 0.5)
+        .min(rect.width() * 0.5)
+        .max(0.0);
+    let mut ts: Vec<f32> = vec![0.0, 1.0];
+    if r > 0.0 {
+        const STEPS: usize = 6;
+        for i in 0..=STEPS {
+            let a = i as f32 / STEPS as f32 * r / h;
+            ts.push(a);
+            ts.push(1.0 - a);
+        }
+    }
+    ts.retain(|t| (0.0..=1.0).contains(t));
+    ts.sort_by(f32::total_cmp);
+    ts.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+
+    let mut mesh = egui::Mesh::default();
+    for (i, &t) in ts.iter().enumerate() {
+        let y = rect.top() + t * h;
+        let dy = (y - rect.top()).min(rect.bottom() - y);
+        let inset = if dy < r {
+            r - (r * r - (r - dy) * (r - dy)).max(0.0).sqrt()
+        } else {
+            0.0
+        };
+        let color = top.lerp_to_gamma(bottom, t);
+        mesh.colored_vertex(egui::pos2(rect.left() + inset, y), color);
+        mesh.colored_vertex(egui::pos2(rect.right() - inset, y), color);
+        if i > 0 {
+            let b = i as u32 * 2;
+            mesh.add_triangle(b - 2, b - 1, b);
+            mesh.add_triangle(b - 1, b + 1, b);
+        }
+    }
+    egui::Shape::mesh(mesh)
+}
+
+/// A page entry in a settings sidebar, with a leading 20x20 icon painted by `paint_icon`.
+pub fn nav_item_with_icon(
+    ui: &mut Ui,
+    selected: bool,
+    text: &str,
+    paint_icon: impl FnOnce(&egui::Painter, egui::Rect),
+) -> Response {
+    const ICON_SIDE: f32 = 20.0;
+    const LEFT_PAD: f32 = 8.0;
+    const ICON_GAP: f32 = 8.0;
+    const RIGHT_PAD: f32 = 8.0;
+
+    let height = (ui.text_style_height(&TextStyle::Body).max(ICON_SIDE) + 10.0).max(32.0);
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::Tab, ui.is_enabled(), selected, text));
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.visuals();
+        if selected {
+            ui.painter().rect_filled(rect, 6.0, ACCENT);
+        } else if response.hovered() {
+            ui.painter()
+                .rect_filled(rect, 6.0, visuals.widgets.hovered.weak_bg_fill);
+        }
+        let icon_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + LEFT_PAD, rect.center().y - ICON_SIDE * 0.5),
+            egui::Vec2::splat(ICON_SIDE),
+        );
+        paint_icon(ui.painter(), icon_rect);
+        if selected {
+            // Subtle white rim keeps cool-toned icons distinct against the accent selection fill.
+            ui.painter().rect_stroke(
+                icon_rect,
+                ICON_SIDE * 0.24,
+                egui::Stroke::new(1.0, Color32::from_white_alpha(72)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let color = if selected {
+            Color32::WHITE
+        } else {
+            visuals.widgets.inactive.fg_stroke.color
+        };
+        let text_left = icon_rect.right() + ICON_GAP;
+        let text_width = (rect.right() - RIGHT_PAD - text_left).max(0.0);
+        let galley = WidgetText::from(text).into_galley(
+            ui,
+            Some(TextWrapMode::Truncate),
+            text_width,
+            TextStyle::Body,
+        );
+        ui.painter().galley(
+            egui::pos2(text_left, rect.center().y - galley.size().y / 2.0),
+            galley,
+            color,
+        );
+        // Inset, as the list's scroll area would clip a ring drawn outside the row; white on
+        // the accent fill of the selected row.
+        focus_ring(ui, &response, rect.shrink(4.0), 3.0, color);
+    }
+    response
 }
 
 /// A full-width selectable row: `text` at the left, `detail` (such as a folder) dimmed at the
@@ -1222,6 +1326,26 @@ pub fn tab_strip_baseline(ui: &Ui, strip: egui::Rect, active: Option<egui::Rect>
 #[cfg(test)]
 mod tests {
     use super::bare;
+
+    #[test]
+    fn test_gradient_rounded_rect_builds_valid_mesh() {
+        use super::{Color32, egui};
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(20.0, 20.0));
+        let top = Color32::from_rgb(0x6C, 0xB4, 0xFF);
+        let bottom = Color32::from_rgb(0x1F, 0x6F, 0xEB);
+
+        for radius in [0.0, 4.8, 20.0] {
+            let shape = super::gradient_rounded_rect(rect, radius, top, bottom);
+            let egui::Shape::Mesh(mesh) = shape else {
+                panic!("expected a mesh shape");
+            };
+            assert!(mesh.vertices.len() >= 4);
+            assert_eq!(mesh.indices.len() % 3, 0);
+            assert!(!mesh.indices.is_empty());
+            assert_eq!(mesh.vertices.first().unwrap().color, top);
+            assert_eq!(mesh.vertices.last().unwrap().color, bottom);
+        }
+    }
 
     #[test]
     fn test_bare_drops_only_the_trailing_colon() {
