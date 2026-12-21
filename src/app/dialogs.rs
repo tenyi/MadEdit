@@ -290,6 +290,177 @@ pub enum Dialog {
     },
 }
 
+/// Paints a macOS Settings-style rounded gradient badge with a crisp vector glyph for each
+/// tab in the Options sidebar.
+fn paint_options_tab_icon(painter: &egui::Painter, rect: egui::Rect, tab: usize) {
+    use egui::{Align2, Color32, FontId, Stroke, pos2, vec2};
+
+    let w = rect.width();
+    let h = rect.height();
+    let c = rect.center();
+    let radius = w * 0.24;
+
+    let (top, bottom) = match tab {
+        0 => (
+            Color32::from_rgb(0x8E, 0x98, 0xA6),
+            Color32::from_rgb(0x52, 0x5B, 0x67),
+        ), // General: slate grey
+        1 => (
+            Color32::from_rgb(0x6C, 0xB4, 0xFF),
+            Color32::from_rgb(0x1F, 0x6F, 0xEB),
+        ), // Edit: sky blue
+        2 => (
+            Color32::from_rgb(0x57, 0xD1, 0x82),
+            Color32::from_rgb(0x1F, 0x9A, 0x4E),
+        ), // New Document: emerald green
+        3 => (
+            Color32::from_rgb(0x4E, 0xC5, 0xD4),
+            Color32::from_rgb(0x1D, 0x80, 0x96),
+        ), // Print: teal
+        4 => (
+            Color32::from_rgb(0x81, 0x8C, 0xF8),
+            Color32::from_rgb(0x4F, 0x46, 0xE5),
+        ), // Keys: indigo
+        5 => (
+            Color32::from_rgb(0xFB, 0x71, 0x85),
+            Color32::from_rgb(0xE1, 0x1D, 0x48),
+        ), // Spell Check: coral rose
+        6 => (
+            Color32::from_rgb(0xC9, 0x8B, 0xFF),
+            Color32::from_rgb(0x84, 0x3F, 0xE0),
+        ), // Theme Editor: violet
+        _ => (
+            Color32::from_rgb(0xFF, 0xB8, 0x5C),
+            Color32::from_rgb(0xD9, 0x77, 0x1E),
+        ), // Toolbar: warm amber
+    };
+
+    painter.add(form::gradient_rounded_rect(rect, radius, top, bottom));
+
+    let white = Color32::WHITE;
+    match tab {
+        0 => {
+            // Gear: ring + 8 teeth + center dot.
+            let ring_r = w * 0.21;
+            let stroke = Stroke::new((w * 0.09).max(1.2), white);
+            painter.circle_stroke(c, ring_r, stroke);
+            let tooth_stroke = Stroke::new((w * 0.095).max(1.3), white);
+            for i in 0..8 {
+                let angle = i as f32 * std::f32::consts::FRAC_PI_4;
+                let dir = vec2(angle.cos(), angle.sin());
+                painter.line_segment([c + dir * (w * 0.24), c + dir * (w * 0.34)], tooth_stroke);
+            }
+            painter.circle_filled(c, w * 0.07, white);
+        }
+        1 => {
+            // Slanted pencil: body quad + triangular tip.
+            let p = |x: f32, y: f32| pos2(rect.left() + w * x, rect.top() + h * y);
+            let body = vec![p(0.32, 0.56), p(0.66, 0.22), p(0.78, 0.34), p(0.44, 0.68)];
+            painter.add(egui::Shape::convex_polygon(body, white, Stroke::NONE));
+            let tip = vec![p(0.24, 0.76), p(0.30, 0.59), p(0.41, 0.70)];
+            painter.add(egui::Shape::convex_polygon(tip, white, Stroke::NONE));
+        }
+        2 => {
+            // Document page with a folded top-right corner and a plus sign inside.
+            let p = |x: f32, y: f32| pos2(rect.left() + w * x, rect.top() + h * y);
+            let stroke = Stroke::new((w * 0.075).max(1.1), white);
+            let outline = vec![
+                p(0.26, 0.18),
+                p(0.58, 0.18),
+                p(0.74, 0.34),
+                p(0.74, 0.82),
+                p(0.26, 0.82),
+            ];
+            painter.add(egui::Shape::closed_line(outline, stroke));
+            painter.line_segment([p(0.57, 0.19), p(0.57, 0.35)], stroke);
+            painter.line_segment([p(0.57, 0.35), p(0.73, 0.35)], stroke);
+            // Plus sign
+            painter.line_segment([p(0.39, 0.57), p(0.61, 0.57)], stroke);
+            painter.line_segment([p(0.50, 0.46), p(0.50, 0.68)], stroke);
+        }
+        3 => {
+            // Printer: top paper tray, main body, and bottom output sheet.
+            let r = |x0: f32, y0: f32, x1: f32, y1: f32| {
+                egui::Rect::from_min_max(
+                    pos2(rect.left() + w * x0, rect.top() + h * y0),
+                    pos2(rect.left() + w * x1, rect.top() + h * y1),
+                )
+            };
+            painter.rect_filled(r(0.32, 0.19, 0.68, 0.36), w * 0.04, white);
+            painter.rect_filled(r(0.19, 0.37, 0.81, 0.64), w * 0.09, white);
+            painter.rect_filled(r(0.32, 0.55, 0.68, 0.81), w * 0.04, white);
+            // Paper slot line & status dot
+            painter.rect_stroke(
+                r(0.32, 0.55, 0.68, 0.81),
+                w * 0.03,
+                Stroke::new((w * 0.05).max(0.8), bottom),
+                egui::StrokeKind::Inside,
+            );
+            painter.circle_filled(
+                pos2(rect.left() + w * 0.70, rect.top() + h * 0.47),
+                w * 0.045,
+                bottom,
+            );
+        }
+        4 => {
+            // Keycap with "Fn".
+            let cap = rect.shrink(w * 0.18);
+            painter.rect_filled(cap, w * 0.11, white);
+            painter.text(
+                cap.center(),
+                Align2::CENTER_CENTER,
+                "Fn",
+                FontId::proportional(h * 0.35),
+                bottom,
+            );
+        }
+        5 => {
+            // Spell check: "A" above a crisp vector checkmark.
+            painter.text(
+                pos2(c.x, rect.top() + h * 0.36),
+                Align2::CENTER_CENTER,
+                "A",
+                FontId::proportional(h * 0.46),
+                white,
+            );
+            let p = |x: f32, y: f32| pos2(rect.left() + w * x, rect.top() + h * y);
+            let stroke = Stroke::new((w * 0.095).max(1.3), white);
+            painter.line_segment([p(0.28, 0.70), p(0.44, 0.82)], stroke);
+            painter.line_segment([p(0.44, 0.82), p(0.74, 0.58)], stroke);
+        }
+        6 => {
+            // Theme Editor: three primary colour swatches with crisp white rims.
+            let dot_r = w * 0.16;
+            let d = w * 0.16;
+            for (offset, color) in [
+                (vec2(0.0, -d), Color32::from_rgb(0xFF, 0x5F, 0x57)),
+                (vec2(-d, d * 0.75), Color32::from_rgb(0x28, 0xC8, 0x40)),
+                (vec2(d, d * 0.75), Color32::from_rgb(0x3B, 0x8E, 0xFF)),
+            ] {
+                painter.circle(c + offset, dot_r, color, Stroke::new(1.0, white));
+            }
+        }
+        _ => {
+            // Toolbar: outer frame with a top strip of three tool buttons.
+            let frame = rect.shrink(w * 0.18);
+            let stroke = Stroke::new((w * 0.075).max(1.1), white);
+            painter.rect_stroke(frame, w * 0.09, stroke, egui::StrokeKind::Inside);
+            let bar_y = frame.top() + frame.height() * 0.38;
+            painter.hline(frame.x_range(), bar_y, stroke);
+            let btn_y = (frame.top() + bar_y) * 0.5;
+            let btn_size = vec2(w * 0.11, w * 0.09);
+            for frac in [0.24, 0.50, 0.76] {
+                let bx = frame.left() + frame.width() * frac;
+                painter.rect_filled(
+                    egui::Rect::from_center_size(pos2(bx, btn_y), btn_size),
+                    w * 0.02,
+                    white,
+                );
+            }
+        }
+    }
+}
+
 /// Fixed size of the Options dialog's sidebar and page area, so switching pages never resizes
 /// the window.
 const OPTIONS_SIZE: egui::Vec2 = egui::vec2(720.0, 440.0);
@@ -2583,14 +2754,19 @@ impl App {
         dialog_window(ctx, self.t("dlg.options", "選項")).open(open).resizable(false).show(ctx, |ui| {
             let size = fit_to_window(ui.ctx(), OPTIONS_SIZE, OPTIONS_CHROME_HEIGHT);
             begin_dialog(ui, size.x);
-            let nav_width = (size.x * 0.22).clamp(90.0, 150.0);
+            let nav_width = (size.x * 0.24).clamp(110.0, 172.0);
             ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(egui::vec2(nav_width, size.y), egui::Layout::top_down(egui::Align::LEFT), |ui| {
                     ui.set_min_size(egui::vec2(nav_width, size.y));
                     ui.spacing_mut().item_spacing.y = 2.0;
                     egui::ScrollArea::vertical().id_salt("options-nav").max_height(size.y).show(ui, |ui| {
                         for (i, name) in tabs.iter().enumerate() {
-                            if form::nav_item(ui, st.tab == i, name).clicked() && st.tab != i {
+                            if form::nav_item_with_icon(ui, st.tab == i, name, |painter, rect| {
+                                paint_options_tab_icon(painter, rect, i);
+                            })
+                            .clicked()
+                                && st.tab != i
+                            {
                                 st.tab = i;
                                 // A pending key capture would silently bind the next shortcut.
                                 st.capturing = None;
