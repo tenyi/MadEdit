@@ -1,12 +1,14 @@
 //! 選單列與工具列（結構對應原版 MadEdit 的 CommandTable）
 
+use std::path::PathBuf;
+
 use eframe::egui::{self, Button};
 
 use super::commands::{C, plain_label};
 use super::{App, form};
 use crate::core::encoding::{self, ALL_ENCODINGS, COMMON_ENCODINGS};
 use crate::core::model::{EditMode, NewLineFormat};
-use crate::core::settings::{Settings, ThemeChoice, UiLanguage, WrapMode};
+use crate::core::settings::{ThemeChoice, UiLanguage, WrapMode};
 use crate::core::syntax;
 
 /// Room the zoom / theme / quick-search controls need at the right of the menu bar
@@ -119,26 +121,837 @@ fn paint_theme_icon(
     }
 }
 
-impl App {
-    /// 一般命令項目
-    fn item(&mut self, ui: &mut egui::Ui, c: C) {
-        self.item_enabled(ui, c, true);
-    }
+/// What a menu item does. Commands go through `App::run`; the other actions carry the
+/// choice made in a list submenu (recent file, encoding, font, ...).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum MenuAction {
+    Cmd(C),
+    OpenRecent(PathBuf),
+    Encoding(&'static str),
+    Syntax(String),
+    FontFamily(String),
+    FontSize(u32),
+    TabSize(usize),
+    LineSpacing(u32),
+    Language(UiLanguage),
+    Theme(ThemeChoice),
+    CheckUpdates,
+    AutoCheckUpdates,
+    LoadMacro(PathBuf),
+    ActivatePage(usize),
+    /// macOS application-menu items that AppKit handles itself.
+    #[cfg(target_os = "macos")]
+    System(SystemItem),
+}
 
-    fn item_enabled(&mut self, ui: &mut egui::Ui, c: C, enabled: bool) {
-        let sc = self.shortcut_text(c, ui.ctx());
-        if ui
-            .add_enabled(
-                enabled,
-                Button::new(check_label(false, &self.cmd_text(c))).shortcut_text(sc),
-            )
-            .clicked()
-        {
-            self.pending.push(c);
-            ui.close();
+/// Standard macOS application-menu items.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SystemItem {
+    Services,
+    Hide,
+    HideOthers,
+    ShowAll,
+}
+
+/// One entry of the menu model. The egui menu bar and the native menus (macOS main menu,
+/// Linux D-Bus global menu) are all built from the same model.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum MenuNode {
+    Item {
+        label: String,
+        /// Shortcut text shown by the egui menus; native menus leave it empty.
+        shortcut: String,
+        enabled: bool,
+        /// `Some` for items with a check mark (checked or not).
+        checked: Option<bool>,
+        action: MenuAction,
+    },
+    Sub {
+        label: String,
+        children: Vec<MenuNode>,
+    },
+    /// Disabled explanatory text.
+    Note(String),
+    Separator,
+}
+
+impl MenuNode {
+    /// The node's own label; separators have none.
+    pub(crate) fn label(&self) -> &str {
+        match self {
+            MenuNode::Item { label, .. } | MenuNode::Sub { label, .. } | MenuNode::Note(label) => {
+                label
+            }
+            MenuNode::Separator => "",
         }
     }
+}
 
+/// All nodes in depth-first pre-order; native menus number their items by this position.
+pub(crate) fn flatten(nodes: &[MenuNode]) -> Vec<&MenuNode> {
+    fn walk<'a>(nodes: &'a [MenuNode], out: &mut Vec<&'a MenuNode>) {
+        for node in nodes {
+            out.push(node);
+            if let MenuNode::Sub { children, .. } = node {
+                walk(children, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(nodes, &mut out);
+    out
+}
+
+/// Whether two models have the same tree of node kinds, so a native menu built for one can
+/// be updated in place (labels, enabled and check states) to show the other.
+pub(crate) fn same_shape(a: &[MenuNode], b: &[MenuNode]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|pair| match pair {
+            (MenuNode::Sub { children: x, .. }, MenuNode::Sub { children: y, .. }) => {
+                same_shape(x, y)
+            }
+            (MenuNode::Item { action: x, .. }, MenuNode::Item { action: y, .. }) => {
+                // System items are built differently from ordinary ones.
+                is_system(x) == is_system(y)
+            }
+            (MenuNode::Note(_), MenuNode::Note(_)) | (MenuNode::Separator, MenuNode::Separator) => {
+                true
+            }
+            _ => false,
+        })
+}
+
+fn is_system(_action: &MenuAction) -> bool {
+    #[cfg(target_os = "macos")]
+    if let MenuAction::System(item) = _action {
+        return matches!(item, SystemItem::Services);
+    }
+    false
+}
+
+/// Collects the nodes of one menu.
+struct MenuBuilder<'a> {
+    app: &'a App,
+    /// Set when the egui menus draw the model, to show shortcut text.
+    ctx: Option<&'a egui::Context>,
+    out: Vec<MenuNode>,
+}
+
+impl<'a> MenuBuilder<'a> {
+    fn cmd(&mut self, c: C, enabled: bool, checked: Option<bool>) {
+        let shortcut = self
+            .ctx
+            .map(|ctx| self.app.shortcut_text(c, ctx))
+            .unwrap_or_default();
+        let label = self.app.cmd_text(c);
+        // Native menus have no "(X)" mnemonics.
+        let label = if self.ctx.is_some() {
+            label
+        } else {
+            native_label(&label)
+        };
+        self.out.push(MenuNode::Item {
+            label,
+            shortcut,
+            enabled,
+            checked,
+            action: MenuAction::Cmd(c),
+        });
+    }
+
+    fn item(&mut self, c: C) {
+        self.cmd(c, true, None);
+    }
+
+    fn item_enabled(&mut self, c: C, enabled: bool) {
+        self.cmd(c, enabled, None);
+    }
+
+    fn check(&mut self, c: C, checked: bool) {
+        self.cmd(c, true, Some(checked));
+    }
+
+    /// A non-command item; `checked` is `Some` for one choice of a list.
+    fn action(
+        &mut self,
+        label: impl Into<String>,
+        enabled: bool,
+        checked: Option<bool>,
+        action: MenuAction,
+    ) {
+        self.out.push(MenuNode::Item {
+            label: label.into(),
+            shortcut: String::new(),
+            enabled,
+            checked,
+            action,
+        });
+    }
+
+    fn choice(&mut self, label: impl Into<String>, checked: bool, action: MenuAction) {
+        self.action(label, true, Some(checked), action);
+    }
+
+    fn note(&mut self, text: impl Into<String>) {
+        self.out.push(MenuNode::Note(text.into()));
+    }
+
+    fn sep(&mut self) {
+        self.out.push(MenuNode::Separator);
+    }
+
+    fn sub(&mut self, label: impl Into<String>, add: impl FnOnce(&mut MenuBuilder<'a>)) {
+        let mut sub = MenuBuilder {
+            app: self.app,
+            ctx: self.ctx,
+            out: Vec::new(),
+        };
+        add(&mut sub);
+        self.out.push(MenuNode::Sub {
+            label: label.into(),
+            children: sub.out,
+        });
+    }
+}
+
+type BuildMenu = fn(&mut MenuBuilder);
+
+/// A command label without its "(X)" mnemonic, keeping a trailing ellipsis as "…".
+fn native_label(label: &str) -> String {
+    let base = plain_label(label);
+    let label = label.trim_end();
+    if label.ends_with("...") || label.ends_with('…') {
+        format!("{base}…")
+    } else {
+        base
+    }
+}
+
+/// Draws model nodes as egui menu entries and records the clicked item.
+fn draw_menu_nodes(ui: &mut egui::Ui, nodes: &[MenuNode], picked: &mut Option<MenuAction>) {
+    for node in nodes {
+        match node {
+            MenuNode::Separator => {
+                ui.separator();
+            }
+            MenuNode::Note(text) => {
+                ui.label(text.as_str());
+            }
+            MenuNode::Sub { label, children } => {
+                menu(ui, check_label(false, label), |ui| {
+                    draw_menu_nodes(ui, children, picked)
+                });
+            }
+            MenuNode::Item {
+                label,
+                shortcut,
+                enabled,
+                checked,
+                action,
+            } => {
+                // Commands and list choices keep the check-mark column; recent files and
+                // macros are plain buttons.
+                let command = matches!(action, MenuAction::Cmd(_));
+                let text = if command || checked.is_some() {
+                    check_label(checked.unwrap_or(false), label)
+                } else {
+                    label.clone()
+                };
+                let mut button = Button::new(text);
+                if command {
+                    button = button.shortcut_text(shortcut.as_str());
+                }
+                if ui.add_enabled(*enabled, button).clicked() {
+                    *picked = Some(action.clone());
+                    ui.close();
+                }
+            }
+        }
+    }
+}
+
+/// The macOS application menu.
+#[cfg(target_os = "macos")]
+fn app_menu(b: &mut MenuBuilder) {
+    let app = b.app;
+    b.item(C::About);
+    b.sep();
+    b.item(C::Options);
+    b.sep();
+    b.action(
+        app.t("mac.services", "服務"),
+        true,
+        None,
+        MenuAction::System(SystemItem::Services),
+    );
+    b.sep();
+    b.action(
+        app.t("mac.hide", "隱藏 MadEdit"),
+        true,
+        None,
+        MenuAction::System(SystemItem::Hide),
+    );
+    b.action(
+        app.t("mac.hide_others", "隱藏其他"),
+        true,
+        None,
+        MenuAction::System(SystemItem::HideOthers),
+    );
+    b.action(
+        app.t("mac.show_all", "顯示全部"),
+        true,
+        None,
+        MenuAction::System(SystemItem::ShowAll),
+    );
+    b.sep();
+    b.item(C::Exit);
+}
+
+fn file_menu(b: &mut MenuBuilder) {
+    let app = b.app;
+    b.item(C::New);
+    b.item(C::Open);
+    b.sep();
+    b.item(C::Save);
+    b.item(C::SaveAs);
+    b.item(C::SaveACopy);
+    b.item(C::SaveAll);
+    b.sep();
+    b.item_enabled(C::Reload, app.doc().path.is_some());
+    b.sep();
+    b.item(C::Close);
+    b.item(C::CloseAll);
+    b.item(C::CloseOthers);
+    b.item(C::CloseLeft);
+    b.item(C::CloseRight);
+    b.sep();
+    b.check(C::ToggleReadOnly, app.doc().read_only);
+    b.sep();
+    b.item(C::PageSetup);
+    b.item(C::PrintPreview);
+    b.item(C::Print);
+    b.sep();
+    b.sub(app.t("menu.recent", "最近使用的檔案"), |b| {
+        let recent = &app.settings.recent_files;
+        if recent.is_empty() {
+            b.note(app.t("menu.none", "（無）"));
+        }
+        for (i, p) in recent.iter().enumerate() {
+            let label = format!("{} {}", i + 1, crate::core::display_path(p));
+            b.action(label, true, None, MenuAction::OpenRecent(p.clone()));
+        }
+    });
+    b.item(C::RecentFilesList);
+    b.sep();
+    b.item(C::Exit);
+}
+
+fn edit_menu(b: &mut MenuBuilder) {
+    let app = b.app;
+    b.item_enabled(C::Undo, app.doc().can_undo());
+    b.item_enabled(C::Redo, app.doc().can_redo());
+    b.sep();
+    for c in [C::Cut, C::Copy, C::Paste, C::Delete] {
+        b.item(c);
+    }
+    b.sep();
+    for c in [
+        C::CutLine,
+        C::DeleteLine,
+        C::DuplicateLine,
+        C::MoveLinesUp,
+        C::MoveLinesDown,
+        C::JoinLines,
+        C::DeleteEmptyLines,
+        C::DeleteEmptyLinesWithSpaces,
+        C::TrimTrailingSpaces,
+        C::TrimLeadingSpaces,
+    ] {
+        b.item(c);
+    }
+    b.sep();
+    b.item(C::SelectAll);
+    b.check(C::StartEndSelecting, app.doc().selecting_mode);
+    b.sep();
+    b.item(C::InsertTabChar);
+    b.item(C::InsertDateTime);
+    b.sep();
+    b.sub(app.t("menu.bookmarks", "書籤"), |b| {
+        for c in [
+            C::BookmarkCopy,
+            C::BookmarkCut,
+            C::BookmarkDel,
+            C::BookmarkCopyUnmarked,
+            C::BookmarkCutUnmarked,
+            C::BookmarkDelUnmarked,
+            C::BookmarkReplace,
+        ] {
+            b.item(c);
+        }
+    });
+    b.sep();
+    b.sub(app.t("menu.advanced", "進階"), |b| {
+        let groups: [&[C]; 8] = [
+            &[
+                C::CopyAsHexString,
+                C::CopyAsHexStringWithSpace,
+                C::CopyRevertHex,
+            ],
+            &[C::IncreaseIndent, C::DecreaseIndent],
+            &[C::Comment, C::Uncomment],
+            &[C::WordWrapToNewLine, C::NewLineToWordWrap],
+            &[C::ToUpperCase, C::ToLowerCase, C::InvertCase, C::Capitalize],
+            &[
+                C::ToHalfWidth,
+                C::ToHalfWidthByOptions,
+                C::ToFullWidth,
+                C::ToFullWidthByOptions,
+            ],
+            &[C::TabToSpace, C::SpaceToTab],
+            &[C::InsertNumbers, C::ColumnAlignLeft, C::ColumnAlignRight],
+        ];
+        for (i, group) in groups.iter().enumerate() {
+            if i > 0 {
+                b.sep();
+            }
+            for &c in *group {
+                b.item(c);
+            }
+        }
+    });
+    b.sep();
+    b.sub(app.t("menu.sort", "排序"), |b| {
+        b.item(C::SortAscending);
+        b.item(C::SortDescending);
+        b.sep();
+        b.item(C::SortAscendingCase);
+        b.item(C::SortDescendingCase);
+        b.sep();
+        b.item(C::SortByOptions);
+        b.item(C::SortOptions);
+    });
+}
+
+fn search_menu(b: &mut MenuBuilder) {
+    let app = b.app;
+    b.item(C::Find);
+    b.item(C::FindNext);
+    b.item(C::FindPrevious);
+    b.item(C::QuickFind);
+    b.sep();
+    b.item(C::Replace);
+    b.sep();
+    b.item(C::FindInFiles);
+    b.check(C::ShowFindInFilesResults, app.fif.show_results);
+    b.check(C::CollapseAllResults, app.fif.collapsed);
+    b.sep();
+    b.item(C::GoToLine);
+    b.item(C::GoToPosition);
+    b.sep();
+    b.item(C::GoBack);
+    b.item(C::GoForward);
+    b.sep();
+    b.item(C::LeftBrace);
+    b.item(C::RightBrace);
+    b.sep();
+    b.item(C::ToggleBookmark);
+    b.item(C::NextBookmark);
+    b.item(C::PreviousBookmark);
+    b.item(C::ClearAllBookmarks);
+}
+
+/// The View menu is grouped so its top level stays short: edit modes, document type,
+/// editor appearance (font / layout / show submenus), preview, then window chrome.
+/// Toggles with well-known shortcuts (full screen, always on top) stay at the top level.
+fn view_menu(b: &mut MenuBuilder) {
+    let app = b.app;
+    let s = &app.settings;
+    edit_mode_items(b);
+    b.sep();
+    encoding_menu(b);
+    syntax_menu(b);
+    b.sep();
+    b.sub(app.t("menu.font", "字型"), font_menu);
+    b.sub(app.t("menu.layout", "排版"), layout_menu);
+    b.sub(app.t("menu.show", "顯示"), show_menu);
+    b.sep();
+    // 切換目前分頁的預覽（依副檔名分發到 Markdown／HTML／圖形預覽）
+    b.check(C::PreviewAuto, app.is_tab_preview_open(app.active));
+    b.sep();
+    b.sub(app.t("menu.fold", "代碼折疊"), |b| {
+        b.check(C::ToggleCodeFolding, s.code_folding);
+        b.sep();
+        b.item(C::FoldToggle);
+        b.item(C::FoldAll);
+        b.item(C::UnfoldAll);
+    });
+    // 檢視選單：立刻切換介面語言並寫入設定
+    let lang = app.ui_lang();
+    b.sub(app.t("menu.language", "介面語言"), |b| {
+        for choice in UiLanguage::ALL {
+            let label = super::i18n::language_choice_label(lang, choice);
+            b.choice(label, s.ui_language == choice, MenuAction::Language(choice));
+        }
+    });
+    // View > Theme: System / Light / Dark, applied and saved immediately.
+    let theme = *app.appearance_value(|s| &s.theme);
+    b.sub(app.t("menu.theme", "介面主題"), |b| {
+        for (choice, label) in app.theme_choices() {
+            b.choice(label, theme == choice, MenuAction::Theme(choice));
+        }
+        b.sep();
+        b.item(C::EditTheme);
+    });
+    b.sub(app.t("menu.toolbars", "工具列"), |b| {
+        b.check(C::ToggleToolbar, s.show_toolbar);
+        if !app.menubar_is_native() {
+            b.check(C::ToggleMenubar, s.show_menubar);
+        }
+        b.check(C::ToggleStatusbar, s.show_statusbar);
+    });
+    b.check(C::ToggleFileView, s.show_file_view);
+    // 運行輸出面板也能像文件視圖一樣手動顯示/隱藏；執行腳本時會自動打開。
+    b.check(C::ToggleScriptOutput, app.runner.show);
+    b.check(C::FullScreen, app.fullscreen);
+    b.check(C::AlwaysOnTop, s.always_on_top);
+    b.check(C::PostIt, app.post_it);
+}
+
+/// Text / Column / Hex mode; text and column are unavailable for hex-only (binary) files.
+fn edit_mode_items(b: &mut MenuBuilder) {
+    let mode = b.app.doc().mode;
+    let hex_only = b.app.doc().hex_only;
+    b.cmd(C::TextMode, !hex_only, Some(mode == EditMode::Text));
+    b.cmd(C::ColumnMode, !hex_only, Some(mode == EditMode::Column));
+    b.check(C::HexMode, mode == EditMode::Hex);
+}
+
+fn encoding_menu(b: &mut MenuBuilder) {
+    let app = b.app;
+    let enc_name = app.doc().encoding.name();
+    b.sub(
+        app.tf("menu.encoding", "編碼：{q}", None, Some(enc_name)),
+        |b| {
+            for &e in COMMON_ENCODINGS {
+                b.choice(e, e == enc_name, MenuAction::Encoding(e));
+            }
+            b.sep();
+            b.sub(app.t("menu.all_encodings", "所有編碼"), |b| {
+                for &e in ALL_ENCODINGS {
+                    b.choice(e, e == enc_name, MenuAction::Encoding(e));
+                }
+            });
+        },
+    );
+}
+
+fn syntax_menu(b: &mut MenuBuilder) {
+    let app = b.app;
+    let syn = &app.doc().syntax;
+    b.sub(
+        app.tf("menu.syntax", "語法類型：{q}", None, Some(syn)),
+        |b| {
+            for name in syntax::syntax_names() {
+                b.choice(name.clone(), name == *syn, MenuAction::Syntax(name));
+            }
+        },
+    );
+}
+
+/// View > Font: family, size, zoom and fixed-width mode.
+fn font_menu(b: &mut MenuBuilder) {
+    let app = b.app;
+    let s = &app.settings;
+    let fam = if s.font_family.is_empty() {
+        &app.fonts.editor_family
+    } else {
+        &s.font_family
+    };
+    b.sub(
+        app.tf("menu.font_name", "字型名稱：{q}", None, Some(fam)),
+        |b| {
+            type Group = (&'static str, fn(char) -> bool);
+            let groups: [Group; 7] = [
+                ("[@]", |c| c == '@'),
+                ("[ABCDE]", |c| ('A'..='E').contains(&c)),
+                ("[FGHIJ]", |c| ('F'..='J').contains(&c)),
+                ("[KLMNO]", |c| ('K'..='O').contains(&c)),
+                ("[PQRST]", |c| ('P'..='T').contains(&c)),
+                ("[UVWXYZ]", |c| ('U'..='Z').contains(&c)),
+                (app.t("menu.other", "[其他]"), |c| {
+                    !c.is_ascii_alphabetic() && c != '@'
+                }),
+            ];
+            for (label, pred) in groups {
+                b.sub(label, |b| {
+                    for f in &app.fonts.families {
+                        let first = f.chars().next().unwrap_or(' ').to_ascii_uppercase();
+                        if pred(first) {
+                            b.choice(f.clone(), f == fam, MenuAction::FontFamily(f.clone()));
+                        }
+                    }
+                });
+            }
+        },
+    );
+    let size_label = app.tf(
+        "menu.font_size",
+        "字型大小：{q}",
+        None,
+        Some(&s.font_size.to_string()),
+    );
+    b.sub(size_label, |b| {
+        for n in 1..=72u32 {
+            b.choice(
+                n.to_string(),
+                s.font_size as u32 == n,
+                MenuAction::FontSize(n),
+            );
+        }
+    });
+    b.item(C::SetFont);
+    b.sep();
+    b.item(C::ZoomIn);
+    b.item(C::ZoomOut);
+    b.sep();
+    b.check(C::FixedWidthMode, s.fixed_width);
+}
+
+/// View > Layout: word wrap, tab width, line spacing and text direction.
+fn layout_menu(b: &mut MenuBuilder) {
+    let app = b.app;
+    let s = &app.settings;
+    b.check(C::NoWrap, s.wrap_mode == WrapMode::NoWrap);
+    b.check(C::WrapByWindow, s.wrap_mode == WrapMode::ByWindow);
+    b.check(C::WrapByColumn, s.wrap_mode == WrapMode::ByColumn);
+    b.sep();
+    let tab_label = app.tf(
+        "menu.tab_width",
+        "Tab 欄數：{q}",
+        None,
+        Some(&s.tab_size.to_string()),
+    );
+    b.sub(tab_label, |b| {
+        for n in 1..=16 {
+            b.choice(n.to_string(), s.tab_size == n, MenuAction::TabSize(n));
+        }
+    });
+    let spacing_label = app.tf(
+        "menu.line_spacing",
+        "行距：{q}%",
+        None,
+        Some(&s.line_spacing.to_string()),
+    );
+    b.sub(spacing_label, |b| {
+        for n in (100..=250).step_by(5) {
+            b.choice(
+                format!("{n}%"),
+                s.line_spacing == n,
+                MenuAction::LineSpacing(n),
+            );
+        }
+    });
+    b.sep();
+    b.check(C::RightToLeft, s.right_to_left);
+    b.check(C::TypewriterMode, s.typewriter_mode);
+}
+
+/// View > Show: gutter and guides, invisible characters, highlights and spell check.
+fn show_menu(b: &mut MenuBuilder) {
+    let s = &b.app.settings;
+    b.check(C::DisplayLineNumber, s.show_line_numbers);
+    b.check(C::DisplayBookmark, s.show_bookmarks);
+    b.check(C::Display80ColHint, s.show_col_hint);
+    b.check(C::ShowRuler, s.show_ruler);
+    b.sep();
+    b.check(C::ShowEndOfLine, s.show_eol);
+    b.check(C::ShowTabChar, s.show_tab);
+    b.check(C::ShowSpaceChar, s.show_space);
+    b.check(C::ShowAllChar, s.show_eol && s.show_tab && s.show_space);
+    b.sep();
+    b.check(C::MarkActiveLine, s.mark_active_line);
+    b.check(C::MarkBracePair, s.mark_brace_pair);
+    b.check(C::SpellCheck, s.spell_check);
+}
+
+fn macro_menu(b: &mut MenuBuilder) {
+    let app = b.app;
+    let rec = app.macros.recording;
+    let has = !app.macros.steps.is_empty();
+    b.item(C::RunTempMacro);
+    b.item(C::LoadMacro);
+    b.sep();
+    b.item_enabled(C::StartRecMacro, !rec);
+    b.item_enabled(C::StopRecMacro, rec);
+    b.item_enabled(C::PlayRecMacro, !rec && has);
+    b.item_enabled(C::SaveRecMacro, !rec && has);
+    b.sep();
+    b.sub(app.t("menu.local_macros", "本機巨集清單"), |b| {
+        b.item(C::EditMacroFile);
+        b.sep();
+        let list = super::macros::list_macros();
+        if list.is_empty() {
+            b.note(app.t("menu.no_macros", "（尚無已儲存的巨集）"));
+        }
+        for p in list {
+            let name = p
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            b.action(name, true, None, MenuAction::LoadMacro(p));
+        }
+    });
+}
+
+fn tools_menu(b: &mut MenuBuilder) {
+    let app = b.app;
+    b.item(C::Options);
+    b.sep();
+    b.item(C::RunScript);
+    b.sep();
+    b.item(C::CompareFiles);
+    b.item(C::CompareBinary);
+    b.sep();
+    b.item(C::FileAssociation);
+    b.item(C::SourceFormatter);
+    b.item(C::PurgeHistories);
+    b.sep();
+    let can_bom = encoding::supports_bom(app.doc().encoding);
+    let bom_state = if app.doc().has_bom {
+        app.t("menu.bom_yes", "有")
+    } else {
+        app.t("menu.bom_no", "無")
+    };
+    b.sub(
+        app.tf("menu.bom", "Unicode BOM：{q}", None, Some(bom_state)),
+        |b| {
+            b.item_enabled(C::ToggleBOM, can_bom);
+        },
+    );
+    b.sep();
+    let nl = app.doc().newline;
+    let nl_name = match nl {
+        NewLineFormat::Dos => "CRLF",
+        NewLineFormat::Unix => "LF",
+        NewLineFormat::Mac => "CR",
+    };
+    b.sub(
+        app.tf(
+            "menu.newline",
+            "換行字元（檔案格式）：{q}",
+            None,
+            Some(nl_name),
+        ),
+        |b| {
+            b.check(C::ConvertToDOS, nl == NewLineFormat::Dos);
+            b.check(C::ConvertToMac, nl == NewLineFormat::Mac);
+            b.check(C::ConvertToUNIX, nl == NewLineFormat::Unix);
+        },
+    );
+    b.sub(
+        app.tf(
+            "menu.newline_enter",
+            "按 Enter 插入的換行字元：{q}",
+            None,
+            Some(nl_name),
+        ),
+        |b| {
+            b.note(app.t(
+                "menu.newline_same",
+                "本程式整份文件使用同一種換行字元，此設定與上方的檔案格式相同。",
+            ));
+            b.check(C::InsertDOS, nl == NewLineFormat::Dos);
+            b.check(C::InsertMac, nl == NewLineFormat::Mac);
+            b.check(C::InsertUNIX, nl == NewLineFormat::Unix);
+        },
+    );
+    b.sep();
+    b.item(C::ConvertEncoding);
+    b.sep();
+    b.sub(app.t("menu.chinese", "簡繁轉換"), |b| {
+        b.check(C::ChineseSafeMode, app.chinese_safe);
+        b.sep();
+        for c in [
+            C::Simp2TradChinese,
+            C::Trad2SimpChinese,
+            C::Kanji2TradChinese,
+            C::Kanji2SimpChinese,
+            C::Chinese2Kanji,
+        ] {
+            b.item(c);
+        }
+        b.sep();
+        for c in [
+            C::Simp2TradClipboard,
+            C::Trad2SimpClipboard,
+            C::Kanji2TradClipboard,
+            C::Kanji2SimpClipboard,
+            C::Chinese2KanjiClipboard,
+        ] {
+            b.item(c);
+        }
+    });
+    b.sep();
+    b.sub(app.t("menu.convert", "文字轉換／格式化"), |b| {
+        b.item(C::Markdown2Html);
+        b.item(C::Html2PlainText);
+        b.sep();
+        b.item(C::AstyleFormat);
+        b.item(C::XmlFormat);
+        b.item(C::JsonFormat);
+        b.item(C::DprintFormat);
+    });
+    b.sep();
+    b.item(C::WordCount);
+}
+
+fn window_menu(b: &mut MenuBuilder) {
+    let app = b.app;
+    b.item(C::ToggleWindow);
+    b.item(C::PreviousWindow);
+    b.item(C::NextWindow);
+    b.item(C::WindowList);
+    b.sep();
+    for (i, (index, preview)) in app.tab_pages().into_iter().enumerate() {
+        let doc = &app.tabs[index].doc;
+        let suffix = if preview {
+            format!(" — {}", app.t("md.title", "Markdown 預覽"))
+        } else {
+            String::new()
+        };
+        let name = format!(
+            "{} {}{}{}",
+            i + 1,
+            doc.display_name(),
+            if doc.is_modified() { " *" } else { "" },
+            suffix
+        );
+        let current = index == app.active && preview == app.is_preview_tab();
+        b.choice(name, current, MenuAction::ActivatePage(i));
+    }
+}
+
+fn help_menu(b: &mut MenuBuilder) {
+    let app = b.app;
+    b.item(C::KeyboardShortcuts);
+    b.sep();
+    let busy = app.updates.busy();
+    b.action(
+        app.t("updates.check", "檢查更新"),
+        !busy,
+        None,
+        MenuAction::CheckUpdates,
+    );
+    b.choice(
+        app.t("updates.auto", "自動檢查更新（每日）"),
+        app.settings.auto_check_updates,
+        MenuAction::AutoCheckUpdates,
+    );
+    b.item(C::About);
+}
+
+impl App {
     /// 可勾選的命令項目
     fn check(&mut self, ui: &mut egui::Ui, c: C, checked: bool) {
         let sc = self.shortcut_text(c, ui.ctx());
@@ -168,51 +981,152 @@ impl App {
         });
     }
 
+    /// The eight top-level menus with their builders.
+    fn top_menus(&self) -> [(&'static str, BuildMenu); 8] {
+        [
+            (self.t("menu.file", "檔案(F)"), file_menu),
+            (self.t("menu.edit", "編輯(E)"), edit_menu),
+            (self.t("menu.search", "搜尋(S)"), search_menu),
+            (self.t("menu.view", "檢視(V)"), view_menu),
+            (self.t("menu.macro", "巨集(M)"), macro_menu),
+            (self.t("menu.tools", "工具(T)"), tools_menu),
+            (self.t("menu.window", "視窗(W)"), window_menu),
+            (self.t("menu.help", "說明(H)"), help_menu),
+        ]
+    }
+
+    fn menu_nodes(&self, ctx: Option<&egui::Context>, build: BuildMenu) -> Vec<MenuNode> {
+        let mut builder = MenuBuilder {
+            app: self,
+            ctx,
+            out: Vec::new(),
+        };
+        build(&mut builder);
+        builder.out
+    }
+
     /// 八個下拉選單本体（不含容器與右側快捷控制項），供原生選單列與 Windows 自繪標題欄共用。
+    /// A menu's model is built only while it is open.
     pub fn menus(&mut self, ui: &mut egui::Ui) {
-        menu(ui, self.t("menu.file", "檔案(F)"), |ui| {
-            self.file_menu(ui)
+        let mut picked = None;
+        for (title, build) in self.top_menus() {
+            menu(ui, title, |ui| {
+                let nodes = self.menu_nodes(Some(ui.ctx()), build);
+                draw_menu_nodes(ui, &nodes, &mut picked);
+            });
+        }
+        if let Some(action) = picked {
+            self.run_menu_action(ui.ctx(), action);
+        }
+    }
+
+    /// The whole menu model for a native menu bar, without shortcut text; on macOS the
+    /// application menu comes first.
+    #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+    pub(crate) fn native_menu_model(&self) -> Vec<MenuNode> {
+        let mut out = Vec::new();
+        #[cfg(target_os = "macos")]
+        out.push(MenuNode::Sub {
+            label: "MadEdit".to_string(),
+            children: self.menu_nodes(None, app_menu),
         });
-        menu(ui, self.t("menu.edit", "編輯(E)"), |ui| {
-            self.edit_menu(ui)
-        });
-        menu(ui, self.t("menu.search", "搜尋(S)"), |ui| {
-            self.search_menu(ui)
-        });
-        menu(ui, self.t("menu.view", "檢視(V)"), |ui| {
-            self.view_menu(ui)
-        });
-        menu(ui, self.t("menu.macro", "巨集(M)"), |ui| {
-            self.macro_menu(ui)
-        });
-        menu(ui, self.t("menu.tools", "工具(T)"), |ui| {
-            self.tools_menu(ui)
-        });
-        menu(ui, self.t("menu.window", "視窗(W)"), |ui| {
-            self.window_menu(ui)
-        });
-        menu(ui, self.t("menu.help", "說明(H)"), |ui| {
-            self.item(ui, C::KeyboardShortcuts);
-            ui.separator();
-            if ui
-                .add_enabled(
-                    !self.updates.busy(),
-                    Button::new(self.t("updates.check", "檢查更新")),
-                )
-                .clicked()
-            {
-                self.start_update_check(ui.ctx(), true);
-                ui.close();
+        for (title, build) in self.top_menus() {
+            out.push(MenuNode::Sub {
+                label: plain_label(title),
+                children: self.menu_nodes(None, build),
+            });
+        }
+        out
+    }
+
+    /// Whether the system menu bar replaces the in-window one (macOS).
+    pub(super) fn menubar_is_native(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.native_menu.is_some();
+        #[cfg(not(target_os = "macos"))]
+        false
+    }
+
+    /// Runs a menu item chosen in the egui or the native menus.
+    pub(crate) fn run_menu_action(&mut self, ctx: &egui::Context, action: MenuAction) {
+        match action {
+            MenuAction::Cmd(c) => self.pending.push(c),
+            MenuAction::OpenRecent(path) => {
+                self.open_path(&path);
             }
-            let label = self.t("updates.auto", "自動檢查更新（每日）");
-            if ui
-                .checkbox(&mut self.settings.auto_check_updates, label)
-                .changed()
-            {
+            MenuAction::Encoding(name) => self.reinterpret(name),
+            MenuAction::Syntax(name) => {
+                let doc = self.doc_mut();
+                doc.syntax = name;
+                doc.syntax_cache.clear();
+            }
+            MenuAction::FontFamily(family) => {
+                self.settings.font_family = family;
                 self.save_settings();
             }
-            self.item(ui, C::About);
-        });
+            MenuAction::FontSize(n) => {
+                self.settings.font_size = n as f32;
+                self.save_settings();
+            }
+            MenuAction::TabSize(n) => {
+                self.settings.tab_size = n;
+                self.save_settings();
+            }
+            MenuAction::LineSpacing(n) => {
+                self.settings.line_spacing = n;
+                self.save_settings();
+            }
+            MenuAction::Language(choice) => {
+                self.settings.ui_language = choice;
+                let _ = self.settings.save();
+            }
+            MenuAction::Theme(choice) => self.set_theme(ctx, choice),
+            MenuAction::CheckUpdates => self.start_update_check(ctx, true),
+            MenuAction::AutoCheckUpdates => {
+                self.settings.auto_check_updates = !self.settings.auto_check_updates;
+                self.save_settings();
+            }
+            MenuAction::LoadMacro(path) => self.load_macro_file(&path),
+            MenuAction::ActivatePage(page) => self.activate_page(page),
+            #[cfg(target_os = "macos")]
+            MenuAction::System(_) => {}
+        }
+    }
+
+    /// Runs the items chosen in the native menu since the last frame, before the frame's
+    /// pending commands.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(super) fn poll_native_menu(&mut self, ctx: &egui::Context, _frame: &eframe::Frame) {
+        let Some(native) = self.native_menu.as_mut() else {
+            return;
+        };
+        #[cfg(target_os = "linux")]
+        native.register_window(_frame);
+        for action in native.take_actions() {
+            self.run_menu_action(ctx, action);
+        }
+    }
+
+    /// Keeps the native menu in step with the app state, at the end of a frame. The model is
+    /// rebuilt at most every `NATIVE_MENU_REFRESH` seconds; a skipped refresh schedules a
+    /// repaint, so the last change still reaches the native menu.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(super) fn refresh_native_menu(&mut self, ctx: &egui::Context) {
+        const NATIVE_MENU_REFRESH: f64 = 0.5;
+        if self.native_menu.is_none() {
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        let wait = self.native_menu_synced + NATIVE_MENU_REFRESH - now;
+        if wait > 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+            return;
+        }
+        self.native_menu_synced = now;
+        let model = self.native_menu_model();
+        if let Some(native) = self.native_menu.as_mut() {
+            native.update(model);
+        }
     }
 
     /// Font zoom, theme switch and quick search. `rtl` is set inside a right-to-left layout,
@@ -298,199 +1212,6 @@ impl App {
         }
     }
 
-    fn file_menu(&mut self, ui: &mut egui::Ui) {
-        let has_path = self.doc().path.is_some();
-        self.item(ui, C::New);
-        self.item(ui, C::Open);
-        ui.separator();
-        self.item(ui, C::Save);
-        self.item(ui, C::SaveAs);
-        self.item(ui, C::SaveACopy);
-        self.item(ui, C::SaveAll);
-        ui.separator();
-        self.item_enabled(ui, C::Reload, has_path);
-        ui.separator();
-        self.item(ui, C::Close);
-        self.item(ui, C::CloseAll);
-        self.item(ui, C::CloseOthers);
-        self.item(ui, C::CloseLeft);
-        self.item(ui, C::CloseRight);
-        ui.separator();
-        let ro = self.doc().read_only;
-        self.check(ui, C::ToggleReadOnly, ro);
-        ui.separator();
-        self.item(ui, C::PageSetup);
-        self.item(ui, C::PrintPreview);
-        self.item(ui, C::Print);
-        ui.separator();
-        menu(
-            ui,
-            check_label(false, self.t("menu.recent", "最近使用的檔案")),
-            |ui| {
-                let recent = self.settings.recent_files.clone();
-                if recent.is_empty() {
-                    ui.label(self.t("menu.none", "（無）"));
-                }
-                for (i, p) in recent.iter().enumerate() {
-                    if ui
-                        .button(format!("{} {}", i + 1, crate::core::display_path(p)))
-                        .clicked()
-                    {
-                        self.open_path(p);
-                        ui.close();
-                    }
-                }
-            },
-        );
-        self.item(ui, C::RecentFilesList);
-        ui.separator();
-        self.item(ui, C::Exit);
-    }
-
-    fn edit_menu(&mut self, ui: &mut egui::Ui) {
-        let can_undo = self.doc().can_undo();
-        let can_redo = self.doc().can_redo();
-        self.item_enabled(ui, C::Undo, can_undo);
-        self.item_enabled(ui, C::Redo, can_redo);
-        ui.separator();
-        self.item(ui, C::Cut);
-        self.item(ui, C::Copy);
-        self.item(ui, C::Paste);
-        self.item(ui, C::Delete);
-        ui.separator();
-        self.item(ui, C::CutLine);
-        self.item(ui, C::DeleteLine);
-        self.item(ui, C::DuplicateLine);
-        self.item(ui, C::MoveLinesUp);
-        self.item(ui, C::MoveLinesDown);
-        self.item(ui, C::JoinLines);
-        self.item(ui, C::DeleteEmptyLines);
-        self.item(ui, C::DeleteEmptyLinesWithSpaces);
-        self.item(ui, C::TrimTrailingSpaces);
-        self.item(ui, C::TrimLeadingSpaces);
-        ui.separator();
-        self.item(ui, C::SelectAll);
-        let sel_mode = self.doc().selecting_mode;
-        self.check(ui, C::StartEndSelecting, sel_mode);
-        ui.separator();
-        self.item(ui, C::InsertTabChar);
-        self.item(ui, C::InsertDateTime);
-        ui.separator();
-        menu(
-            ui,
-            check_label(false, self.t("menu.bookmarks", "書籤")),
-            |ui| {
-                for c in [
-                    C::BookmarkCopy,
-                    C::BookmarkCut,
-                    C::BookmarkDel,
-                    C::BookmarkCopyUnmarked,
-                    C::BookmarkCutUnmarked,
-                    C::BookmarkDelUnmarked,
-                    C::BookmarkReplace,
-                ] {
-                    self.item(ui, c);
-                }
-            },
-        );
-        ui.separator();
-        menu(
-            ui,
-            check_label(false, self.t("menu.advanced", "進階")),
-            |ui| {
-                self.item(ui, C::CopyAsHexString);
-                self.item(ui, C::CopyAsHexStringWithSpace);
-                self.item(ui, C::CopyRevertHex);
-                ui.separator();
-                self.item(ui, C::IncreaseIndent);
-                self.item(ui, C::DecreaseIndent);
-                ui.separator();
-                self.item(ui, C::Comment);
-                self.item(ui, C::Uncomment);
-                ui.separator();
-                self.item(ui, C::WordWrapToNewLine);
-                self.item(ui, C::NewLineToWordWrap);
-                ui.separator();
-                self.item(ui, C::ToUpperCase);
-                self.item(ui, C::ToLowerCase);
-                self.item(ui, C::InvertCase);
-                self.item(ui, C::Capitalize);
-                ui.separator();
-                self.item(ui, C::ToHalfWidth);
-                self.item(ui, C::ToHalfWidthByOptions);
-                self.item(ui, C::ToFullWidth);
-                self.item(ui, C::ToFullWidthByOptions);
-                ui.separator();
-                self.item(ui, C::TabToSpace);
-                self.item(ui, C::SpaceToTab);
-                ui.separator();
-                self.item(ui, C::InsertNumbers);
-                self.item(ui, C::ColumnAlignLeft);
-                self.item(ui, C::ColumnAlignRight);
-            },
-        );
-        ui.separator();
-        menu(ui, check_label(false, self.t("menu.sort", "排序")), |ui| {
-            self.item(ui, C::SortAscending);
-            self.item(ui, C::SortDescending);
-            ui.separator();
-            self.item(ui, C::SortAscendingCase);
-            self.item(ui, C::SortDescendingCase);
-            ui.separator();
-            self.item(ui, C::SortByOptions);
-            self.item(ui, C::SortOptions);
-        });
-    }
-
-    fn search_menu(&mut self, ui: &mut egui::Ui) {
-        self.item(ui, C::Find);
-        self.item(ui, C::FindNext);
-        self.item(ui, C::FindPrevious);
-        self.item(ui, C::QuickFind);
-        ui.separator();
-        self.item(ui, C::Replace);
-        ui.separator();
-        self.item(ui, C::FindInFiles);
-        let shown = self.fif.show_results;
-        self.check(ui, C::ShowFindInFilesResults, shown);
-        let collapsed = self.fif.collapsed;
-        self.check(ui, C::CollapseAllResults, collapsed);
-        ui.separator();
-        self.item(ui, C::GoToLine);
-        self.item(ui, C::GoToPosition);
-        ui.separator();
-        self.item(ui, C::GoBack);
-        self.item(ui, C::GoForward);
-        ui.separator();
-        self.item(ui, C::LeftBrace);
-        self.item(ui, C::RightBrace);
-        ui.separator();
-        self.item(ui, C::ToggleBookmark);
-        self.item(ui, C::NextBookmark);
-        self.item(ui, C::PreviousBookmark);
-        self.item(ui, C::ClearAllBookmarks);
-    }
-
-    /// 檢視選單最上方：立刻切換介面語言並寫入設定
-    fn language_menu(&mut self, ui: &mut egui::Ui) {
-        let current = self.settings.ui_language;
-        let lang = self.ui_lang();
-        menu(
-            ui,
-            check_label(false, self.t("menu.language", "介面語言")),
-            |ui| {
-                for choice in UiLanguage::ALL {
-                    let label = super::i18n::language_choice_label(lang, choice);
-                    if ui.button(check_label(current == choice, label)).clicked() {
-                        self.settings.ui_language = choice;
-                        let _ = self.settings.save();
-                        ui.close();
-                    }
-                }
-            },
-        );
-    }
-
     /// Theme choices with their translated labels for the View menu.
     fn theme_choices(&self) -> [(ThemeChoice, &'static str); 3] {
         [
@@ -547,486 +1268,6 @@ impl App {
         }
         if resp.on_hover_text(tip).clicked() {
             self.toggle_theme(ui.ctx());
-        }
-    }
-
-    /// View > Theme: System / Light / Dark, applied and saved immediately.
-    fn theme_menu(&mut self, ui: &mut egui::Ui) {
-        let current = *self.appearance_value(|s| &s.theme);
-        let choices = self.theme_choices();
-        menu(
-            ui,
-            check_label(false, self.t("menu.theme", "介面主題")),
-            |ui| {
-                for (choice, label) in choices {
-                    if ui.button(check_label(current == choice, label)).clicked() {
-                        self.set_theme(ui.ctx(), choice);
-                        ui.close();
-                    }
-                }
-                ui.separator();
-                self.item(ui, C::EditTheme);
-            },
-        );
-    }
-
-    /// The View menu is grouped so its top level stays short: edit modes, document type,
-    /// editor appearance (font / layout / show submenus), preview, then window chrome.
-    /// Toggles with well-known shortcuts (full screen, always on top) stay at the top level.
-    fn view_menu(&mut self, ui: &mut egui::Ui) {
-        let s = self.settings.clone();
-        self.edit_mode_items(ui);
-        ui.separator();
-        self.encoding_menu(ui);
-        self.syntax_menu(ui);
-        ui.separator();
-        menu(ui, check_label(false, self.t("menu.font", "字型")), |ui| {
-            self.font_menu(ui, &s)
-        });
-        menu(
-            ui,
-            check_label(false, self.t("menu.layout", "排版")),
-            |ui| self.layout_menu(ui, &s),
-        );
-        menu(ui, check_label(false, self.t("menu.show", "顯示")), |ui| {
-            self.show_menu(ui, &s)
-        });
-        ui.separator();
-        // 切換目前分頁的預覽（依副檔名分發到 Markdown／HTML／圖形預覽）
-        self.check(ui, C::PreviewAuto, self.is_tab_preview_open(self.active));
-        ui.separator();
-        menu(
-            ui,
-            check_label(false, self.t("menu.fold", "代碼折疊")),
-            |ui| {
-                self.check(ui, C::ToggleCodeFolding, s.code_folding);
-                ui.separator();
-                self.item(ui, C::FoldToggle);
-                self.item(ui, C::FoldAll);
-                self.item(ui, C::UnfoldAll);
-            },
-        );
-        self.language_menu(ui);
-        self.theme_menu(ui);
-        menu(
-            ui,
-            check_label(false, self.t("menu.toolbars", "工具列")),
-            |ui| {
-                self.check(ui, C::ToggleToolbar, s.show_toolbar);
-                self.check(ui, C::ToggleMenubar, s.show_menubar);
-                self.check(ui, C::ToggleStatusbar, s.show_statusbar);
-            },
-        );
-        self.check(ui, C::ToggleFileView, s.show_file_view);
-        // 運行輸出面板也能像文件視圖一樣手動顯示/隱藏；執行腳本時會自動打開。
-        let script_output_shown = self.runner.show;
-        self.check(ui, C::ToggleScriptOutput, script_output_shown);
-        self.check(ui, C::FullScreen, self.fullscreen);
-        self.check(ui, C::AlwaysOnTop, s.always_on_top);
-        self.check(ui, C::PostIt, self.post_it);
-    }
-
-    /// Text / Column / Hex mode; text and column are unavailable for hex-only (binary) files.
-    fn edit_mode_items(&mut self, ui: &mut egui::Ui) {
-        let mode = self.doc().mode;
-        let hex_only = self.doc().hex_only;
-        for (c, m) in [
-            (C::TextMode, EditMode::Text),
-            (C::ColumnMode, EditMode::Column),
-        ] {
-            let sc = self.shortcut_text(c, ui.ctx());
-            if ui
-                .add_enabled(
-                    !hex_only,
-                    Button::new(check_label(mode == m, &self.cmd_text(c))).shortcut_text(sc),
-                )
-                .clicked()
-            {
-                self.pending.push(c);
-                ui.close();
-            }
-        }
-        self.check(ui, C::HexMode, mode == EditMode::Hex);
-    }
-
-    fn encoding_menu(&mut self, ui: &mut egui::Ui) {
-        let enc_name = self.doc().encoding.name().to_string();
-        menu(
-            ui,
-            check_label(
-                false,
-                &self.tf("menu.encoding", "編碼：{q}", None, Some(&enc_name)),
-            ),
-            |ui| {
-                let mut chosen = None;
-                for &e in COMMON_ENCODINGS {
-                    if ui.button(check_label(e == enc_name, e)).clicked() {
-                        chosen = Some(e);
-                    }
-                }
-                ui.separator();
-                menu(
-                    ui,
-                    check_label(false, self.t("menu.all_encodings", "所有編碼")),
-                    |ui| {
-                        for &e in ALL_ENCODINGS {
-                            if ui.button(check_label(e == enc_name, e)).clicked() {
-                                chosen = Some(e);
-                            }
-                        }
-                    },
-                );
-                if let Some(e) = chosen {
-                    ui.close();
-                    self.reinterpret(e);
-                }
-            },
-        );
-    }
-
-    fn syntax_menu(&mut self, ui: &mut egui::Ui) {
-        let syn = self.doc().syntax.clone();
-        menu(
-            ui,
-            check_label(
-                false,
-                &self.tf("menu.syntax", "語法類型：{q}", None, Some(&syn)),
-            ),
-            |ui| {
-                for name in syntax::syntax_names() {
-                    if ui.button(check_label(name == syn, &name)).clicked() {
-                        let doc = self.doc_mut();
-                        doc.syntax = name.clone();
-                        doc.syntax_cache.clear();
-                        ui.close();
-                    }
-                }
-            },
-        );
-    }
-
-    /// View > Font: family, size, zoom and fixed-width mode.
-    fn font_menu(&mut self, ui: &mut egui::Ui, s: &Settings) {
-        let fam = if s.font_family.is_empty() {
-            self.fonts.editor_family.clone()
-        } else {
-            s.font_family.clone()
-        };
-        menu(
-            ui,
-            check_label(
-                false,
-                &self.tf("menu.font_name", "字型名稱：{q}", None, Some(&fam)),
-            ),
-            |ui| {
-                type Group = (&'static str, fn(char) -> bool);
-                let groups: [Group; 7] = [
-                    ("[@]", |c| c == '@'),
-                    ("[ABCDE]", |c| ('A'..='E').contains(&c)),
-                    ("[FGHIJ]", |c| ('F'..='J').contains(&c)),
-                    ("[KLMNO]", |c| ('K'..='O').contains(&c)),
-                    ("[PQRST]", |c| ('P'..='T').contains(&c)),
-                    ("[UVWXYZ]", |c| ('U'..='Z').contains(&c)),
-                    (self.t("menu.other", "[其他]"), |c| {
-                        !c.is_ascii_alphabetic() && c != '@'
-                    }),
-                ];
-                for (label, pred) in groups {
-                    menu(ui, label, |ui| {
-                        for f in self.fonts.families.clone() {
-                            let first = f.chars().next().unwrap_or(' ').to_ascii_uppercase();
-                            if pred(first) && ui.button(check_label(f == fam, &f)).clicked() {
-                                self.settings.font_family = f.clone();
-                                self.save_settings();
-                                ui.close();
-                            }
-                        }
-                    });
-                }
-            },
-        );
-        let size_label = self.tf(
-            "menu.font_size",
-            "字型大小：{q}",
-            None,
-            Some(&s.font_size.to_string()),
-        );
-        menu(ui, check_label(false, &size_label), |ui| {
-            for n in 1..=72 {
-                if ui
-                    .button(check_label(s.font_size as i32 == n, &n.to_string()))
-                    .clicked()
-                {
-                    self.settings.font_size = n as f32;
-                    self.save_settings();
-                    ui.close();
-                }
-            }
-        });
-        self.item(ui, C::SetFont);
-        ui.separator();
-        self.item(ui, C::ZoomIn);
-        self.item(ui, C::ZoomOut);
-        ui.separator();
-        self.check(ui, C::FixedWidthMode, s.fixed_width);
-    }
-
-    /// View > Layout: word wrap, tab width, line spacing and text direction.
-    fn layout_menu(&mut self, ui: &mut egui::Ui, s: &Settings) {
-        self.check(ui, C::NoWrap, s.wrap_mode == WrapMode::NoWrap);
-        self.check(ui, C::WrapByWindow, s.wrap_mode == WrapMode::ByWindow);
-        self.check(ui, C::WrapByColumn, s.wrap_mode == WrapMode::ByColumn);
-        ui.separator();
-        let tab_label = self.tf(
-            "menu.tab_width",
-            "Tab 欄數：{q}",
-            None,
-            Some(&s.tab_size.to_string()),
-        );
-        menu(ui, check_label(false, &tab_label), |ui| {
-            for n in 1..=16 {
-                if ui
-                    .button(check_label(s.tab_size == n, &n.to_string()))
-                    .clicked()
-                {
-                    self.settings.tab_size = n;
-                    self.save_settings();
-                    ui.close();
-                }
-            }
-        });
-        let spacing_label = self.tf(
-            "menu.line_spacing",
-            "行距：{q}%",
-            None,
-            Some(&s.line_spacing.to_string()),
-        );
-        menu(ui, check_label(false, &spacing_label), |ui| {
-            for n in (100..=250).step_by(5) {
-                if ui
-                    .button(check_label(s.line_spacing == n, &format!("{n}%")))
-                    .clicked()
-                {
-                    self.settings.line_spacing = n;
-                    self.save_settings();
-                    ui.close();
-                }
-            }
-        });
-        ui.separator();
-        self.check(ui, C::RightToLeft, s.right_to_left);
-        self.check(ui, C::TypewriterMode, s.typewriter_mode);
-    }
-
-    /// View > Show: gutter and guides, invisible characters, highlights and spell check.
-    fn show_menu(&mut self, ui: &mut egui::Ui, s: &Settings) {
-        self.check(ui, C::DisplayLineNumber, s.show_line_numbers);
-        self.check(ui, C::DisplayBookmark, s.show_bookmarks);
-        self.check(ui, C::Display80ColHint, s.show_col_hint);
-        self.check(ui, C::ShowRuler, s.show_ruler);
-        ui.separator();
-        self.check(ui, C::ShowEndOfLine, s.show_eol);
-        self.check(ui, C::ShowTabChar, s.show_tab);
-        self.check(ui, C::ShowSpaceChar, s.show_space);
-        self.check(ui, C::ShowAllChar, s.show_eol && s.show_tab && s.show_space);
-        ui.separator();
-        self.check(ui, C::MarkActiveLine, s.mark_active_line);
-        self.check(ui, C::MarkBracePair, s.mark_brace_pair);
-        self.check(ui, C::SpellCheck, s.spell_check);
-    }
-
-    fn macro_menu(&mut self, ui: &mut egui::Ui) {
-        let rec = self.macros.recording;
-        let has = !self.macros.steps.is_empty();
-        self.item(ui, C::RunTempMacro);
-        self.item(ui, C::LoadMacro);
-        ui.separator();
-        self.item_enabled(ui, C::StartRecMacro, !rec);
-        self.item_enabled(ui, C::StopRecMacro, rec);
-        self.item_enabled(ui, C::PlayRecMacro, !rec && has);
-        self.item_enabled(ui, C::SaveRecMacro, !rec && has);
-        ui.separator();
-        menu(
-            ui,
-            check_label(false, self.t("menu.local_macros", "本機巨集清單")),
-            |ui| {
-                self.item(ui, C::EditMacroFile);
-                ui.separator();
-                let list = super::macros::list_macros();
-                if list.is_empty() {
-                    ui.label(self.t("menu.no_macros", "（尚無已儲存的巨集）"));
-                }
-                for p in list {
-                    let name = p
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    if ui.button(name).clicked() {
-                        self.load_macro_file(&p);
-                        ui.close();
-                    }
-                }
-            },
-        );
-    }
-
-    fn tools_menu(&mut self, ui: &mut egui::Ui) {
-        self.item(ui, C::Options);
-        ui.separator();
-        self.item(ui, C::RunScript);
-        ui.separator();
-        self.item(ui, C::CompareFiles);
-        self.item(ui, C::CompareBinary);
-        ui.separator();
-        self.item(ui, C::FileAssociation);
-        self.item(ui, C::SourceFormatter);
-        self.item(ui, C::PurgeHistories);
-        ui.separator();
-        let bom = self.doc().has_bom;
-        let can_bom = encoding::supports_bom(self.doc().encoding);
-        let bom_state = if bom {
-            self.t("menu.bom_yes", "有")
-        } else {
-            self.t("menu.bom_no", "無")
-        };
-        menu(
-            ui,
-            check_label(
-                false,
-                &self.tf("menu.bom", "Unicode BOM：{q}", None, Some(bom_state)),
-            ),
-            |ui| {
-                self.item_enabled(ui, C::ToggleBOM, can_bom);
-            },
-        );
-        ui.separator();
-        let nl = self.doc().newline;
-        let nl_name = match nl {
-            NewLineFormat::Dos => "CRLF",
-            NewLineFormat::Unix => "LF",
-            NewLineFormat::Mac => "CR",
-        };
-        menu(
-            ui,
-            check_label(
-                false,
-                &self.tf(
-                    "menu.newline",
-                    "換行字元（檔案格式）：{q}",
-                    None,
-                    Some(nl_name),
-                ),
-            ),
-            |ui| {
-                self.check(ui, C::ConvertToDOS, nl == NewLineFormat::Dos);
-                self.check(ui, C::ConvertToMac, nl == NewLineFormat::Mac);
-                self.check(ui, C::ConvertToUNIX, nl == NewLineFormat::Unix);
-            },
-        );
-        menu(
-            ui,
-            check_label(
-                false,
-                &self.tf(
-                    "menu.newline_enter",
-                    "按 Enter 插入的換行字元：{q}",
-                    None,
-                    Some(nl_name),
-                ),
-            ),
-            |ui| {
-                ui.label(self.t(
-                    "menu.newline_same",
-                    "本程式整份文件使用同一種換行字元，此設定與上方的檔案格式相同。",
-                ));
-                self.check(ui, C::InsertDOS, nl == NewLineFormat::Dos);
-                self.check(ui, C::InsertMac, nl == NewLineFormat::Mac);
-                self.check(ui, C::InsertUNIX, nl == NewLineFormat::Unix);
-            },
-        );
-        ui.separator();
-        self.item(ui, C::ConvertEncoding);
-        ui.separator();
-        menu(
-            ui,
-            check_label(false, self.t("menu.chinese", "簡繁轉換")),
-            |ui| {
-                let safe = self.chinese_safe;
-                self.check(ui, C::ChineseSafeMode, safe);
-                ui.separator();
-                for c in [
-                    C::Simp2TradChinese,
-                    C::Trad2SimpChinese,
-                    C::Kanji2TradChinese,
-                    C::Kanji2SimpChinese,
-                    C::Chinese2Kanji,
-                ] {
-                    self.item(ui, c);
-                }
-                ui.separator();
-                for c in [
-                    C::Simp2TradClipboard,
-                    C::Trad2SimpClipboard,
-                    C::Kanji2TradClipboard,
-                    C::Kanji2SimpClipboard,
-                    C::Chinese2KanjiClipboard,
-                ] {
-                    self.item(ui, c);
-                }
-            },
-        );
-        ui.separator();
-        menu(
-            ui,
-            check_label(false, self.t("menu.convert", "文字轉換／格式化")),
-            |ui| {
-                self.item(ui, C::Markdown2Html);
-                self.item(ui, C::Html2PlainText);
-                ui.separator();
-                self.item(ui, C::AstyleFormat);
-                self.item(ui, C::XmlFormat);
-                self.item(ui, C::JsonFormat);
-                self.item(ui, C::DprintFormat);
-            },
-        );
-        ui.separator();
-        self.item(ui, C::WordCount);
-    }
-
-    fn window_menu(&mut self, ui: &mut egui::Ui) {
-        self.item(ui, C::ToggleWindow);
-        self.item(ui, C::PreviousWindow);
-        self.item(ui, C::NextWindow);
-        self.item(ui, C::WindowList);
-        ui.separator();
-        let mut go = None;
-        for (i, (index, preview)) in self.tab_pages().into_iter().enumerate() {
-            let doc = &self.tabs[index].doc;
-            let suffix = if preview {
-                format!(" — {}", self.t("md.title", "Markdown 預覽"))
-            } else {
-                String::new()
-            };
-            let name = format!(
-                "{} {}{}{}",
-                i + 1,
-                doc.display_name(),
-                if doc.is_modified() { " *" } else { "" },
-                suffix
-            );
-            if ui
-                .button(check_label(
-                    index == self.active && preview == self.is_preview_tab(),
-                    &name,
-                ))
-                .clicked()
-            {
-                go = Some(i);
-                ui.close();
-            }
-        }
-        if let Some(i) = go {
-            self.activate_page(i);
         }
     }
 
@@ -1117,7 +1358,9 @@ impl App {
             ui.set_min_width(SUBMENU_MIN_WIDTH);
             let s = self.settings.clone();
             self.check(ui, C::ToggleToolbar, s.show_toolbar);
-            self.check(ui, C::ToggleMenubar, s.show_menubar);
+            if !self.menubar_is_native() {
+                self.check(ui, C::ToggleMenubar, s.show_menubar);
+            }
             self.check(ui, C::ToggleStatusbar, s.show_statusbar);
             ui.separator();
             if ui
@@ -1489,5 +1732,66 @@ pub(super) fn set_toolbar_item_enabled(items: &mut Option<Vec<String>>, id: &str
         }
     } else {
         list.retain(|s| s != id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(label: &str, checked: Option<bool>) -> MenuNode {
+        MenuNode::Item {
+            label: label.to_string(),
+            shortcut: String::new(),
+            enabled: true,
+            checked,
+            action: MenuAction::Cmd(C::New),
+        }
+    }
+
+    fn sub(label: &str, children: Vec<MenuNode>) -> MenuNode {
+        MenuNode::Sub {
+            label: label.to_string(),
+            children,
+        }
+    }
+
+    #[test]
+    fn native_labels_drop_mnemonics_and_keep_ellipses() {
+        assert_eq!(native_label("結束(X)"), "結束");
+        assert_eq!(native_label("選項(O)..."), "選項…");
+        assert_eq!(native_label("New (N)"), "New");
+        assert_eq!(native_label("Save As..."), "Save As…");
+        assert_eq!(native_label("Word Count"), "Word Count");
+    }
+
+    #[test]
+    fn flatten_lists_nodes_in_pre_order() {
+        let model = vec![
+            sub(
+                "A",
+                vec![item("a1", None), sub("B", vec![item("b1", None)])],
+            ),
+            MenuNode::Separator,
+            sub("C", vec![MenuNode::Note("n".into())]),
+        ];
+        let labels: Vec<&str> = flatten(&model).iter().map(|n| n.label()).collect();
+        assert_eq!(labels, ["A", "a1", "B", "b1", "", "C", "n"]);
+    }
+
+    #[test]
+    fn same_shape_ignores_labels_and_states_but_not_structure() {
+        let model = vec![sub("A", vec![item("a", Some(false)), MenuNode::Separator])];
+        let relabelled = vec![sub("Z", vec![item("z", Some(true)), MenuNode::Separator])];
+        assert!(same_shape(&model, &relabelled));
+        let longer = vec![sub(
+            "A",
+            vec![item("a", None), MenuNode::Separator, item("b", None)],
+        )];
+        assert!(!same_shape(&model, &longer));
+        let other_kind = vec![sub("A", vec![item("a", None), MenuNode::Note("n".into())])];
+        assert!(!same_shape(&model, &other_kind));
+        let nested = vec![sub("A", vec![sub("a", Vec::new()), MenuNode::Separator])];
+        assert!(!same_shape(&model, &nested));
     }
 }

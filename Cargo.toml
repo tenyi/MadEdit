@@ -51,8 +51,16 @@ latex-rust = "3.0.1"
 [target.'cfg(target_os = "macos")'.dependencies]
 raw-window-handle = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSColor", "NSImage", "NSMenu", "NSMenuItem", "NSView", "NSWindow", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSCell", "NSColor", "NSEvent", "NSImage", "NSMenu", "NSMenuItem", "NSView", "NSWindow", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSData", "NSNotification", "NSObject", "NSString", "NSURL", "objc2-core-services"] }
+
+# Linux global menu: com.canonical.dbusmenu on the session bus and the X11 window
+# properties that point the desktop at it. zbus and x11rb are already in the tree
+# (AccessKit, winit), so these add no crates.
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+x11rb = "0.13"
+raw-window-handle = "0.6"
 
 # Windows 自绘标题栏：拦截 WM_NCHITTEST 提供缩放边框与原生拖动/按钮行为
 [target.'cfg(windows)'.dependencies]

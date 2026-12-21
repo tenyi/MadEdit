@@ -6,6 +6,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- On macOS the menus now live in the system menu bar at the top of the screen, with the standard application menu (About, Options… ⌘,, Services, Hide ⌘H, Hide Others ⌥⌘H, Show All, Quit ⌘Q); the in-window menu bar is no longer shown there. Check marks, enabled states, recent files and the window list follow the app as it changes. Other shortcuts stay with the editor, so ⌘C/⌘V keep working in dialog text fields.
+- On Linux the menus are also exported as a global menu (`com.canonical.dbusmenu` on the session bus), registered on the X11 window for KDE Plasma's global menu and with an AppMenu registrar where the desktop provides one. The in-window menu bar stays; Wayland has no common way to register a window's menu.
+
+### Changed
+
+- The Help menu's "Automatically check for updates (daily)" switch is now a check-mark menu item, and the font-name groups ([ABCDE] …) line up with the other submenus.
+
+### 繁體中文
+
+#### 新增
+
+- macOS 的選單改用螢幕最上方的系統選單列，並提供標準的應用程式選單（關於、選項… ⌘,、服務、隱藏 ⌘H、隱藏其他 ⌥⌘H、顯示全部、結束 ⌘Q）；視窗內不再顯示選單列。勾選狀態、可用狀態、最近使用的檔案與視窗清單會隨程式狀態更新。其他快捷鍵仍由編輯器處理，對話框文字欄位的 ⌘C/⌘V 照常可用。
+- Linux 也會把選單匯出為全域選單（session bus 上的 `com.canonical.dbusmenu`），並在 X11 視窗上登記給 KDE Plasma 的全域選單，桌面提供 AppMenu Registrar 時也向它登記。視窗內選單列保留；Wayland 沒有通用的視窗選單登記方式。
+
+#### 變更
+
+- 說明選單的「自動檢查更新（每日）」開關改為可勾選的選單項目；字型名稱分組（[ABCDE] …）與其他子選單對齊。
+
 ## [0.6.15] - 2026-12-19
 
 ### Added

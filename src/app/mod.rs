@@ -17,7 +17,7 @@ mod imgpreview;
 mod macros;
 mod mdmath;
 mod mdpreview;
-mod menus;
+pub(crate) mod menus;
 mod preview;
 mod print;
 mod runner;
@@ -203,6 +203,15 @@ pub struct App {
     titlebar_installed: bool,
     #[cfg(target_os = "macos")]
     titlebar_tint: crate::macos::TitlebarTint,
+    /// The system menu bar built from the menu model: the macOS main menu, or the Linux
+    /// D-Bus global menu. Not installed in tests and screenshot runs.
+    #[cfg(target_os = "macos")]
+    native_menu: Option<crate::macos::NativeMenu>,
+    #[cfg(target_os = "linux")]
+    native_menu: Option<crate::linux_menu::NativeMenu>,
+    /// When the native menu was last brought up to date (`egui` input time).
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    native_menu_synced: f64,
     status: Option<(String, f64)>,
     find: FindBar,
     goto: GotoBar,
@@ -341,6 +350,14 @@ impl App {
         // Reader threads wake the UI through this context when output arrives, even
         // while the window is hidden and eframe runs logic-only passes.
         runner.set_repaint_ctx(cc.egui_ctx.clone());
+        #[cfg(target_os = "macos")]
+        let native_menu = (!cfg!(test) && screenshot.is_none())
+            .then(crate::macos::NativeMenu::install)
+            .flatten();
+        #[cfg(target_os = "linux")]
+        let native_menu = (!cfg!(test) && screenshot.is_none())
+            .then(|| crate::linux_menu::NativeMenu::install(&cc.egui_ctx))
+            .flatten();
         let mut app = Self {
             updates: updates::UpdateState::default(),
             instance: None,
@@ -368,6 +385,10 @@ impl App {
             titlebar_installed: false,
             #[cfg(target_os = "macos")]
             titlebar_tint: crate::macos::TitlebarTint::default(),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            native_menu,
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            native_menu_synced: f64::NEG_INFINITY,
             status: None,
             find: FindBar::default(),
             goto: GotoBar::default(),
@@ -2822,6 +2843,8 @@ impl eframe::App for App {
 
         self.handle_shortcuts(&ctx);
         self.poll_macro(&ctx);
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        self.poll_native_menu(&ctx, _frame);
         let pending = std::mem::take(&mut self.pending);
         for c in pending {
             self.run(&ctx, c);
@@ -2838,7 +2861,7 @@ impl eframe::App for App {
             self.title_bar(ui, _frame);
         }
         #[cfg(not(windows))]
-        if self.settings.show_menubar && show_bars {
+        if self.settings.show_menubar && show_bars && !self.menubar_is_native() {
             egui::Panel::top("menubar").show(ui, |ui| self.menu_bar(ui));
         }
         if self.settings.show_toolbar && show_bars {
@@ -3005,6 +3028,8 @@ impl eframe::App for App {
             self.open_group_now(gi);
         }
         self.fif.poll(&ctx);
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        self.refresh_native_menu(&ctx);
 
         // 測試用截圖
         if let Some((path, frames)) = self.screenshot.as_mut() {

@@ -4,6 +4,8 @@
 mod app;
 mod core;
 mod graphics;
+#[cfg(target_os = "linux")]
+mod linux_menu;
 #[cfg(target_os = "macos")]
 mod macos;
 mod single_instance;

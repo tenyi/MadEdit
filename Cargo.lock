@@ -40,6 +40,8 @@ dependencies = [
  "unicode-width",
  "ureq",
  "windows",
+ "x11rb",
+ "zbus",
 ]
 
 [[package]]
