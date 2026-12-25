@@ -560,10 +560,12 @@ impl MarkdownPreview {
     }
 
     /// 文件版本、主題、資料夾或圖表排版寬度改變時才重建內容（Mermaid 渲染只在此發生，平時每幀不重算）
-    pub fn refresh(
+    ///
+    /// `text` 只在需要重建時才呼叫，避免每幀串接整份文件。
+    pub fn refresh<T: AsRef<str>>(
         &mut self,
         ctx: &egui::Context,
-        text: &str,
+        text: impl FnOnce() -> T,
         version: u64,
         dark: bool,
         base_dir: Option<PathBuf>,
@@ -578,6 +580,8 @@ impl MarkdownPreview {
         if self.built.as_ref() == Some(&key) {
             return;
         }
+        let text = text();
+        let text = text.as_ref();
         // 只索引上一版仍在文件中的圖表，不累積編輯歷史；內文、行號或資料夾變動不影響圖表。
         // 主題或排版寬度改變則全部重算，避免沿用不合目前顯示條件的 SVG。
         let diagrams: HashMap<&str, &Arc<Diagram>> = if self
@@ -1484,12 +1488,12 @@ mod tests {
         let ctx = egui::Context::default();
         let mut preview = MarkdownPreview::new();
         let text = format!("# 原標題\n\n![圖](images/a.png)\n\n{DIAGRAM_A}\n{DIAGRAM_B}");
-        preview.refresh(&ctx, &text, 0, false, Some(PathBuf::from("/old")));
+        preview.refresh(&ctx, || &text, 0, false, Some(PathBuf::from("/old")));
         let before = diagrams(&preview);
         assert_eq!(before.len(), 2);
         let changed =
             format!("# 新標題\n\n新增段落\n\n![圖](images/a.png)\n\n{DIAGRAM_B}\n{DIAGRAM_A}");
-        preview.refresh(&ctx, &changed, 1, false, Some(PathBuf::from("/new")));
+        preview.refresh(&ctx, || &changed, 1, false, Some(PathBuf::from("/new")));
         let after = diagrams(&preview);
         assert_eq!(after.len(), 2);
         assert!(Arc::ptr_eq(&before[0], &after[1]));
@@ -1509,10 +1513,10 @@ mod tests {
         let ctx = egui::Context::default();
         let mut preview = MarkdownPreview::new();
         let text = format!("{DIAGRAM_A}\n{DIAGRAM_B}");
-        preview.refresh(&ctx, &text, 0, false, None);
+        preview.refresh(&ctx, || &text, 0, false, None);
         let before = diagrams(&preview);
         assert_eq!(before.len(), 2);
-        preview.refresh(&ctx, &text.replace("開始", "修改後"), 1, false, None);
+        preview.refresh(&ctx, || text.replace("開始", "修改後"), 1, false, None);
         let after = diagrams(&preview);
         assert_eq!(after.len(), 2);
         assert!(!Arc::ptr_eq(&before[0], &after[0]));
@@ -1540,7 +1544,7 @@ mod tests {
         preview.avail_w = 768.0;
         let text = "```mermaid\nflowchart LR\n    A -->|missing| B\n```\n";
         // Only the dark palette differs: fermaid's light background is already white.
-        preview.refresh(&ctx, text, 0, true, None);
+        preview.refresh(&ctx, || text, 0, true, None);
         let uri = diagrams(&preview).remove(0).uri.clone();
         let Ok(BytesPoll::Ready { bytes, .. }) = ctx.try_load_bytes(&uri) else {
             panic!("diagram not loaded")
@@ -1557,18 +1561,19 @@ mod tests {
         let ctx = egui::Context::default();
         let mut preview = MarkdownPreview::new();
         preview.avail_w = 768.0;
-        preview.refresh(&ctx, DIAGRAM_A, 0, false, None);
+        preview.refresh(&ctx, || DIAGRAM_A, 0, false, None);
         let light = diagrams(&preview).remove(0);
-        preview.refresh(&ctx, DIAGRAM_A, 0, true, None);
+        preview.refresh(&ctx, || DIAGRAM_A, 0, true, None);
         let dark = diagrams(&preview).remove(0);
         assert!(!Arc::ptr_eq(&light, &dark));
         assert_ne!(light.uri, dark.uri);
         preview.avail_w = 800.0;
-        preview.refresh(&ctx, DIAGRAM_A, 0, true, None);
+        preview.refresh(&ctx, || DIAGRAM_A, 0, true, None);
         let resized = diagrams(&preview).remove(0);
         assert!(!Arc::ptr_eq(&dark, &resized));
         preview.avail_w = 801.0;
-        preview.refresh(&ctx, DIAGRAM_A, 0, true, None);
+        // An unchanged document is not even read.
+        preview.refresh(&ctx, || -> &str { panic!("read again") }, 0, true, None);
         assert!(
             Arc::ptr_eq(&resized, &diagrams(&preview)[0]),
             "同一寬度級距不重算"
@@ -1579,21 +1584,21 @@ mod tests {
     fn test_refresh_diagram_error_recovery_and_removal() {
         let ctx = egui::Context::default();
         let mut preview = MarkdownPreview::new();
-        preview.refresh(&ctx, DIAGRAM_A, 0, false, None);
+        preview.refresh(&ctx, || DIAGRAM_A, 0, false, None);
         let before = diagrams(&preview).remove(0);
-        preview.refresh(&ctx, "```mermaid\nnot-a-diagram\n```\n", 1, false, None);
+        preview.refresh(&ctx, || "```mermaid\nnot-a-diagram\n```\n", 1, false, None);
         assert!(matches!(preview.items[0].content, Content::Error { .. }));
         assert!(!matches!(
             ctx.try_load_bytes(&before.uri),
             Ok(BytesPoll::Ready { .. })
         ));
-        preview.refresh(&ctx, DIAGRAM_A, 2, false, None);
+        preview.refresh(&ctx, || DIAGRAM_A, 2, false, None);
         let recovered = diagrams(&preview).remove(0);
         assert!(
             !Arc::ptr_eq(&before, &recovered),
             "已移除的圖表不保留歷史快取"
         );
-        preview.refresh(&ctx, "只剩一般內文\n", 3, false, None);
+        preview.refresh(&ctx, || "只剩一般內文\n", 3, false, None);
         assert!(diagrams(&preview).is_empty());
         assert!(!matches!(
             ctx.try_load_bytes(&recovered.uri),
@@ -1623,7 +1628,7 @@ mod tests {
             let ctx = egui::Context::default();
             let mut preview = MarkdownPreview::new();
             let start = Instant::now();
-            preview.refresh(&ctx, &text, 0, false, base_dir.clone());
+            preview.refresh(&ctx, || &text, 0, false, base_dir.clone());
             let elapsed = start.elapsed();
             std::hint::black_box(&preview.items);
             if sample >= 3 {
@@ -1631,10 +1636,10 @@ mod tests {
             }
             // 模擬首次排版完成，取得預覽寬度之後的連續編輯。
             preview.avail_w = 768.0;
-            preview.refresh(&ctx, &text, 0, false, base_dir.clone());
+            preview.refresh(&ctx, || &text, 0, false, base_dir.clone());
             let changed = format!("測試內文 {sample}\n\n{text}");
             let start = Instant::now();
-            preview.refresh(&ctx, &changed, 1, false, base_dir.clone());
+            preview.refresh(&ctx, || &changed, 1, false, base_dir.clone());
             let elapsed = start.elapsed();
             std::hint::black_box(&preview.items);
             if sample >= 3 {
@@ -1833,7 +1838,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut preview = MarkdownPreview::new();
         let text = format!("![圖][r]\n\n{DIAGRAM_A}\n[r]: <中文 圖.png> \"標題\"\n");
-        preview.refresh(&ctx, &text, 0, false, Some(PathBuf::from("/文件")));
+        preview.refresh(&ctx, || &text, 0, false, Some(PathBuf::from("/文件")));
         assert_eq!(preview.image_uris, vec!["file:///文件/中文 圖.png"]);
         assert_eq!(
             preview
@@ -1859,7 +1864,7 @@ mod tests {
         let mut preview = MarkdownPreview::new();
         preview.refresh(
             &ctx,
-            "![圖](<中文%20圖%2525.png>)",
+            || "![圖](<中文%20圖%2525.png>)",
             0,
             false,
             Some(dir.clone()),
@@ -1909,7 +1914,8 @@ mod tests {
             .with_size([600.0, 500.0])
             .build_ui_state(
                 |ui, s: &mut PreviewTest| {
-                    s.preview.refresh(ui.ctx(), &s.text, s.version, false, None);
+                    s.preview
+                        .refresh(ui.ctx(), || &s.text, s.version, false, None);
                     if let MdAction::ScrollTo { line, .. } =
                         s.preview.ui(ui, s.top_line, s.fraction, Lang::ZhTw)
                     {

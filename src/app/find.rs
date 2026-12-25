@@ -45,9 +45,9 @@ pub struct FindBar {
     /// 兩個輸入框上一幀的 id（套用插入與定位游標用）
     pub(crate) query_edit_id: Option<egui::Id>,
     pub(crate) replace_edit_id: Option<egui::Id>,
-    /// 「過濾行」已套用的狀態：(分頁索引, counts_key, Show 方向, 光標行)。
+    /// 「過濾行」已套用的狀態：(文件 id, counts_key, Show 方向, 光標行)。
     /// key 變化（含移動游標）即重算；關閉過濾／關閉視窗時還原該分頁的摺疊狀態。
-    pub(crate) filter_applied: Option<(usize, u64, bool, usize)>,
+    pub(crate) filter_applied: Option<(u64, u64, bool, usize)>,
     /// The selection the user made when "Selected text" scope began being used,
     /// tagged with the document id and version it was made in: the first search
     /// after a new user selection (a left-click selection in the text or
@@ -1595,54 +1595,33 @@ impl App {
             && !self.find.query.is_empty()
             && self.find.live.error.is_none()
             && !self.find.live.counts.is_empty();
-        let applied = self.find.filter_applied;
         if !want {
-            if let Some((old_tab, _, _, _)) = applied {
-                let (view, editor) = {
-                    let t = &mut self.tabs[old_tab];
-                    (&mut t.view, &t.doc.editor)
-                };
-                view.apply_filter(None, editor);
-                self.find.filter_applied = None;
-            }
+            self.restore_filtered_folds();
             return;
         }
-        let changed = match applied {
-            Some((t, k, s, c)) => t != tab || k != counts_key || s != show || c != caret_line,
-            None => true,
-        };
-        if !changed {
+        let id = self.doc().id;
+        let state = (id, counts_key, show, caret_line);
+        if self.find.filter_applied == Some(state) {
             return;
         }
         // 換分頁：先還原舊分頁的摺疊狀態
-        let mut restore_old: Option<usize> = None;
-        if let Some((old_tab, _, _, _)) = applied {
-            if old_tab != tab {
-                restore_old = Some(old_tab);
-            }
+        if self.find.filter_applied.is_some_and(|(old, ..)| old != id) {
+            self.restore_filtered_folds();
         }
         let runs = Self::filter_runs(&self.find.live.counts, show, caret_line);
-        match restore_old {
-            Some(old_tab) => {
-                let (lo, hi) = (old_tab.min(tab), old_tab.max(tab));
-                let (a, b) = self.tabs.split_at_mut(hi);
-                let (t_old, t_new) = if old_tab < tab {
-                    (&mut a[lo], &mut b[0])
-                } else {
-                    (&mut b[0], &mut a[lo])
-                };
-                t_old.view.apply_filter(None, &t_old.doc.editor);
-                t_new.view.apply_filter(Some(runs), &t_new.doc.editor);
-            }
-            None => {
-                let (view, editor) = {
-                    let t = &mut self.tabs[tab];
-                    (&mut t.view, &t.doc.editor)
-                };
-                view.apply_filter(Some(runs), editor);
-            }
+        let t = &mut self.tabs[tab];
+        t.view.apply_filter(Some(runs), &t.doc.editor);
+        self.find.filter_applied = Some(state);
+    }
+
+    /// Ends the line filter: its document, if still open, gets back the folds it had before.
+    fn restore_filtered_folds(&mut self) {
+        if let Some((id, ..)) = self.find.filter_applied.take()
+            && let Some(i) = self.index_of(id)
+        {
+            let t = &mut self.tabs[i];
+            t.view.apply_filter(None, &t.doc.editor);
         }
-        self.find.filter_applied = Some((tab, counts_key, show, caret_line));
     }
 
     /// 取代目前選取的符合文字，並找下一個
@@ -1819,7 +1798,8 @@ impl App {
                 flavor: self.settings.search_regex_flavor,
             });
         }
-        let multiline = self.cross_line() || rep.contains('\n');
+        let cross_line = self.cross_line();
+        let multiline = cross_line || rep.contains('\n');
         let opts = self.search_options();
         let doc = self.doc_mut();
         let in_sel = scope == SearchScope::Selection;
@@ -1896,7 +1876,11 @@ impl App {
                 doc.editor.select_range(s0, e0);
             }
             let text = doc.editor.selected_text();
-            let replaced = search::replace_in_text(&text, &re, &rep, &opts);
+            let replaced = if cross_line {
+                search::replace_in_text(&text, &re, &rep, &opts)
+            } else {
+                search::replace_in_each_line(&text, &re, &rep, &opts)
+            };
             match &replaced {
                 Ok((new_text, n)) if *n > 0 => {
                     let hint = doc.selection_hint();
@@ -2303,13 +2287,7 @@ impl App {
         }
         if !self.find.visible {
             // 視窗關閉：還原「過濾行」接管前的摺疊狀態
-            if let Some((old_tab, _, _, _)) = self.find.filter_applied.take() {
-                let (view, editor) = {
-                    let t = &mut self.tabs[old_tab];
-                    (&mut t.view, &t.doc.editor)
-                };
-                view.apply_filter(None, editor);
-            }
+            self.restore_filtered_folds();
             // 關閉後重開時重新應用一次記憶位置
             self.find.pos_applied = false;
             return;

@@ -14615,3 +14615,162 @@ fn test_menu_bar_choice_and_toggle_items_run_from_egui_menus() {
     h.run_steps(3);
     assert_eq!(h.state().settings.tab_size, other);
 }
+
+/// Presses the tab `from`, moves to the left part of the tab `to` and releases there.
+fn drag_tab(h: &mut Harness<'static, App>, from: &str, to: &str) {
+    let rect = |h: &Harness<'static, App>, name: &str| {
+        h.get_by(|n| n.role() == egui::accesskit::Role::Tab && n.label().as_deref() == Some(name))
+            .rect()
+    };
+    let src = rect(h, from).center();
+    let dst = rect(h, to).left_center() + egui::vec2(4.0, 0.0);
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    h.event(button(src, true));
+    h.run_steps(2);
+    h.event(Event::PointerMoved(dst));
+    h.run_steps(2);
+    h.event(button(dst, false));
+    h.run_steps(2);
+}
+
+/// A Markdown preview tab takes a place in the strip, but not in the list of documents.
+#[test]
+fn test_dragging_a_tab_past_a_preview_tab_moves_the_right_document() {
+    let dir = crate::test_support::TempDir::new("tab-drag-preview");
+    let mut h = harness();
+    for name in ["one.md", "two.txt", "three.txt"] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, name).unwrap();
+        h.state_mut().open_path(&path);
+        h.run_steps(2);
+        if name == "one.md" {
+            h.state_mut().pending.push(C::PreviewAuto);
+            h.run_steps(3);
+            let tab = h.state_mut().tab_mut();
+            let preview = tab.md_preview.as_mut().unwrap();
+            preview.set_placement(super::mdpreview::Placement::Tab);
+        }
+    }
+    h.run_steps(3);
+    let names = |h: &Harness<'static, App>| -> Vec<String> {
+        let tabs = &h.state().tabs;
+        tabs.iter().map(|t| t.doc.display_name()).collect()
+    };
+    assert_eq!(names(&h), ["one.md", "two.txt", "three.txt"]);
+    drag_tab(&mut h, "three.txt", "one.md");
+    assert_eq!(names(&h), ["three.txt", "one.md", "two.txt"]);
+    assert_eq!(h.state().active, 0);
+    drag_tab(&mut h, "two.txt", "one.md");
+    assert_eq!(names(&h), ["three.txt", "two.txt", "one.md"]);
+    assert_eq!(h.state().active, 0, "dragging does not activate a tab");
+}
+
+/// Closing the filtered tab, or one before it, must not leave the filter on a stale index.
+#[test]
+fn test_closing_tabs_while_the_line_filter_is_on() {
+    for close in [0, 1] {
+        let mut h = harness();
+        h.state_mut().pending.push(C::New);
+        h.run_steps(3);
+        assert_eq!(h.state().tabs.len(), 2);
+        find_setup(&mut h, "keep\nskip\nkeep\nskip", "keep");
+        h.state_mut().settings.find_filter_lines = true;
+        h.run_steps(3);
+        assert!(h.state().tabs[1].view.has_folds());
+        let id = h.state().tabs[close].doc.id;
+        h.state_mut().request_close(vec![id], false);
+        h.run_steps(3);
+        assert_eq!(h.state().tabs.len(), 1);
+        h.state_mut().settings.find_filter_lines = false;
+        h.run_steps(3);
+        assert!(!h.state().tabs[0].view.has_folds());
+    }
+}
+
+/// `\s` must not eat line breaks when only the selection is replaced.
+#[test]
+fn test_replace_all_in_selection_does_not_join_lines() {
+    let mut h = harness();
+    find_setup(&mut h, "a  \n\nb  \nc  ", r"\s+$");
+    let s = h.state_mut();
+    s.settings.search_regex = true;
+    s.settings.search_scope = SearchScope::Selection;
+    s.doc_mut()
+        .editor
+        .select_range(TextPosition::new(0, 0), TextPosition::new(2, 3));
+    s.tab_mut().view.user_selected = true;
+    s.replace_all();
+    assert_eq!(s.doc().editor.lines, ["a", "", "b", "c  "]);
+}
+
+/// The same for files changed on disk by Replace in Files; CRLF is kept.
+#[test]
+fn test_replace_in_files_does_not_join_lines() {
+    let dir = crate::test_support::TempDir::new("fif-lines");
+    let path = dir.path().join("a.txt");
+    std::fs::write(&path, "a  \r\n\r\nb  \r\n").unwrap();
+    let mut h = harness();
+    let s = h.state_mut();
+    s.settings.search_regex = true;
+    let opts = &mut s.settings.find_in_files;
+    opts.directory = dir.path().to_string_lossy().into_owned();
+    opts.opened_files_only = false;
+    s.start_find_in_files(r"\s+$".into(), Some(String::new()));
+    for _ in 0..200 {
+        h.run_steps(1);
+        if !h.state().fif.running {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "a\r\n\r\nb\r\n");
+}
+
+/// Text with line breaks becomes real lines, and later bookmarks move down with their lines.
+#[test]
+fn test_multi_line_text_replaces_bookmarked_lines_and_column_blocks() {
+    let mut h = harness();
+    let s = h.state_mut();
+    s.doc_mut().editor.set_text("one\ntwo\nthree");
+    s.doc_mut().editor.clipboard = "x\ny\n".into();
+    s.doc_mut().editor.bookmarks = [0, 2].into();
+    s.pending.push(C::BookmarkReplace);
+    h.run_steps(3);
+    let ed = &h.state().doc().editor;
+    assert_eq!(ed.lines, ["x", "y", "two", "x", "y"]);
+    assert_eq!(ed.bookmarks, [0, 3].into());
+
+    let mut ed = crate::core::editor::EditorState::from_text("a1z\nb2z\nend");
+    ed.bookmarks = [1, 2].into();
+    ed.selection =
+        crate::core::editor::Selection::new(TextPosition::new(0, 1), TextPosition::new(1, 2));
+    super::actions::insert_block(&mut ed, 0, 1, vec!["p\nq".into(), "r".into()]);
+    assert_eq!(ed.lines, ["ap", "qz", "brz", "end"]);
+    assert_eq!(ed.bookmarks, [2, 3].into());
+}
+
+/// eframe runs only `logic` for a hidden window, and egui's clock stands still meanwhile.
+#[test]
+fn test_autosave_continues_while_the_window_is_hidden() {
+    let dir = crate::test_support::TempDir::new("hidden-autosave");
+    let path = dir.path().join("a.txt");
+    std::fs::write(&path, "old").unwrap();
+    let mut h = harness();
+    h.state_mut().open_path(&path);
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    let s = h.state_mut();
+    s.settings.auto_save = true;
+    s.settings.auto_save_minutes = 1;
+    s.doc_mut().replace_all_text("new");
+    let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| s.periodic(ctx));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+    s.ui_clock.1 -= std::time::Duration::from_secs(61);
+    let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| s.periodic(ctx));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+}

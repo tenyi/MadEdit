@@ -711,6 +711,37 @@ mod tests {
     }
 
     #[test]
+    fn wrap_cache_moves_with_inserted_and_deleted_lines() {
+        use crate::core::document::EditKind;
+        let mut doc = Document::default();
+        doc.editor = EditorState::from_text(&format!("a\nb\n{}\nd", "x".repeat(500)));
+        let mut view = ViewState::default();
+        let lay = layout(WrapMode::ByWindow);
+        let w = widths();
+        view.update_wrap(&doc, &lay, &w);
+        // A wrong hash on an untouched line shows whether that line is looked at again.
+        view.wrap.per_line[2].as_mut().unwrap().hash ^= 1;
+        let marked = view.wrap.per_line[2].as_ref().unwrap().hash;
+
+        doc.edit(EditKind::Other, 0..1, |ed| ed.insert_text("new\n"));
+        view.update_wrap(&doc, &lay, &w);
+        assert_eq!(view.wrap.per_line[3].as_ref().unwrap().hash, marked);
+        doc.edit(EditKind::Other, 0..2, |ed| {
+            ed.lines.drain(0..2);
+        });
+        view.update_wrap(&doc, &lay, &w);
+        assert_eq!(view.wrap.per_line[1].as_ref().unwrap().hash, marked);
+        doc.undo();
+        doc.undo();
+        view.update_wrap(&doc, &lay, &w);
+
+        let mut fresh = ViewState::default();
+        fresh.update_wrap(&doc, &lay, &w);
+        assert_eq!(view.wrap.rows, fresh.wrap.rows);
+        assert_eq!(view.wrap.line_first_row, fresh.wrap.line_first_row);
+    }
+
+    #[test]
     fn no_wrap_bypasses_wrap_cache() {
         let mut doc = Document::default();
         doc.editor = EditorState::from_text(&"x".repeat(3000));

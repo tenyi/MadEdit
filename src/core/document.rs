@@ -134,6 +134,8 @@ pub struct Document {
     pub read_only: bool,
     /// 文字每次變動遞增，供 UI 判斷是否需要重算版面
     pub version: u64,
+    /// 最近一次文字變動：(變動後的版本, 起始行, 移除行數, 插入行數)，供快取只更新變動的行
+    pub last_change: Option<(u64, usize, usize, usize)>,
     pub syntax_cache: SyntaxCache,
     /// 跳轉歷史（上一個／下一個游標位置）
     caret_history: Vec<TextPosition>,
@@ -187,6 +189,7 @@ impl Document {
             hex_only: false,
             read_only: false,
             version: 0,
+            last_change: None,
             syntax_cache: SyntaxCache::default(),
             caret_history: Vec::new(),
             caret_history_pos: 0,
@@ -316,6 +319,7 @@ impl Document {
         self.version += 1;
         self.editor.lines_changed(line, self.version);
         self.syntax_cache.lines_replaced(line, removed, inserted);
+        self.last_change = Some((self.version, line, removed, inserted));
     }
 
     // ── 編輯與復原 ──────────────────────────────────────────────
@@ -333,9 +337,14 @@ impl Document {
         0..self.editor.lines.len()
     }
 
-    /// 自選取起點到文件結尾（用於可能在結尾新增行的操作，如列塊貼上）
-    pub fn to_end_hint(&self) -> Range<usize> {
-        self.selection_hint().start..self.editor.lines.len()
+    /// 貼上可能修改的範圍：列塊貼上會往下改到多行甚至在結尾新增行，一般貼上只動選取範圍
+    pub fn paste_hint(&self) -> Range<usize> {
+        let hint = self.selection_hint();
+        if self.editor.selection.is_block() || self.editor.clipboard_is_block {
+            hint.start..self.editor.lines.len()
+        } else {
+            hint
+        }
     }
 
     /// 執行一次可復原的文字編輯
@@ -683,10 +692,15 @@ impl Document {
                 let text = decoded.text.clone();
                 self.has_decode_error = decoded.had_errors;
                 self.has_bom = decoded.has_bom;
+                let was_saved = self.serial == self.saved_serial;
                 self.replace_all_text(&text);
                 self.editor.set_caret(caret.line, caret.col);
-                if !hb.is_modified() {
-                    // 位元組改了又全部復原：文字與存檔時相同
+                if hb.is_modified() {
+                    // 位元組與存檔時不同，但解碼後的文字可能相同（例如存檔後又復原）
+                    self.meta_modified |= self.serial == self.saved_serial;
+                } else if was_saved {
+                    // 位元組改了又全部復原：文字與存檔時相同。
+                    // 進入 Hex 前就有未存檔的文字修改時不適用。
                     self.saved_serial = self.serial;
                 }
                 self.pristine_bytes = Some(bytes);
@@ -1443,6 +1457,60 @@ mod tests {
         // 回到文字模式後，可以一步復原十六進位模式的修改
         doc.undo();
         assert_eq!(doc.editor.lines, vec!["AB", "CD"]);
+    }
+
+    #[test]
+    fn test_undone_hex_edits_do_not_hide_unsaved_text_edits() {
+        let mut doc = Document::new_untitled(
+            encoding_rs::UTF_8,
+            false,
+            NewLineFormat::Unix,
+            syntax::PLAIN_TEXT,
+        );
+        let hex_edit_and_undo = |doc: &mut Document| {
+            doc.set_mode(EditMode::Hex).unwrap();
+            doc.hex.as_mut().unwrap().type_hex_digit(0x1);
+            assert!(doc.is_modified());
+            while doc.undo() {}
+            doc.set_mode(EditMode::Text).unwrap();
+        };
+        // A clean document stays clean.
+        hex_edit_and_undo(&mut doc);
+        assert!(!doc.is_modified());
+
+        doc.replace_all_text("unsaved");
+        hex_edit_and_undo(&mut doc);
+        assert_eq!(doc.text(), "unsaved");
+        assert!(doc.is_modified());
+    }
+
+    #[test]
+    fn test_undoing_past_a_hex_save_counts_as_modified() {
+        let dir = crate::test_support::TempDir::new("hex-save-undo");
+        let path = dir.path().join("a.txt");
+        fs::write(&path, "AB").unwrap();
+        let mut doc = Document::open(&path, &OpenOptions::default()).unwrap();
+        doc.set_mode(EditMode::Hex).unwrap();
+        let hb = doc.hex.as_mut().unwrap();
+        hb.move_to(0, false);
+        hb.type_hex_digit(0x7);
+        hb.type_hex_digit(0xA);
+        doc.save(None, false).unwrap();
+        while doc.undo() {}
+        doc.set_mode(EditMode::Text).unwrap();
+        assert_eq!(doc.text(), "AB");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "zB");
+        assert!(doc.is_modified(), "the file on disk differs from the text");
+    }
+
+    #[test]
+    fn test_paste_hint_covers_the_rest_of_the_file_only_for_column_pastes() {
+        let mut doc = Document::default();
+        doc.editor.set_text(&"x\n".repeat(100));
+        doc.editor.set_caret(10, 0);
+        assert_eq!(doc.paste_hint(), 9..12);
+        doc.editor.clipboard_is_block = true;
+        assert_eq!(doc.paste_hint(), 9..101);
     }
 
     #[test]

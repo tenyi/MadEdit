@@ -60,20 +60,33 @@ fn saves_view_preference(c: C) -> bool {
 }
 
 /// 以新內容取代列塊選取範圍：自 `first_line` 起逐行，將 [min_vcol, max_vcol) 的片段換成 `texts` 的對應項
-fn insert_block(ed: &mut EditorState, first_line: usize, min_vcol: usize, texts: Vec<String>) {
+pub(super) fn insert_block(
+    ed: &mut EditorState,
+    first_line: usize,
+    min_vcol: usize,
+    texts: Vec<String>,
+) {
     let b = ed.selection.visual_bounds(ed);
-    for (k, text) in texts.into_iter().enumerate() {
+    let selection = ed.selection;
+    // Bottom up, so a text that adds lines does not move the rows still to be done.
+    for (k, text) in texts.into_iter().enumerate().rev() {
         let l = first_line + k;
         if l >= ed.lines.len() {
-            break;
+            continue;
         }
         let (_, s, e) = extract_visual_slice(&ed.lines[l], min_vcol, b.max_vcol.max(min_vcol));
+        if text.contains(['\n', '\r']) {
+            ed.selection = Selection::new(TextPosition::new(l, s), TextPosition::new(l, e));
+            ed.insert_text(&text);
+            continue;
+        }
         let chars: Vec<char> = ed.lines[l].chars().collect();
         let mut out: String = chars[..s].iter().collect();
         out.push_str(&text);
         out.extend(&chars[e..]);
         ed.lines[l] = out;
     }
+    ed.selection = selection;
     ed.clamp_caret();
 }
 
@@ -405,7 +418,7 @@ impl App {
             .map(|d| d.to_path_buf());
         pv.refresh(
             &ctx,
-            &tab.doc.text(),
+            || tab.doc.text(),
             tab.doc.version,
             Self::is_dark(&ctx),
             base_dir,
@@ -770,8 +783,7 @@ impl App {
                     self.copy_to_system(&text);
                 }
                 let doc = self.doc_mut();
-                let full = doc.whole_hint();
-                doc.edit(EditKind::Other, if c == C::DuplicateLine { full } else { hint }, |ed| {
+                doc.edit(EditKind::Other, hint, |ed| {
                     if a != b || !ed.selection.is_empty() {
                         // 讓行操作涵蓋完整的選取行
                         ed.selection = Selection::new(TextPosition::new(a, 0), TextPosition::new(b, ed.line_char_count(b)));
@@ -865,15 +877,22 @@ impl App {
             C::BookmarkReplace if !hex && editable => {
                 self.sync_clipboard_from_system();
                 let doc = self.doc_mut();
-                let clip = doc.editor.clipboard.trim_end_matches('\n').to_string();
+                let clip = doc.editor.clipboard.replace('\r', "\n").trim_end_matches('\n').to_string();
                 let hint = doc.whole_hint();
                 doc.edit(EditKind::Other, hint, |ed| {
-                    let bm: Vec<usize> = ed.bookmarks.iter().copied().collect();
-                    for &l in &bm {
-                        if l < ed.lines.len() {
-                            ed.lines[l] = clip.clone();
+                    // The bookmark stays on the first line of the inserted text.
+                    let bm = std::mem::take(&mut ed.bookmarks);
+                    let mut lines = Vec::with_capacity(ed.lines.len());
+                    for (l, line) in std::mem::take(&mut ed.lines).into_iter().enumerate() {
+                        if bm.contains(&l) {
+                            ed.bookmarks.insert(lines.len());
+                            lines.extend(clip.split('\n').map(str::to_string));
+                        } else {
+                            lines.push(line);
                         }
                     }
+                    ed.lines = lines;
+                    ed.clamp_caret();
                 });
             }
             C::CopyAsHexString | C::CopyAsHexStringWithSpace => {
@@ -1354,7 +1373,7 @@ impl App {
             hb.paste(&bytes);
             return;
         }
-        let hint = doc.to_end_hint();
+        let hint = doc.paste_hint();
         doc.edit(EditKind::Other, hint, |ed| ed.paste_from_clipboard(fill));
         self.tab_mut().view.ensure_visible = true;
     }

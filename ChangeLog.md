@@ -15,6 +15,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - The Help menu's "Automatically check for updates (daily)" switch is now a check-mark menu item, and the font-name groups ([ABCDE] …) line up with the other submenus.
 
+### Fixed
+
+- Dragging a tab while a Markdown preview tab is open no longer crashes or moves the wrong document.
+- Closing or reordering tabs while "Filter lines" is on no longer crashes or changes the folds of another tab.
+- Unsaved text changes are no longer marked as saved after a hex edit is made and undone, and undoing past a save made in Hex mode counts as a change again.
+- A `$` in a regular-expression replacement is kept as text in the Unix and UltraEdit dialects (`$price` used to become empty), and `\\` in the Unix dialect gives one backslash. Unix replacements that wrote `$$` for one `$` now give both.
+- Replace All in the selection and in files on disk works line by line like the search, so patterns such as `\s+$` no longer remove line breaks.
+- Replacing bookmarked lines, or a column selection, with text of several lines creates real lines and moves the later bookmarks.
+- On macOS, opening files from Finder, quitting from the Dock and the menu bar work while the window is minimized. Automatic saving and the check for files changed on disk continue on every platform.
+- Large files respond faster: the Markdown preview no longer copies the document every frame, pasting and duplicating lines no longer copy the rest of the file, and with word wrap on an edit measures only the lines it changed.
+
 ### 繁體中文
 
 #### 新增
@@ -25,6 +36,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 #### 變更
 
 - 說明選單的「自動檢查更新（每日）」開關改為可勾選的選單項目；字型名稱分組（[ABCDE] …）與其他子選單對齊。
+
+#### 修正
+
+- 開著 Markdown 預覽分頁時拖曳分頁，不再當機或移動到錯的文件。
+- 「過濾行」啟用時關閉或重新排列分頁，不再當機或改到其他分頁的摺疊狀態。
+- 在十六進位模式修改後復原，不再把先前未存檔的文字修改標成已存檔；在十六進位模式存檔後再復原，也會重新視為已修改。
+- 正規表達式取代的 Unix 與 UltraEdit 語法會保留 `$` 文字（先前 `$price` 會變成空字串），Unix 語法的 `\\` 輸出一個反斜線。先前在 Unix 語法以 `$$` 表示一個 `$` 的取代文字，現在會輸出兩個。
+- 在選取範圍與磁碟檔案中全部取代時，改為與搜尋相同的逐行比對，`\s+$` 這類樣式不再刪除換行。
+- 以多行文字取代書籤行或列塊選取時，會建立真正的多行，並移動後面的書籤。
+- macOS 視窗最小化時，從 Finder 開檔、從 Dock 結束與使用選單列都能正常運作。各平台的自動儲存與磁碟檔案變更檢查也會繼續執行。
+- 大型檔案反應更快：Markdown 預覽不再每個畫面複製整份文件，貼上與複製行不再複製檔案其餘內容，自動換行時只量測有變動的行。
 
 ## [0.6.15] - 2026-12-19
 
