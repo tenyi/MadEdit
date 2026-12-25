@@ -1105,7 +1105,13 @@ impl App {
         };
         #[cfg(target_os = "linux")]
         native.register_window(_frame);
-        for action in native.take_actions() {
+        let actions = native.take_actions();
+        // Commands run in `ui`, which eframe skips while the window is minimized.
+        if !actions.is_empty() && ctx.input(|i| i.viewport().minimized) == Some(true) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        for action in actions {
             self.run_menu_action(ctx, action);
         }
     }

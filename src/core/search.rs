@@ -520,7 +520,8 @@ fn translate_ultraedit_replacement(rep: &str) -> String {
                 }
                 None => out.push('^'),
             },
-            '$' => out.push('$'),
+            // 展開語法把 `$名稱` 當成捕獲引用，字面 `$` 必須寫成 `$$`
+            '$' => out.push_str("$$"),
             c => out.push(c),
         }
     }
@@ -528,7 +529,7 @@ fn translate_ultraedit_replacement(rep: &str) -> String {
 }
 
 /// 翻譯 Unix 老語法的取代串：`\1`–`\9` → `${1}`…`${9}`（UE 的 Unix 標記引用記號）、
-/// `\t`/`\n`/`\r`/`\f` → 實際控制字元；其餘 `$` 是普通文字（展開語法不做 `$` 轉義）。
+/// `\t`/`\n`/`\r`/`\f` → 實際控制字元、`\\` → `\`；`$` 是普通文字（輸出成展開語法的 `$$`）。
 fn translate_unix_replacement(rep: &str) -> String {
     let mut out = String::with_capacity(rep.len());
     let mut chars = rep.chars();
@@ -542,15 +543,14 @@ fn translate_unix_replacement(rep: &str) -> String {
                 Some('n') => out.push('\n'),
                 Some('r') => out.push('\r'),
                 Some('f') => out.push('\u{000C}'),
-                Some('\\') => out.push_str(r"\\"),
+                Some('\\') => out.push('\\'),
                 Some(other) => {
                     out.push('\\');
                     out.push(other);
                 }
                 None => out.push('\\'),
             },
-            // Unix 方言的 `$` 是普通文字，不需展開語法的 `$$` 轉義
-            '$' => out.push('$'),
+            '$' => out.push_str("$$"),
             c => out.push(c),
         }
     }
@@ -907,6 +907,31 @@ pub fn replace_in_text(
     options: &SearchOptions,
 ) -> Result<(String, usize), SearchError> {
     re.replace_all(text, rep, options)
+}
+
+/// [`replace_in_text`] applied to each line of `text` on its own, so `\s` or `[^x]` cannot match
+/// a line break, as in the searches. Line terminators (`\n`, `\r\n`) are kept.
+pub fn replace_in_each_line(
+    text: &str,
+    re: &SearchRegex,
+    rep: &str,
+    options: &SearchOptions,
+) -> Result<(String, usize), SearchError> {
+    let mut out = String::with_capacity(text.len());
+    let mut count = 0;
+    for full in text.split_inclusive('\n') {
+        let line = full.strip_suffix('\n').unwrap_or(full);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if re.is_match(line)? {
+            let (new, n) = replace_in_text(line, re, rep, options)?;
+            out.push_str(&new);
+            count += n;
+        } else {
+            out.push_str(line);
+        }
+        out.push_str(&full[line.len()..]);
+    }
+    Ok((out, count))
 }
 
 /// Line breaks in `s` become separate lines: `\r\n` and a lone `\r` count as `\n`.
@@ -2039,7 +2064,7 @@ mod tests {
         let re = compile_flavor(r"(\d)x(\d)", RegexFlavor::Unix);
         let (text, n) =
             replace_in_text("1x2 3x4", &re, r"\2x\1 $$", &rep_options(RegexFlavor::Unix)).unwrap();
-        assert_eq!((text.as_str(), n), ("2x1 $ 4x3 $", 2));
+        assert_eq!((text.as_str(), n), ("2x1 $$ 4x3 $$", 2));
     }
 
     #[test]
@@ -2096,6 +2121,30 @@ mod tests {
         let (text, n) =
             replace_in_text("a,b", &re, "^r^t^n", &rep_options(RegexFlavor::UltraEdit)).unwrap();
         assert_eq!((text.as_str(), n), ("a\r\t\nb", 1));
+    }
+
+    #[test]
+    fn test_literal_dollar_and_backslash_in_replacements() {
+        for flavor in [RegexFlavor::Unix, RegexFlavor::UltraEdit] {
+            let re = compile_flavor("cost", flavor);
+            let (text, n) =
+                replace_in_text("cost", &re, "$price ${x} $1", &rep_options(flavor)).unwrap();
+            assert_eq!((text.as_str(), n), ("$price ${x} $1", 1), "{flavor:?}");
+        }
+        let re = compile_flavor("/", RegexFlavor::Unix);
+        let (text, _) =
+            replace_in_text("a/b", &re, r"\\", &rep_options(RegexFlavor::Unix)).unwrap();
+        assert_eq!(text, r"a\b");
+    }
+
+    #[test]
+    fn test_replace_in_each_line_keeps_line_breaks() {
+        let opts = rep_options(RegexFlavor::Unix);
+        let re = compile_flavor(r"\s+$", RegexFlavor::Unix);
+        assert_eq!(
+            replace_in_each_line("a  \r\n\r\n\tb \n\nc ", &re, "", &opts).unwrap(),
+            ("a\r\n\r\n\tb\n\nc".to_string(), 3)
+        );
     }
 
     #[test]

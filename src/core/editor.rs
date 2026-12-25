@@ -727,9 +727,7 @@ impl EditorState {
         let cloned_lines: Vec<String> = self.lines[min_line..=max_line].to_vec();
         let delta = max_line - min_line + 1;
 
-        for (offset, line_str) in cloned_lines.into_iter().enumerate() {
-            self.lines.insert(max_line + 1 + offset, line_str);
-        }
+        self.lines.splice(max_line + 1..max_line + 1, cloned_lines);
 
         // 書籤同步位移
         self.adjust_bookmarks_after_insertion(max_line, delta);

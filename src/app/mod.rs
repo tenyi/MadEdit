@@ -243,6 +243,8 @@ pub struct App {
     quick_in_menubar: bool,
     fullscreen: bool,
     last_autosave: f64,
+    /// egui time and wall clock of the last visible frame; see `periodic`.
+    ui_clock: (f64, std::time::Instant),
     last_disk_check: f64,
     /// 上一幀視窗是否有焦點；重新取得焦點時立即檢查外部修改，不必等下一個 1.5 秒週期。
     was_focused: bool,
@@ -409,6 +411,7 @@ impl App {
             quick_in_menubar: false,
             fullscreen: false,
             last_autosave: 0.0,
+            ui_clock: (0.0, std::time::Instant::now()),
             last_disk_check: 0.0,
             was_focused: true,
             auto_reload_was_on,
@@ -1574,8 +1577,14 @@ impl App {
         }
     }
 
+    /// Watches the files on disk and saves automatically. Called from `logic`, so it goes on
+    /// while the window is hidden; egui's clock then stands still, so the time since the last
+    /// visible frame is added to it.
     fn periodic(&mut self, ctx: &egui::Context) {
-        let now = ctx.input(|i| i.time);
+        let (ui_time, ui_at) = self.ui_clock;
+        let now = ctx
+            .input(|i| i.time)
+            .max(ui_time + ui_at.elapsed().as_secs_f64());
         if now - self.last_disk_check > 1.5 {
             self.last_disk_check = now;
             self.check_disk_changes();
@@ -1594,6 +1603,11 @@ impl App {
                 self.save_with(id, None, false);
             }
         }
+        ctx.request_repaint_after(std::time::Duration::from_millis(1500));
+    }
+
+    fn expire_status(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
         if let Some((_, t)) = &mut self.status {
             if *t == 0.0 {
                 *t = now;
@@ -1601,7 +1615,6 @@ impl App {
                 self.status = None;
             }
         }
-        ctx.request_repaint_after(std::time::Duration::from_millis(1500));
     }
 
     fn save_session(&mut self) {
@@ -2089,31 +2102,37 @@ impl App {
         let drag_payload = egui::DragAndDrop::payload::<usize>(ui.ctx()).map(|p| *p);
         if let Some(src) = drag_payload
             && drag_stopped_flag
-            && let Some(from) = tab_shapes.iter().position(|&(i, ..)| i == src)
+            && tab_shapes.iter().any(|&(i, ..)| i == src)
             && let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos())
             && strip.contains(pos)
         {
-            // 指針所在位置 = 插入空位（以分頁中點為界）
+            // `tab_shapes` also holds Markdown preview tabs, so its positions are not indices
+            // into `self.tabs`: drop after every document that has a tab left of the pointer.
+            let from = src;
             let to = tab_shapes
                 .iter()
-                .position(|&(_, r, ..)| pos.x < r.center().x)
-                .unwrap_or(self.tabs.len());
+                .take_while(|&&(_, r, ..)| pos.x >= r.center().x)
+                .last()
+                .map_or(0, |&(i, ..)| i + 1);
             // 移除來源後再插入：gap 在來源右側時索引要減一
             let dst = if to > from { to - 1 } else { to };
             if dst != from {
                 let tab = self.tabs.remove(from);
                 self.tabs.insert(dst, tab);
                 // 激活索引跟著搬移的分頁走
-                let a = self.active;
-                self.active = if a == from {
-                    dst
-                } else if from < a && a <= dst {
-                    a - 1
-                } else if dst <= a && a < from {
-                    a + 1
-                } else {
-                    a
+                let moved = |a: usize| {
+                    if a == from {
+                        dst
+                    } else if from < a && a <= dst {
+                        a - 1
+                    } else if dst <= a && a < from {
+                        a + 1
+                    } else {
+                        a
+                    }
                 };
+                self.active = moved(self.active);
+                self.prev_active = moved(self.prev_active);
                 // 搬移後本幀繪製時記錄的 activate／close 索引已過期，丟棄以免誤觸
                 activate = None;
                 close = None;
@@ -2500,7 +2519,7 @@ impl App {
             self.sync_clipboard_from_system();
             let fill = self.settings.auto_fill_column_paste;
             let doc = self.doc_mut();
-            let hint = doc.to_end_hint();
+            let hint = doc.paste_hint();
             doc.edit(crate::core::document::EditKind::Other, hint, |ed| {
                 ed.paste_from_clipboard(fill)
             });
@@ -2705,6 +2724,24 @@ impl eframe::App for App {
         for files in requests {
             self.open_external_files(ctx, files);
         }
+        #[cfg(target_os = "macos")]
+        {
+            let files = crate::macos::take_open_files();
+            if !files.is_empty() {
+                self.open_external_files(ctx, files);
+            }
+            // 系統選單與 Dock 的結束請求也必須經過未儲存確認。
+            if crate::macos::take_quit_requested() {
+                self.request_close(self.tabs.iter().map(|t| t.doc.id).collect(), true);
+                if self.confirm.is_some() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+            }
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        self.poll_native_menu(ctx, _frame);
+        self.periodic(ctx);
         // eframe stops calling `ui` for a minimized, occluded or locked window and only
         // runs `logic`: script output must be collected here, or the reader threads
         // block on a full output pipe until the script stalls on its next write.
@@ -2751,6 +2788,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.ui_clock = (ctx.input(|i| i.time), std::time::Instant::now());
 
         // 啟用分頁變化即視為「存取」該檔案：最近存取清單隨開啟／切換即時刷新
         // （與文件視圖面板的「最近存取」一致；未存檔與預覽分頁沒有路徑，不登記）。
@@ -2765,17 +2803,6 @@ impl eframe::App for App {
             {
                 self.settings.add_recent_file(path);
             }
-        }
-
-        #[cfg(target_os = "macos")]
-        for path in crate::macos::take_open_files() {
-            self.open_path(&path);
-        }
-        #[cfg(target_os = "macos")]
-        if crate::macos::take_quit_requested() {
-            // 系統選單與 Dock 的結束請求也必須經過未儲存確認。
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            self.pending.push(C::Exit);
         }
 
         // The fonts set last frame are active now. Widths measured in that frame came from the
@@ -2843,13 +2870,11 @@ impl eframe::App for App {
 
         self.handle_shortcuts(&ctx);
         self.poll_macro(&ctx);
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        self.poll_native_menu(&ctx, _frame);
         let pending = std::mem::take(&mut self.pending);
         for c in pending {
             self.run(&ctx, c);
         }
-        self.periodic(&ctx);
+        self.expire_status(&ctx);
         self.poll_updates(&ctx);
 
         let show_bars = !self.post_it;

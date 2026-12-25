@@ -246,6 +246,11 @@ impl App {
             }
         };
         let search_opts = self.search_options();
+        let cross_line = crate::core::search::pattern_may_span_lines(
+            &query,
+            search_opts.use_regex,
+            search_opts.flavor,
+        );
         let opts = self.settings.find_in_files.clone();
         self.fif.cancel.store(true, Ordering::Relaxed);
         self.fif.results.clear();
@@ -417,10 +422,13 @@ impl App {
                             }));
                             continue;
                         }
+                        let replace = if cross_line {
+                            crate::core::search::replace_in_text
+                        } else {
+                            crate::core::search::replace_in_each_line
+                        };
                         // A failure writes nothing to the file.
-                        let Ok((new_text, count)) =
-                            crate::core::search::replace_in_text(&d.text, &re, rep, &search_opts)
-                        else {
+                        let Ok((new_text, count)) = replace(&d.text, &re, rep, &search_opts) else {
                             let _ = tx.send(Msg::Note(Note::Skipped {
                                 path: f.clone(),
                                 reason: Skip::MatchLimit,

@@ -167,6 +167,20 @@ impl ViewState {
             self.wrap.key = Some(key);
         }
         let lines = &doc.editor.lines;
+        // Exactly one edit since the last check: move the cached lines with it and look only
+        // at the lines it wrote. Anything else falls back to checking every line.
+        let mut check = 0..lines.len();
+        if let Some((version, start, removed, inserted)) = doc.last_change
+            && version == doc.version
+            && self.wrap.checked_version == Some(version - 1)
+            && start + removed <= self.wrap.per_line.len()
+            && self.wrap.per_line.len() + inserted == lines.len() + removed
+        {
+            self.wrap
+                .per_line
+                .splice(start..start + removed, std::iter::repeat_n(None, inserted));
+            check = start..start + inserted;
+        }
         if self.wrap.per_line.len() != lines.len() {
             self.wrap.per_line.resize(lines.len(), None);
             self.wrap.checked_version = None;
@@ -175,7 +189,10 @@ impl ViewState {
             return;
         }
         let max_w = lay.wrap_width.max(widths.cell_w * 4.0);
-        for (slot, line) in self.wrap.per_line.iter_mut().zip(lines.iter()) {
+        for (slot, line) in self.wrap.per_line[check.clone()]
+            .iter_mut()
+            .zip(&lines[check])
+        {
             let hash = content_hash(line);
             if slot.as_ref().is_some_and(|w| w.hash == hash) {
                 continue;
