@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.6.16] - 2026-12-27
+
 ### Added
 
 - On macOS the menus now live in the system menu bar at the top of the screen, with the standard application menu (About, Options… ⌘,, Services, Hide ⌘H, Hide Others ⌥⌘H, Show All, Quit ⌘Q); the in-window menu bar is no longer shown there. Check marks, enabled states, recent files and the window list follow the app as it changes. Other shortcuts stay with the editor, so ⌘C/⌘V keep working in dialog text fields.
@@ -707,7 +709,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - Initial project. The Slint version implemented encoding support, a custom-drawn editor, a large-file engine, rectangular selection, find and replace, syntax highlighting, go-to-line, line endings, bookmarks, external change monitoring and the classic UI.
 
-[Unreleased]: https://github.com/tenyi/MadEdit/compare/v0.6.15...HEAD
+[Unreleased]: https://github.com/tenyi/MadEdit/compare/v0.6.16...HEAD
+[0.6.16]: https://github.com/tenyi/MadEdit/compare/v0.6.15...v0.6.16
 [0.6.15]: https://github.com/tenyi/MadEdit/compare/v0.6.14...v0.6.15
 [0.6.14]: https://github.com/tenyi/MadEdit/compare/v0.6.13...v0.6.14
 [0.6.13]: https://github.com/tenyi/MadEdit/compare/v0.6.12...v0.6.13
