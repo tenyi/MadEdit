@@ -15,14 +15,17 @@ use crate::core::settings::GraphicsBackend;
 use crate::core::settings::{
     AppIconTheme, DEFAULT_EDITOR_FONT_SIZE, DEFAULT_UI_FONT_SIZE, GpuPreference, OpenViewMode,
     PrintOptions, Settings, SortOptions, ThemeChoice, ThemeColors, ToolbarIconSize,
-    ToolbarIconTheme, UiLanguage, WidthOptions, theme_presets,
+    ToolbarIconTheme, UiLanguage, UpdateChannel, WidthOptions, theme_presets,
 };
 use crate::core::spell;
 use crate::core::syntax;
 use crate::core::textops::{self, WordCount};
 
 /// 對話框視窗：第一次出現時置於主視窗中央（之後可自由拖曳）
-fn dialog_window(ctx: &egui::Context, title: impl Into<egui::WidgetText>) -> egui::Window<'static> {
+pub(super) fn dialog_window(
+    ctx: &egui::Context,
+    title: impl Into<egui::WidgetText>,
+) -> egui::Window<'static> {
     // Dialogs are not collapsible: the title-bar arrow only hides the content and looks dated.
     egui::Window::new(title)
         .pivot(egui::Align2::CENTER_CENTER)
@@ -33,7 +36,7 @@ fn dialog_window(ctx: &egui::Context, title: impl Into<egui::WidgetText>) -> egu
 /// Sets a dialog's content width and its form style: taller, roomier controls than the compact
 /// menus and toolbar, and outlined fields, which would otherwise vanish into the light theme's
 /// cards. Call it first in every dialog and confirmation.
-fn begin_dialog(ui: &mut egui::Ui, width: f32) {
+pub(super) fn begin_dialog(ui: &mut egui::Ui, width: f32) {
     ui.set_width(width);
     let spacing = ui.spacing_mut();
     spacing.button_padding = egui::vec2(10.0, 4.0);
@@ -44,7 +47,7 @@ fn begin_dialog(ui: &mut egui::Ui, width: f32) {
 /// Whether Enter should run the dialog's primary action: no widget has the keyboard (a
 /// single-line field gives it up on Enter, a focused button takes Enter for itself) and the
 /// dialog is not ignoring keys (see `show_dialogs`).
-fn enter_pressed(ui: &egui::Ui, ignore_keys: bool) -> bool {
+pub(super) fn enter_pressed(ui: &egui::Ui, ignore_keys: bool) -> bool {
     !ignore_keys && ui.memory(|m| m.focused().is_none()) && ui.input(|i| i.key_pressed(Key::Enter))
 }
 
@@ -85,7 +88,7 @@ fn field_button(ui: &mut egui::Ui, text: &str, tip: &str, name: &str) -> egui::R
 
 /// A dialog's button row below a separator, right-aligned like the Options dialog. `add` lays
 /// the buttons out right to left, so the first one it adds (the primary action) is rightmost.
-fn footer<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+pub(super) fn footer<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.add_space(4.0);
     ui.separator();
     ui.add_space(2.0);
@@ -99,7 +102,7 @@ fn footer<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
 }
 
 /// A dialog's content width: `width`, or less when the main window is narrower.
-fn dialog_width(ctx: &egui::Context, width: f32) -> f32 {
+pub(super) fn dialog_width(ctx: &egui::Context, width: f32) -> f32 {
     width
         .min(ctx.content_rect().width() - DIALOG_SIDE_MARGIN)
         .max(240.0)
@@ -108,7 +111,11 @@ fn dialog_width(ctx: &egui::Context, width: f32) -> f32 {
 /// A dialog's content above its footer. It scrolls when the main window is too short for it,
 /// so the footer buttons always stay on screen. Shorter content keeps its natural height.
 /// `opened` (the dialog's first frame) starts it at the top rather than where it was left.
-fn dialog_body<R>(ui: &mut egui::Ui, opened: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+pub(super) fn dialog_body<R>(
+    ui: &mut egui::Ui,
+    opened: bool,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
     let max_height = (ui.ctx().content_rect().height() - DIALOG_CHROME_HEIGHT).max(80.0);
     // Without the minimum, the window's sizing pass squeezes the area to the default window
     // height and pushes the footer out of the window.
@@ -288,6 +295,8 @@ pub enum Dialog {
     Shortcuts {
         filter: String,
     },
+    /// Online update details, download progress, and restart-to-apply prompt.
+    Update,
 }
 
 /// Paints a macOS Settings-style rounded gradient badge with a crisp vector glyph for each
@@ -2303,6 +2312,7 @@ impl App {
                         });
                     });
             }
+            Dialog::Update => self.update_dialog(ctx, opened, ignore_keys, &mut open, &mut close),
         }
         if let Some(next) = switch_to {
             self.dialog = Some(next);
@@ -2968,6 +2978,35 @@ impl App {
                         form::section(ui, self.t("opt.sec.search", "搜尋"), |s| {
                             s.row(self.t("opt.search_chars", "搜尋結果每行最多字元："), |ui| form::number_field(ui, egui::DragValue::new(&mut draft.max_search_result_chars).range(20..=1000)));
                         });
+                        form::section(ui, self.t("opt.sec.updates", "線上更新"), |s| {
+                            s.toggle(self.t("updates.auto", "自動檢查更新（每日）"), &mut draft.auto_check_updates);
+                            let channels = [
+                                (UpdateChannel::Stable, self.t("opt.update_channel_stable", "正式版（建議）")),
+                                (UpdateChannel::Prerelease, self.t("opt.update_channel_prerelease", "包含預覽版")),
+                            ];
+                            s.row(self.t("opt.update_channel", "更新通道："), |ui| {
+                                let selected: &str = channels
+                                    .iter()
+                                    .find(|(v, _)| *v == draft.update_channel)
+                                    .map(|(_, l)| *l)
+                                    .unwrap_or("");
+                                let size = egui::vec2(200.0, ui.available_height());
+                                ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    egui::ComboBox::from_id_salt("update-channel")
+                                        .selected_text(selected)
+                                        .truncate()
+                                        .width(200.0)
+                                        .show_ui(ui, |ui| {
+                                            for (value, label) in &channels {
+                                                ui.selectable_value(&mut draft.update_channel, *value, *label);
+                                            }
+                                        })
+                                        .response
+                                        .on_hover_text(selected);
+                                });
+                            });
+                            s.note(self.t("opt.update_channel_note", "正式版僅接收穩定發行；預覽版可能包含尚未穩定的新功能。"));
+                        });
                     }
                     1 => {
                         form::section(ui, self.t("opt.sec.layout", "排版與縮排"), |s| {
@@ -3256,12 +3295,16 @@ impl App {
             let new = self.settings.with_edits(base, draft);
             let spell_changed = new.spell_language != self.settings.spell_language
                 || new.personal_dictionary != self.settings.personal_dictionary;
+            let channel_changed = new.update_channel != self.settings.update_channel;
             // A previewed editor family may already be installed. Check fixed-width
             // compatibility once the family becomes a saved preference.
             let editor_font_saved = new.font_family != self.settings.font_family;
             self.fonts_changed |= editor_font_saved;
             self.editor_font_changed |= editor_font_saved;
             self.settings = new;
+            if channel_changed {
+                self.updates.clear_for_channel_change();
+            }
             self.rebuild_bindings();
             if spell_changed && self.settings.spell_check {
                 self.load_spell();

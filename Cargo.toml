@@ -12,6 +12,7 @@ winit = { path = "vendor/winit-pre" }
 [dependencies]
 ureq = { version = "~3.5", default-features = false, features = ["rustls"] }
 semver = "1"
+sha2 = "0.10"
 tempfile = "3"
 arboard = "3"
 chrono = "0.4"
@@ -61,6 +62,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 x11rb = "0.13"
 raw-window-handle = "0.6"
+flate2 = "1"
+tar = "0.4"
 
 # Windows 自绘标题栏：拦截 WM_NCHITTEST 提供缩放边框与原生拖动/按钮行为
 [target.'cfg(windows)'.dependencies]
@@ -68,11 +71,13 @@ windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_HiDpi",
 ] }
 raw-window-handle = "0.6"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [build-dependencies]
 embed-resource = "3.0.6"
