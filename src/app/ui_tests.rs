@@ -2746,6 +2746,39 @@ fn dialogs_keep_their_buttons_inside(size: egui::Vec2) {
             "FavoriteName at {size:?}: 確定 at {r:?} is outside its window"
         );
     }
+    // Online Update dialog is opened from the banner or manual check; test it directly.
+    h.state_mut().updates.set_test_state(
+        sample_update_release(),
+        crate::core::update::InstallTarget::InPlace {
+            kind: crate::core::update::ApplyKind::MacApp,
+            target: std::path::PathBuf::from("/Applications/MadEdit.app"),
+        },
+        None,
+    );
+    h.state_mut().dialog = Some(Dialog::Update);
+    h.run_steps(4);
+    let windows: Vec<egui::Rect> = h
+        .query_all_by(|n| n.role() == Role::Window)
+        .map(|n| n.rect())
+        .collect();
+    let rects: Vec<egui::Rect> = h
+        .query_all_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("下載並更新"))
+        .map(|n| n.rect())
+        .collect();
+    assert!(
+        !rects.is_empty(),
+        "Update at {size:?}: no 下載並更新 button"
+    );
+    for r in rects {
+        assert!(
+            screen.contains_rect(r),
+            "Update at {size:?}: 下載並更新 at {r:?} is off screen"
+        );
+        assert!(
+            windows.iter().any(|w| w.contains_rect(r)),
+            "Update at {size:?}: 下載並更新 at {r:?} is outside its window {windows:?}"
+        );
+    }
 }
 
 /// Opens a dialog through its command and clicks one of its buttons.
@@ -14773,4 +14806,343 @@ fn test_autosave_continues_while_the_window_is_hidden() {
     s.ui_clock.1 -= std::time::Duration::from_secs(61);
     let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| s.periodic(ctx));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+}
+
+fn sample_update_release() -> crate::core::update::ReleaseInfo {
+    crate::core::update::ReleaseInfo {
+        tag: "v9.9.9".into(),
+        version: "9.9.9".into(),
+        prerelease: false,
+        notes: "- Added online update\n- Improved reliability".into(),
+        html_url: crate::core::update::RELEASES_URL.into(),
+        asset: Some(crate::core::update::ReleaseAsset {
+            name: "MadEdit-9.9.9-macOS-arm64.dmg".into(),
+            download_url:
+                "https://github.com/tenyi/MadEdit/releases/download/v9.9.9/MadEdit-9.9.9-macOS-arm64.dmg"
+                    .into(),
+            sha256_url: Some(
+                "https://github.com/tenyi/MadEdit/releases/download/v9.9.9/MadEdit-9.9.9-macOS-arm64.dmg.sha256"
+                    .into(),
+            ),
+            size: 10 * 1024 * 1024,
+        }),
+        expected_asset_name: Some("MadEdit-9.9.9-macOS-arm64.dmg".into()),
+    }
+}
+
+/// Restart-to-update must run the unsaved-changes confirmation first; cancelling it keeps
+/// the staged update ready without leaving a stale exit trigger.
+#[test]
+fn test_update_restart_respects_unsaved_confirmation_and_handoff() {
+    use crate::core::update::{ApplyKind, InPlaceApply, InstallTarget, PreparedUpdate};
+    use std::sync::{Arc, Mutex};
+
+    let mut h = harness();
+    h.state_mut().settings.ui_language = crate::core::settings::UiLanguage::ZhTw;
+    let handoff = Arc::new(Mutex::new(None));
+    h.state_mut().update_handoff = Some(handoff.clone());
+
+    let apply = InPlaceApply {
+        tag: "v9.9.9".into(),
+        kind: ApplyKind::MacApp,
+        staged_src: std::path::PathBuf::from("/tmp/staging/MadEdit.app"),
+        staging_root: std::path::PathBuf::from("/tmp/staging"),
+        helper_exe: std::path::PathBuf::from("/tmp/staging/MadEdit.app/Contents/MacOS/MadEdit"),
+        install_dst: std::path::PathBuf::from("/Applications/MadEdit.app"),
+    };
+    h.state_mut().updates.set_test_state(
+        sample_update_release(),
+        InstallTarget::InPlace {
+            kind: ApplyKind::MacApp,
+            target: std::path::PathBuf::from("/Applications/MadEdit.app"),
+        },
+        Some(PreparedUpdate::InPlace(apply.clone())),
+    );
+    // Dirty document blocks immediate exit.
+    h.state_mut().doc_mut().replace_all_text("unsaved text");
+    h.state_mut().dialog = Some(Dialog::Update);
+    h.run_steps(3);
+
+    h.get_by(|n| {
+        n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("重新啟動並更新")
+    })
+    .click();
+    h.run_steps(3);
+    assert!(
+        !h.state().allow_close,
+        "unsaved document must block restart"
+    );
+    assert!(matches!(
+        h.state().confirm,
+        Some(Confirm::Close { exit: true, .. })
+    ));
+
+    // Cancel confirmation: staged update is restored and exit is aborted.
+    h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("取消"))
+        .click();
+    h.run_steps(3);
+    assert!(!h.state().allow_close);
+    assert!(h.state().updates.apply_on_exit.is_none());
+    assert!(matches!(
+        h.state().updates.prepared,
+        Some(PreparedUpdate::InPlace(_))
+    ));
+
+    // Once documents are clean, restarting sets `allow_close` and populates `update_handoff` on exit.
+    h.state_mut().doc_mut().undo();
+    assert!(!h.state().doc().is_modified());
+    h.state_mut().trigger_update_restart();
+    h.run_steps(2);
+    assert!(h.state().allow_close);
+    eframe::App::on_exit(h.state_mut());
+    assert_eq!(handoff.lock().unwrap().as_ref(), Some(&apply));
+}
+
+/// Update banner opens the Update dialog, and skipping persists `skipped_update`.
+#[test]
+fn test_update_banner_opens_dialog_and_skip_persists() {
+    use crate::core::update::{ApplyKind, InstallTarget};
+
+    let mut h = harness();
+    h.state_mut().settings.ui_language = crate::core::settings::UiLanguage::ZhTw;
+    h.state_mut().updates.set_test_state(
+        sample_update_release(),
+        InstallTarget::InPlace {
+            kind: ApplyKind::MacApp,
+            target: std::path::PathBuf::from("/Applications/MadEdit.app"),
+        },
+        None,
+    );
+    h.run_steps(3);
+
+    h.get_by(|n| {
+        n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("檢視更新…")
+    })
+    .click();
+    h.run_steps(3);
+    assert!(matches!(h.state().dialog, Some(Dialog::Update)));
+
+    h.get_by(|n| {
+        n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("略過此版本")
+    })
+    .click();
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
+    assert!(h.state().updates.available.is_none());
+    assert_eq!(h.state().settings.skipped_update, "v9.9.9");
+}
+
+/// Switching the update channel in Options persists the choice and clears stale update notices.
+#[test]
+fn test_options_update_channel_persists_and_clears_stale_notice() {
+    use crate::core::settings::UpdateChannel;
+    use crate::core::update::{ApplyKind, InstallTarget};
+
+    let mut h = harness();
+    h.state_mut().settings.ui_language = crate::core::settings::UiLanguage::ZhTw;
+    h.state_mut().updates.set_test_state(
+        sample_update_release(),
+        InstallTarget::InPlace {
+            kind: ApplyKind::MacApp,
+            target: std::path::PathBuf::from("/Applications/MadEdit.app"),
+        },
+        None,
+    );
+    assert_eq!(h.state().settings.update_channel, UpdateChannel::Stable);
+
+    h.state_mut().pending.push(C::Options);
+    h.run_steps(4);
+    let scroll_pos = h.get_by_label("跟隨系統（預設）").rect().center();
+    h.event(Event::PointerMoved(scroll_pos));
+    h.event(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -2000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(10);
+    h.get_by_label("正式版（建議）").click();
+    h.run_steps(3);
+    h.get_by_label("包含預覽版").click();
+    h.run_steps(3);
+    h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("確定"))
+        .click();
+    h.run_steps(3);
+
+    assert_eq!(h.state().settings.update_channel, UpdateChannel::Prerelease);
+    assert!(h.state().updates.available.is_none());
+}
+
+fn update_target() -> crate::core::update::InstallTarget {
+    crate::core::update::InstallTarget::InPlace {
+        kind: crate::core::update::ApplyKind::MacApp,
+        target: "/Applications/MadEdit.app".into(),
+    }
+}
+
+/// A prepared update whose staging folder really exists, in a temporary folder.
+fn staged_update(
+    dir: &std::path::Path,
+) -> (std::path::PathBuf, crate::core::update::PreparedUpdate) {
+    let root = dir.join("madedit-update-9.9.9-1");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("payload"), "x").unwrap();
+    let apply = crate::core::update::InPlaceApply {
+        tag: "v9.9.9".into(),
+        kind: crate::core::update::ApplyKind::MacApp,
+        staged_src: root.join("MadEdit.app"),
+        staging_root: root.clone(),
+        helper_exe: root.join("MadEdit"),
+        install_dst: "/Applications/MadEdit.app".into(),
+    };
+    (root, crate::core::update::PreparedUpdate::InPlace(apply))
+}
+
+/// "Remind me later" hides the banner only; Check for Updates still offers the ready update.
+#[test]
+fn test_update_reminder_keeps_the_prepared_update_reachable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, prepared) = staged_update(tmp.path());
+    let mut h = harness();
+    h.state_mut()
+        .updates
+        .set_test_state(sample_update_release(), update_target(), Some(prepared));
+    h.run_steps(3);
+    h.get_by_label("稍後提醒").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("稍後提醒").is_none(), "banner is hidden");
+
+    let ctx = h.ctx.clone();
+    h.state_mut().start_update_check(&ctx, true);
+    h.run_steps(3);
+    assert!(matches!(h.state().dialog, Some(Dialog::Update)));
+    assert!(h.query_by_label("重新啟動並更新").is_some());
+
+    // Quitting without applying deletes the staged files.
+    assert!(root.exists());
+    eframe::App::on_exit(h.state_mut());
+    assert!(!root.exists());
+}
+
+/// A check result must not replace a dialog the user is working in.
+#[test]
+fn test_update_result_waits_for_the_open_dialog() {
+    let mut h = harness();
+    h.state_mut().pending.push(C::Options);
+    h.run_steps(4);
+    assert!(matches!(h.state().dialog, Some(Dialog::Options { .. })));
+    h.state_mut()
+        .updates
+        .set_test_check_result(sample_update_release());
+    h.run_steps(4);
+    assert!(h.state().updates.available.is_some());
+    assert!(matches!(h.state().dialog, Some(Dialog::Options { .. })));
+
+    h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("取消"))
+        .click();
+    h.run_steps(4);
+    assert!(matches!(h.state().dialog, Some(Dialog::Update)));
+}
+
+/// Changing the channel drops a running check and download along with their results.
+#[test]
+fn test_update_channel_change_drops_running_work() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, prepared) = staged_update(tmp.path());
+    let mut h = harness();
+    let updates = &mut h.state_mut().updates;
+    updates.set_test_state(
+        sample_update_release(),
+        update_target(),
+        Some(prepared.clone()),
+    );
+    updates.set_test_check_result(sample_update_release());
+    let cancel = updates.set_test_job(prepared);
+    updates.clear_for_channel_change();
+    assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(!root.exists());
+    h.run_steps(4);
+    let app = h.state();
+    assert!(!app.updates.busy());
+    assert!(app.updates.available.is_none() && app.updates.prepared.is_none());
+    assert!(app.dialog.is_none());
+}
+
+/// No two buttons of the update dialog overlap or leave the window, in any language or state.
+#[test]
+fn test_update_dialog_buttons_never_overlap() {
+    use crate::core::settings::UiLanguage as L;
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT as _;
+    let tmp = tempfile::tempdir().unwrap();
+    let (_, staged) = staged_update(tmp.path());
+    let downloaded = crate::core::update::PreparedUpdate::Downloaded {
+        tag: "v9.9.9".into(),
+        file_path: tmp.path().join("MadEdit.dmg"),
+    };
+    let mut no_asset = sample_update_release();
+    no_asset.asset = None;
+    let states = [
+        (sample_update_release(), None),
+        (no_asset, None),
+        (sample_update_release(), Some(staged)),
+        (sample_update_release(), Some(downloaded)),
+    ];
+    for size in [egui::vec2(400.0, 300.0), egui::vec2(1100.0, 720.0)] {
+        for language in [
+            L::En,
+            L::ZhTw,
+            L::ZhCn,
+            L::Ja,
+            L::Ko,
+            L::De,
+            L::Es,
+            L::Fr,
+            L::It,
+            L::Pt,
+        ] {
+            let mut h = harness();
+            h.set_size(size);
+            h.state_mut().settings.ui_language = language;
+            for (i, (release, prepared)) in states.iter().enumerate() {
+                h.state_mut().updates.set_test_state(
+                    release.clone(),
+                    update_target(),
+                    prepared.clone(),
+                );
+                h.state_mut().dialog = Some(Dialog::Update);
+                h.run_steps(5);
+                let dialog = h.get_by(|n| n.role() == Role::Window);
+                let window = dialog.rect();
+                let buttons: Vec<(String, egui::Rect)> = dialog
+                    .query_all_by(|n| n.role() == Role::Button)
+                    .filter_map(|n| Some((n.accesskit_node().label()?, n.rect())))
+                    .collect();
+                assert!(buttons.len() >= 2, "{language:?} {size:?} {i}: {buttons:?}");
+                for (n, (label, rect)) in buttons.iter().enumerate() {
+                    // These two sit in the body, which scrolls in a short window.
+                    let scrolls = [
+                        h.state().t("updates.skip", "略過此版本"),
+                        h.state().t("updates.open_browser", "瀏覽器開啟"),
+                    ]
+                    .contains(&label.as_str());
+                    assert!(
+                        window.x_range().contains(rect.left())
+                            && window.x_range().contains(rect.right())
+                            && (scrolls || window.contains_rect(*rect)),
+                        "{language:?} {size:?} {i}: {label} {rect:?} leaves {window:?}"
+                    );
+                    // The body scrolls under the footer, so compare buttons of one row.
+                    for (other, r) in &buttons[n + 1..] {
+                        let same_row = (rect.center().y - r.center().y).abs() < 4.0;
+                        assert!(
+                            !same_row || !rect.shrink(0.5).intersects(r.shrink(0.5)),
+                            "{language:?} {size:?} {i}: {label} {rect:?} overlaps {other} {r:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

@@ -167,6 +167,8 @@ struct ThemeStyle {
 
 pub struct App {
     updates: updates::UpdateState,
+    pub update_handoff:
+        Option<std::sync::Arc<std::sync::Mutex<Option<crate::core::update::InPlaceApply>>>>,
     pub instance: Option<crate::single_instance::Instance>,
     pub settings: Settings,
     pub tabs: Vec<Tab>,
@@ -362,6 +364,7 @@ impl App {
             .flatten();
         let mut app = Self {
             updates: updates::UpdateState::default(),
+            update_handoff: None,
             instance: None,
             settings,
             tabs: Vec::new(),
@@ -508,6 +511,23 @@ impl App {
                 None,
                 Some(&name),
             );
+            app.set_status(msg);
+        }
+        if app.screenshot.is_none()
+            && let Some(dir) = notice_dir.as_deref()
+            && let Some(notice) = crate::core::update::take_update_notice(dir)
+        {
+            let msg = match notice {
+                crate::core::update::UpdateNotice::Updated { version } => {
+                    app.tf("updates.applied", "已更新至 {q}", None, Some(&version))
+                }
+                crate::core::update::UpdateNotice::Failed { detail } => app.tf(
+                    "updates.apply_failed",
+                    "自動更新失敗：{q}",
+                    None,
+                    Some(&detail),
+                ),
+            };
             app.set_status(msg);
         }
         app
@@ -3086,8 +3106,17 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        self.updates.stop_download();
         self.fif.stop_worker();
         self.save_session();
+        if let Some(apply) = self.updates.take_apply_on_exit()
+            && let Some(handoff) = &self.update_handoff
+            && let Ok(mut slot) = handoff.lock()
+        {
+            *slot = Some(apply);
+        }
+        // A prepared update lives only in memory, so its files are useless to the next start.
+        self.updates.discard_prepared();
     }
 }
 

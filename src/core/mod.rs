@@ -17,6 +17,7 @@ pub mod spell;
 pub mod syntax;
 pub mod textops;
 pub mod theme;
+pub mod update;
 
 use std::path::Path;
 

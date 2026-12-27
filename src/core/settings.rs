@@ -37,6 +37,18 @@ pub enum OpenViewMode {
     Hex,
 }
 
+/// Release channel used by the built-in online updater.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum UpdateChannel {
+    /// Stable releases only (skips prereleases).
+    #[default]
+    #[serde(rename = "stable")]
+    Stable,
+    /// Stable and pre-release builds (picks the highest semver release).
+    #[serde(rename = "prerelease")]
+    Prerelease,
+}
+
 /// 深淺色主題
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ThemeChoice {
@@ -602,6 +614,7 @@ pub const DEFAULT_UI_FONT_SIZE: f32 = 13.0;
 #[serde(default)]
 pub struct Settings {
     pub auto_check_updates: bool,
+    pub update_channel: UpdateChannel,
     pub last_update_check: u64,
     pub skipped_update: String,
     // ── 檢視 ──
@@ -773,6 +786,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             auto_check_updates: true,
+            update_channel: UpdateChannel::Stable,
             last_update_check: 0,
             skipped_update: String::new(),
             font_family: String::new(),

@@ -18,12 +18,29 @@ use std::sync::Arc;
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    // Internal updater handoff subcommands run before GUI/macOS/single-instance setup.
+    let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let (update_cmd, remaining_args) = core::update::parse_startup_args(&raw_args);
+    match update_cmd {
+        Some(core::update::StartupUpdateCmd::Apply(apply_args)) => {
+            if let Err(err) = core::update::run_apply_update(&apply_args) {
+                eprintln!("MadEdit update apply failed: {err}");
+            }
+            return Ok(());
+        }
+        Some(core::update::StartupUpdateCmd::Cleanup(paths)) => {
+            core::update::run_cleanup_paths(&paths);
+        }
+        None => {}
+    }
+    std::thread::spawn(core::update::sweep_stale_staging);
+
     #[cfg(target_os = "macos")]
     macos::install();
     // 命令列：MadEdit [檔案...] [--screenshot <輸出.png>]（截圖供自動化測試使用）
     let mut files = Vec::new();
     let mut screenshot = None;
-    let mut args = std::env::args_os().skip(1);
+    let mut args = remaining_args.into_iter();
     while let Some(a) = args.next() {
         if a == "--screenshot" {
             screenshot = args.next().map(PathBuf::from);
@@ -91,18 +108,40 @@ fn main() -> eframe::Result {
             desc
         });
     }
+    let update_handoff: Arc<std::sync::Mutex<Option<core::update::InPlaceApply>>> =
+        Arc::new(std::sync::Mutex::new(None));
+    let app_handoff = update_handoff.clone();
     let result = eframe::run_native(
         "MadEdit",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             let mut app = app::App::new(cc, files, screenshot);
             if let Some(instance) = instance {
                 instance.attach_context(&cc.egui_ctx);
                 app.instance = Some(instance);
             }
+            app.update_handoff = Some(app_handoff);
             Ok(Box::new(app))
         }),
     );
+    // Launch the staged updater only after `eframe::run_native` returns and drops `App`
+    // (releasing `single_instance`'s lock file and GUI resources cleanly).
+    if let Some(apply) = update_handoff.lock().ok().and_then(|mut g| g.take()) {
+        let config_dir =
+            core::settings::Settings::path().and_then(|p| p.parent().map(PathBuf::from));
+        if let Err(err) = core::update::spawn_apply_update(&apply, config_dir.as_deref()) {
+            eprintln!("MadEdit failed to launch update helper: {err}");
+            core::update::discard_prepared(&core::update::PreparedUpdate::InPlace(apply));
+            if let Some(dir) = config_dir.as_deref() {
+                core::update::write_update_notice(
+                    dir,
+                    &core::update::UpdateNotice::Failed {
+                        detail: err.to_string(),
+                    },
+                );
+            }
+        }
+    }
     // A non-default graphics setting that cannot start must not brick the program: restore
     // defaults and tell the user on the next start. `WGPU_BACKEND` overriding the setting,
     // screenshot captures, or the default itself failing are not blamed on the setting.

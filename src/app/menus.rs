@@ -939,7 +939,7 @@ fn help_menu(b: &mut MenuBuilder) {
     let app = b.app;
     b.item(C::KeyboardShortcuts);
     b.sep();
-    let busy = app.updates.busy();
+    let busy = app.updates.is_checking();
     b.action(
         app.t("updates.check", "檢查更新"),
         !busy,
