@@ -14952,7 +14952,12 @@ fn test_options_update_channel_persists_and_clears_stale_notice() {
 
     h.state_mut().pending.push(C::Options);
     h.run_steps(4);
-    let scroll_pos = h.get_by_label("跟隨系統（預設）").rect().center();
+    // Hover a row at the top of the page: Windows and Linux have extra graphics rows, which push
+    // lower ones out of the scroll area, where the wheel does nothing.
+    let scroll_pos = h
+        .get_by_role_and_label(egui::accesskit::Role::RadioButton, "淺色")
+        .rect()
+        .center();
     h.event(Event::PointerMoved(scroll_pos));
     h.event(Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
