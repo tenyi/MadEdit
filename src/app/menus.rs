@@ -190,6 +190,7 @@ impl MenuNode {
 }
 
 /// All nodes in depth-first pre-order; native menus number their items by this position.
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 pub(crate) fn flatten(nodes: &[MenuNode]) -> Vec<&MenuNode> {
     fn walk<'a>(nodes: &'a [MenuNode], out: &mut Vec<&'a MenuNode>) {
         for node in nodes {

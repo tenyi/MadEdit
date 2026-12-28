@@ -1168,7 +1168,7 @@ fn stage_windows_zip(
     let mut total_written = 0u64;
 
     for i in 0..zip.len() {
-        let mut entry = zip
+        let entry = zip
             .by_index(i)
             .map_err(|e| UpdateError::Extract(e.to_string()))?;
         if entry.is_symlink() {
@@ -2344,9 +2344,12 @@ mod tests {
 
     #[test]
     fn cleanup_safety_rejects_unrelated_paths() {
-        let cache = Path::new("/Users/me/Library/Caches/MadEdit/updates");
+        // Windows paths are only absolute with a drive prefix.
+        let root = if cfg!(windows) { "C:" } else { "" };
+        let abs = |path: &str| PathBuf::from(format!("{root}{path}"));
+        let cache = &abs("/Users/me/Library/Caches/MadEdit/updates");
         assert!(is_safe_cleanup_path(
-            Path::new("/Applications/.madedit-update-old-123.app"),
+            &abs("/Applications/.madedit-update-old-123.app"),
             cache
         ));
         assert!(is_safe_cleanup_path(
@@ -2355,10 +2358,10 @@ mod tests {
         ));
         assert!(!is_safe_cleanup_path(cache, cache));
         assert!(!is_safe_cleanup_path(
-            Path::new("/Applications/MadEdit.app"),
+            &abs("/Applications/MadEdit.app"),
             cache
         ));
-        assert!(!is_safe_cleanup_path(Path::new("/Users/me"), cache));
+        assert!(!is_safe_cleanup_path(&abs("/Users/me"), cache));
         for path in [
             "/Users/me/Library/Caches/MadEdit/updates/../../../Documents",
             "/Users/me/Library/Caches/MadEdit/updates/x/../madedit-update-1.0.0-1",
@@ -2366,10 +2369,13 @@ mod tests {
             "/Users/me/madedit-update-notes",
             "/Users/me/.madedit-update-old-",
             "/Users/me/.madedit-update-old-notes",
-            ".madedit-update-old-123",
         ] {
-            assert!(!is_safe_cleanup_path(Path::new(path), cache), "{path}");
+            assert!(!is_safe_cleanup_path(&abs(path), cache), "{path}");
         }
+        assert!(!is_safe_cleanup_path(
+            Path::new(".madedit-update-old-123"),
+            cache
+        ));
     }
 
     #[test]
