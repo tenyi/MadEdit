@@ -792,6 +792,16 @@ impl App {
         }
     }
 
+    /// The range whose matches are highlighted under the "Selected text" scope: the remembered
+    /// scope or, before the first search, the user's selection that search would arm.
+    fn highlight_range(&self) -> Option<(TextPosition, TextPosition)> {
+        self.selection_scope_bounds_readonly().or_else(|| {
+            let sel = self.doc().editor.selection;
+            (self.tabs[self.active].view.scope_arm_pending && !sel.is_empty() && !sel.is_block())
+                .then(|| (sel.start(), sel.end()))
+        })
+    }
+
     /// "Selected text" scope search: only matches that fall completely inside the range
     /// are accepted; `wrap` cycles within the range only. Returns the match plus whether
     /// it came from the wrap pass (`true` means every match inside the range has now
@@ -2239,16 +2249,6 @@ impl App {
         if self.find.visible {
             self.update_live_search();
         }
-        let highlight = if self.find.visible {
-            self.find
-                .live
-                .regex
-                .clone()
-                .map(|re| (re, self.find.live.pattern_id))
-        } else {
-            None
-        };
-        self.tab_mut().view.find_regex = highlight;
         // A user selection or click made since the last frame resets the
         // highlighted range even when no search runs this frame (O(1), no
         // rescan). It also arms the FIRST search that follows: the pending
@@ -2271,6 +2271,26 @@ impl App {
             } else {
                 None
             };
+        // Under that scope only the matches a search can reach are highlighted; without a
+        // range there are none.
+        let selection_only = self.effective_scope() == SearchScope::Selection;
+        let range = if selection_only {
+            self.highlight_range()
+        } else {
+            None
+        };
+        let highlight = if self.find.visible && (range.is_some() || !selection_only) {
+            self.find
+                .live
+                .regex
+                .clone()
+                .map(|re| (re, self.find.live.pattern_id))
+        } else {
+            None
+        };
+        let view = &mut self.tab_mut().view;
+        view.find_regex = highlight;
+        view.find_regex_range = range;
         // 上一幀點選的產生器插入：在繪製輸入框之前套用（繪製後不插文本）
         if let Some((replace, text)) = self.find.pending_generator.take() {
             let id = if replace {
