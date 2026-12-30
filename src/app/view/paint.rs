@@ -237,6 +237,11 @@ pub(super) fn text(
                 view.find_cache.insert(hash, r.clone());
                 match_ranges = r;
             }
+            // The cache holds the whole line's matches; the range is applied per line here.
+            if let Some((s, e)) = view.find_regex_range {
+                match_ranges
+                    .retain(|&(a, b)| (line, a) >= (s.line, s.col) && (line, b) <= (e.line, e.col));
+            }
         }
         // Empty default spans avoid a per-character table for plain text.
         let line_spans: &[HighlightSpan] = spans

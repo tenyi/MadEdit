@@ -10,11 +10,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - Dependencies are updated to fix known security advisories: `zip` (used by the Windows updater) moves to 9.10.1, and other crates move to their latest compatible releases.
 
+### Fixed
+
+- With the "Selected text" scope, the Find/Replace window highlights only the matches inside the selection instead of those in the whole document.
+
 ### 繁體中文
 
 #### 變更
 
 - 更新相依套件以修正已知的安全性公告：`zip`（Windows 線上更新使用）升至 9.10.1，其他套件升至最新的相容版本。
+
+#### 修正
+
+- 「尋找和取代」視窗選用「選定文字」範圍時，只醒目標示選取範圍內的符合文字，不再標示整份文件。
 
 ## [0.6.16] - 2026-12-27
 

@@ -15151,3 +15151,43 @@ fn test_update_dialog_buttons_never_overlap() {
         }
     }
 }
+
+/// Under the "Selected text" scope only the matches completely inside the range are painted:
+/// for the user's selection before the first search, for the armed scope after it, and for
+/// none without a range. The other scopes highlight the whole document.
+#[test]
+fn test_find_e2e_scope_highlights_only_matches_in_the_selection() {
+    // The number of match-highlight rectangles painted in the last frame.
+    fn highlights(h: &Harness<'static, App>) -> usize {
+        let color = if App::is_dark(&h.ctx) {
+            egui::Color32::from_rgba_unmultiplied(255, 170, 0, 70)
+        } else {
+            egui::Color32::from_rgba_unmultiplied(255, 190, 0, 110)
+        };
+        h.output()
+            .shapes
+            .iter()
+            .filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == color))
+            .count()
+    }
+    let mut h = harness();
+    find_setup(&mut h, "ab ab\nab ab\nab ab", "ab");
+    assert_eq!(highlights(&h), 6, "current file: every match");
+    h.state_mut().settings.search_scope = SearchScope::Selection;
+    h.run_steps(2);
+    assert_eq!(highlights(&h), 0, "no selection: nothing to search");
+    // From inside the first line's second match to the end of the second line.
+    user_select(&mut h, TextPosition::new(0, 4), TextPosition::new(1, 5));
+    h.run_steps(2);
+    assert_eq!(highlights(&h), 2, "before the first search");
+    assert!(h.state_mut().find_next(false));
+    h.run_steps(2);
+    assert_eq!(
+        highlights(&h),
+        2,
+        "the found match does not narrow the range"
+    );
+    h.state_mut().settings.search_scope = SearchScope::CurrentFile;
+    h.run_steps(2);
+    assert_eq!(highlights(&h), 6, "back to the whole document");
+}

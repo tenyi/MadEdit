@@ -148,6 +148,9 @@ pub struct ViewState {
     /// changes whenever the query or its options do (the regex's own text does not show
     /// case-insensitivity).
     pub find_regex: Option<(crate::core::search::SearchRegex, u64)>,
+    /// Limits the highlighted matches to those completely inside this range ("Selected text"
+    /// scope); `None` highlights the whole document.
+    pub find_regex_range: Option<(TextPosition, TextPosition)>,
     /// Character ranges of `find_regex`'s matches per line content hash, for the id in
     /// `find_cache_id`.
     find_cache: HashMap<u64, Vec<(usize, usize)>>,
@@ -205,6 +208,7 @@ impl Default for ViewState {
             preferred_x: None,
             highlight_word: None,
             find_regex: None,
+            find_regex_range: None,
             find_cache: HashMap::new(),
             find_cache_id: 0,
             find_scope: None,
