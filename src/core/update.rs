@@ -28,6 +28,11 @@ const MAX_CHECKSUM_FILE_BYTES: u64 = 16 * 1024;
 const DOWNLOAD_CHUNK_SIZE: usize = 64 * 1024;
 const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(60);
 const STAGING_PREFIX: &str = "madedit-update-";
+const UPDATER_DIR_PREFIX: &str = "madedit-updater-";
+const JOB_FILE_PREFIX: &str = "job-";
+const STATUS_FILE_PREFIX: &str = "status-";
+const PENDING_CLEANUP_FILE: &str = "pending-cleanup.json";
+const UPDATER_LOCK_FILE: &str = "updater.lock";
 /// Age after which a staging folder is abandoned. Another running instance may still hold a
 /// younger one ready to install.
 const STALE_STAGING_SECS: u64 = 7 * 86400;
@@ -149,8 +154,9 @@ pub fn has_bundled_dprint(exe: &Path) -> bool {
     dir.join(helper).is_file() && dir.join("dprint.json").is_file()
 }
 
-/// Replacement mode passed to the `--apply-update` handoff helper.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Replacement mode passed to the updater process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ApplyKind {
     MacApp,
     WinDir,
@@ -359,11 +365,38 @@ fn appimage_for_exe(
     inside.then(|| PathBuf::from(appimage))
 }
 
-/// Whether `dir` is an unpacked release folder. A bare binary copied into a shared folder such
-/// as `~/bin` must not have the release's `README.txt` or `install.sh` written over its
-/// neighbours. Every Windows and Linux package ships `theme-notices`.
+/// Shared/system directory names that must never be treated as a dedicated MadEdit folder
+/// purely by folder name.
+const SHARED_DIR_NAMES: &[&str] = &[
+    "bin",
+    "sbin",
+    "usr",
+    "local",
+    "desktop",
+    "downloads",
+    "documents",
+    "windows",
+    "system32",
+    "syswow64",
+    "program files",
+    "program files (x86)",
+    "applications",
+    "tmp",
+    "temp",
+];
+
+/// Whether `dir` is a dedicated MadEdit installation folder. A bare binary copied into a shared
+/// folder such as `~/bin` must not have the release's `README.txt` or `install.sh` written over
+/// its neighbours. Release packages ship `theme-notices` and `dictionaries`; a folder explicitly
+/// named for MadEdit (for example `D:\Editor\MadEdit`) is also treated as dedicated.
 fn is_dedicated_install_dir(dir: &Path) -> bool {
-    dir.join("theme-notices").is_dir()
+    if dir.join("theme-notices").is_dir() || dir.join("dictionaries").is_dir() {
+        return true;
+    }
+    dir.file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.to_ascii_lowercase())
+        .is_some_and(|name| name.contains("madedit") && !SHARED_DIR_NAMES.contains(&name.as_str()))
 }
 
 /// Extracts `.../MadEdit.app` from `.../MadEdit.app/Contents/MacOS/MadEdit`.
@@ -482,6 +515,429 @@ pub struct InPlaceApply {
 pub enum PreparedUpdate {
     InPlace(InPlaceApply),
     Downloaded { tag: String, file_path: PathBuf },
+}
+
+/// Persistent job specification passed to the standalone `--run-updater` GUI process.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateJob {
+    pub current_version: String,
+    pub version: String,
+    pub tag: String,
+    pub asset_name: String,
+    pub download_url: String,
+    pub sha256_url: String,
+    pub asset_size: u64,
+    pub kind: ApplyKind,
+    pub install_dst: PathBuf,
+    pub parent_pid: u32,
+    /// When true (Windows), the updater waits for `parent_pid` to exit before replacing files and
+    /// relaunches MadEdit automatically on completion. When false (macOS/Linux), the updater
+    /// overwrites disk files atomically while MadEdit stays open.
+    pub wait_for_parent: bool,
+    pub config_dir: Option<PathBuf>,
+    pub status_file: PathBuf,
+    pub job_file: PathBuf,
+    /// Temporary directory holding the copied updater executable on Windows, cleaned up after the
+    /// updated app starts.
+    pub self_cleanup_dir: Option<PathBuf>,
+}
+
+/// Live phase reported by the standalone updater process via its status file and UI channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum UpdaterStatus {
+    Starting,
+    WaitingForParent,
+    Downloading { downloaded: u64, total: Option<u64> },
+    Verifying,
+    Extracting,
+    Installing,
+    Installed { tag: String },
+    Failed { message: String },
+    Cancelled,
+}
+
+/// Action handed from `App` to `main.rs` right after `eframe::run_native` returns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExitHandoff {
+    /// Launch the standalone updater GUI process after MadEdit closes (Windows).
+    LaunchUpdater(UpdateJob),
+    /// Relaunch the already-updated binary after live overwrite on macOS/Linux.
+    RestartInstalled {
+        kind: ApplyKind,
+        install_dst: PathBuf,
+        cleanup_paths: Vec<PathBuf>,
+    },
+    /// Legacy in-place apply handoff kept for existing tests and compatibility.
+    LegacyApply(InPlaceApply),
+}
+
+/// Exclusive lock preventing two standalone updater processes from writing at once.
+pub struct UpdaterLock {
+    _file: File,
+}
+
+impl UpdaterLock {
+    pub fn try_acquire() -> Result<Self, String> {
+        let root = update_cache_root().map_err(|e| format!("{e:?}"))?;
+        let lock_path = root.join(UPDATER_LOCK_FILE);
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(|e| e.to_string())?;
+        file.try_lock()
+            .map_err(|_| "another MadEdit updater is already running".to_string())?;
+        Ok(Self { _file: file })
+    }
+}
+
+/// Builds a fresh `UpdateJob` for an `InstallTarget::InPlace` release.
+pub fn build_update_job(
+    release: &ReleaseInfo,
+    kind: ApplyKind,
+    install_dst: PathBuf,
+    config_dir: Option<PathBuf>,
+) -> Result<UpdateJob, UpdateError> {
+    let asset = release.asset.as_ref().ok_or_else(|| {
+        UpdateError::NoMatchingAsset(
+            release
+                .expected_asset_name
+                .clone()
+                .unwrap_or_else(|| release.tag.clone()),
+        )
+    })?;
+    let sha256_url = asset
+        .sha256_url
+        .clone()
+        .ok_or_else(|| UpdateError::MissingChecksum(format!("{}.sha256", asset.name)))?;
+    validate_download_url(&asset.download_url)?;
+    validate_download_url(&sha256_url)?;
+
+    let cache_root = update_cache_root()?;
+    let stamp = unique_stamp();
+    let job_file = cache_root.join(format!("{JOB_FILE_PREFIX}{stamp}.json"));
+    let status_file = cache_root.join(format!("{STATUS_FILE_PREFIX}{stamp}.json"));
+    let wait_for_parent = matches!(kind, ApplyKind::WinDir);
+
+    Ok(UpdateJob {
+        current_version: env!("CARGO_PKG_VERSION").to_string(),
+        version: release.version.clone(),
+        tag: release.tag.clone(),
+        asset_name: asset.name.clone(),
+        download_url: asset.download_url.clone(),
+        sha256_url,
+        asset_size: asset.size,
+        kind,
+        install_dst,
+        parent_pid: std::process::id(),
+        wait_for_parent,
+        config_dir,
+        status_file,
+        job_file,
+        self_cleanup_dir: None,
+    })
+}
+
+fn unique_stamp() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    format!("{secs}-{}", std::process::id())
+}
+
+pub fn write_update_job(job: &UpdateJob) -> io::Result<()> {
+    create_parent(&job.job_file)?;
+    let data = serde_json::to_vec_pretty(job).map_err(io::Error::other)?;
+    fs::write(&job.job_file, data)
+}
+
+pub fn read_update_job(path: &Path) -> Result<UpdateJob, String> {
+    let data = fs::read(path).map_err(|e| format!("read update job: {e}"))?;
+    serde_json::from_slice(&data).map_err(|e| format!("parse update job: {e}"))
+}
+
+pub fn write_updater_status(path: &Path, status: &UpdaterStatus) {
+    let _ = create_parent(path);
+    let Ok(data) = serde_json::to_vec(status) else {
+        return;
+    };
+    let tmp = path.with_extension("tmp");
+    if fs::write(&tmp, &data).is_ok() && fs::rename(&tmp, path).is_err() {
+        let _ = fs::write(path, &data);
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
+pub fn read_updater_status(path: &Path) -> Option<UpdaterStatus> {
+    let data = fs::read(path).ok()?;
+    serde_json::from_slice(&data).ok()
+}
+
+/// Spawns the standalone `--run-updater` GUI process.
+///
+/// On Windows, copies the running executable into a temporary cache directory first so the
+/// updater itself does not hold a file lock on `install_dst\MadEdit.exe`.
+/// On macOS and Linux, spawns `current_exe()` directly because atomic `rename` overwrites files
+/// cleanly while the running binary stays open.
+pub fn spawn_updater_process(job: &UpdateJob) -> io::Result<std::process::Child> {
+    let mut job = job.clone();
+    let current_exe = std::env::current_exe()?;
+    let launch_exe = if cfg!(windows) {
+        let cache_root = update_cache_root().map_err(|e| io::Error::other(format!("{e:?}")))?;
+        let dir = cache_root.join(format!("{UPDATER_DIR_PREFIX}{}", unique_stamp()));
+        fs::create_dir_all(&dir)?;
+        let copied = dir.join("MadEdit-updater.exe");
+        fs::copy(&current_exe, &copied)?;
+        job.self_cleanup_dir = Some(dir);
+        copied
+    } else {
+        current_exe
+    };
+
+    write_update_job(&job)?;
+    write_updater_status(&job.status_file, &UpdaterStatus::Starting);
+
+    let mut cmd = Command::new(&launch_exe);
+    cmd.arg("--run-updater").arg(&job.job_file);
+    cmd.spawn()
+}
+
+/// Executes a standalone updater job: optionally waits for the parent process (Windows), downloads
+/// and SHA-256 verifies the package, extracts/verifies it, atomically replaces the installation
+/// with rollback, writes notices/cleanup records, and returns paths eligible for cleanup.
+pub fn execute_updater_job(
+    job: &UpdateJob,
+    cancel: Arc<AtomicBool>,
+    mut on_status: impl FnMut(UpdaterStatus),
+) -> Result<Vec<PathBuf>, UpdateError> {
+    fn emit(status_file: &Path, on_status: &mut dyn FnMut(UpdaterStatus), status: UpdaterStatus) {
+        write_updater_status(status_file, &status);
+        on_status(status);
+    }
+
+    validate_download_url(&job.download_url)?;
+    validate_download_url(&job.sha256_url)?;
+
+    if job.wait_for_parent {
+        emit(
+            &job.status_file,
+            &mut on_status,
+            UpdaterStatus::WaitingForParent,
+        );
+        if !wait_for_process_exit_cancellable(job.parent_pid, Duration::from_secs(30), &cancel) {
+            return Err(UpdateError::Cancelled);
+        }
+        if is_process_alive(job.parent_pid) {
+            return Err(UpdateError::Io(
+                "MadEdit is still running; please close all MadEdit windows and retry.".into(),
+            ));
+        }
+        if let Some(dir) = &job.config_dir {
+            wait_for_instance_lock_release(dir, Duration::from_secs(5));
+        }
+    }
+
+    if cancel.load(Ordering::Relaxed) {
+        return Err(UpdateError::Cancelled);
+    }
+
+    let cache_root = update_cache_root()?;
+    let staging_root = cache_root.join(format!(
+        "{STAGING_PREFIX}{}-{}",
+        sanitize_segment(&job.version),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+    ));
+    if staging_root.exists() {
+        let _ = fs::remove_dir_all(&staging_root);
+    }
+    fs::create_dir_all(&staging_root).map_err(|e| UpdateError::Io(e.to_string()))?;
+
+    let result = (|| -> Result<Vec<PathBuf>, UpdateError> {
+        let agent = download_agent();
+        let total_hint = (job.asset_size > 0).then_some(job.asset_size);
+        emit(
+            &job.status_file,
+            &mut on_status,
+            UpdaterStatus::Downloading {
+                downloaded: 0,
+                total: total_hint,
+            },
+        );
+        let expected_sha = fetch_expected_sha256(&agent, &job.sha256_url, &job.asset_name)?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(UpdateError::Cancelled);
+        }
+
+        let archive_path = staging_root.join(&job.asset_name);
+        let mut last_status_write = Instant::now() - Duration::from_secs(1);
+        let actual_sha = download_and_hash(
+            &agent,
+            &job.download_url,
+            &archive_path,
+            Some(job.asset_size),
+            &cancel,
+            &mut |progress| {
+                if let DownloadProgress::Downloading { downloaded, total } = progress {
+                    let st = UpdaterStatus::Downloading { downloaded, total };
+                    if last_status_write.elapsed() >= Duration::from_millis(200) {
+                        write_updater_status(&job.status_file, &st);
+                        last_status_write = Instant::now();
+                    }
+                    on_status(st);
+                }
+            },
+        )?;
+
+        emit(&job.status_file, &mut on_status, UpdaterStatus::Verifying);
+        if actual_sha != expected_sha {
+            return Err(UpdateError::ChecksumMismatch {
+                expected: expected_sha,
+                actual: actual_sha,
+            });
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(UpdateError::Cancelled);
+        }
+
+        emit(&job.status_file, &mut on_status, UpdaterStatus::Extracting);
+        let (staged_src, _helper_exe) = stage_package(job.kind, &archive_path, &staging_root)?;
+        if job.kind != ApplyKind::LinuxAppImage {
+            let _ = fs::remove_file(&archive_path);
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(UpdateError::Cancelled);
+        }
+
+        emit(&job.status_file, &mut on_status, UpdaterStatus::Installing);
+        let mut cleanup_paths = vec![staging_root.clone(), job.job_file.clone()];
+        if let Some(self_dir) = &job.self_cleanup_dir {
+            cleanup_paths.push(self_dir.clone());
+        }
+        let apply_result = match job.kind {
+            ApplyKind::MacApp => {
+                apply_macos_bundle(&staged_src, &job.install_dst, &mut cleanup_paths)
+            }
+            ApplyKind::WinDir | ApplyKind::LinuxDir => {
+                apply_directory_install(&staged_src, &job.install_dst, &mut cleanup_paths)
+            }
+            ApplyKind::LinuxAppImage => apply_linux_appimage(&staged_src, &job.install_dst),
+        };
+        if let Err(err) = apply_result {
+            return Err(UpdateError::Io(err));
+        }
+
+        // Remove the staging folder immediately on Unix live-overwrite (keep only backup dir
+        // until the running parent exits).
+        if !job.wait_for_parent {
+            let _ = remove_path_if_exists(&staging_root);
+            let _ = remove_path_if_exists(&job.job_file);
+            let mut deferred = cleanup_paths
+                .iter()
+                .filter(|p| *p != &staging_root && *p != &job.job_file)
+                .cloned()
+                .collect::<Vec<_>>();
+            deferred.push(job.status_file.clone());
+            record_pending_cleanup(job.parent_pid, &deferred);
+            cleanup_paths = deferred;
+        } else {
+            cleanup_paths.push(job.status_file.clone());
+            if let Some(dir) = &job.config_dir {
+                write_update_notice(
+                    dir,
+                    &UpdateNotice::Updated {
+                        version: job.tag.clone(),
+                    },
+                );
+            }
+        }
+
+        emit(
+            &job.status_file,
+            &mut on_status,
+            UpdaterStatus::Installed {
+                tag: job.tag.clone(),
+            },
+        );
+        Ok(cleanup_paths)
+    })();
+
+    if let Err(ref err) = result {
+        remove_staging(&staging_root);
+        let st = match err {
+            UpdateError::Cancelled => UpdaterStatus::Cancelled,
+            other => UpdaterStatus::Failed {
+                message: format!("{other:?}"),
+            },
+        };
+        write_updater_status(&job.status_file, &st);
+    }
+    result
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PendingCleanupEntry {
+    pid: u32,
+    paths: Vec<PathBuf>,
+}
+
+fn record_pending_cleanup(pid: u32, paths: &[PathBuf]) {
+    if paths.is_empty() {
+        return;
+    }
+    let Ok(root) = update_cache_root() else {
+        return;
+    };
+    record_pending_cleanup_in(&root, pid, paths);
+}
+
+fn record_pending_cleanup_in(root: &Path, pid: u32, paths: &[PathBuf]) {
+    let manifest = root.join(PENDING_CLEANUP_FILE);
+    let mut entries: Vec<PendingCleanupEntry> = fs::read(&manifest)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    entries.push(PendingCleanupEntry {
+        pid,
+        paths: paths.to_vec(),
+    });
+    if let Ok(json) = serde_json::to_vec(&entries) {
+        let _ = fs::write(&manifest, json);
+    }
+}
+
+fn sweep_pending_cleanup_in(root: &Path) {
+    let manifest = root.join(PENDING_CLEANUP_FILE);
+    let Ok(data) = fs::read(&manifest) else {
+        return;
+    };
+    let Ok(entries) = serde_json::from_slice::<Vec<PendingCleanupEntry>>(&data) else {
+        let _ = fs::remove_file(&manifest);
+        return;
+    };
+    let mut keep = Vec::new();
+    for entry in entries {
+        if entry.pid != 0 && is_process_alive(entry.pid) {
+            keep.push(entry);
+            continue;
+        }
+        for path in &entry.paths {
+            if is_safe_cleanup_path(path, root) {
+                let _ = remove_path_if_exists(path);
+            }
+        }
+    }
+    if keep.is_empty() {
+        let _ = fs::remove_file(&manifest);
+    } else if let Ok(json) = serde_json::to_vec(&keep) {
+        let _ = fs::write(&manifest, json);
+    }
 }
 
 /// Startup notice persisted across an update restart.
@@ -817,6 +1273,28 @@ fn staging_stamp(path: &Path) -> Option<u64> {
     name.rsplit_once('-')?.1.parse().ok()
 }
 
+/// Creation time encoded in a standalone updater temp folder (`madedit-updater-<secs>-<pid>`)
+/// or job/status file (`job-<secs>-<pid>.json` / `status-<secs>-<pid>.json`).
+fn updater_artifact_stamp(path: &Path) -> Option<u64> {
+    let name = path.file_name()?.to_str()?;
+    let body = if let Some(rest) = name.strip_prefix(UPDATER_DIR_PREFIX) {
+        rest
+    } else if let Some(rest) = name
+        .strip_prefix(JOB_FILE_PREFIX)
+        .or_else(|| name.strip_prefix(STATUS_FILE_PREFIX))
+    {
+        rest.strip_suffix(".json")?
+    } else {
+        return None;
+    };
+    let (secs, pid) = body.split_once('-')?;
+    if !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()) {
+        secs.parse().ok()
+    } else {
+        None
+    }
+}
+
 fn remove_staging(path: &Path) {
     if staging_stamp(path).is_none() {
         return;
@@ -840,13 +1318,15 @@ pub fn discard_prepared(prepared: &PreparedUpdate) {
     }
 }
 
-/// Removes staging folders abandoned by earlier runs.
+/// Removes staging folders and deferred backups abandoned by earlier runs.
 pub fn sweep_stale_staging() {
+    let root = updates_cache_path();
+    sweep_pending_cleanup_in(&root);
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    sweep_stale_staging_in(&updates_cache_path(), now);
+    sweep_stale_staging_in(&root, now);
 }
 
 fn sweep_stale_staging_in(root: &Path, now: u64) {
@@ -856,6 +1336,10 @@ fn sweep_stale_staging_in(root: &Path, now: u64) {
     for path in entries.filter_map(Result::ok).map(|e| e.path()) {
         if staging_stamp(&path).is_some_and(|t| now.saturating_sub(t) > STALE_STAGING_SECS) {
             remove_staging(&path);
+        } else if updater_artifact_stamp(&path)
+            .is_some_and(|t| now.saturating_sub(t) > STALE_STAGING_SECS)
+        {
+            let _ = remove_path_if_exists(&path);
         }
     }
 }
@@ -1344,15 +1828,25 @@ pub struct ApplyArgs {
 /// Internal startup action parsed from command-line arguments before GUI/single-instance init.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartupUpdateCmd {
+    RunUpdater(PathBuf),
     Apply(ApplyArgs),
     Cleanup(Vec<PathBuf>),
 }
 
-/// Parses internal update arguments (`--apply-update` or `--cleanup-update`) and strips any
-/// `--cleanup-update` arguments so normal file-opening arguments remain intact.
+/// Parses internal update arguments (`--run-updater`, `--apply-update`, or `--cleanup-update`)
+/// and strips any `--cleanup-update` arguments so normal file-opening arguments remain intact.
 pub fn parse_startup_args(
     args: &[std::ffi::OsString],
 ) -> (Option<StartupUpdateCmd>, Vec<std::ffi::OsString>) {
+    if args.first().and_then(|a| a.to_str()) == Some("--run-updater") {
+        if let Some(job_path) = args.get(1) {
+            return (
+                Some(StartupUpdateCmd::RunUpdater(PathBuf::from(job_path))),
+                Vec::new(),
+            );
+        }
+        return (None, Vec::new());
+    }
     if args.first().and_then(|a| a.to_str()) == Some("--apply-update") {
         let mut pid = None;
         let mut kind = None;
@@ -1484,13 +1978,26 @@ pub fn run_apply_update(args: &ApplyArgs) -> Result<(), String> {
 }
 
 /// Safely removes temporary staging/backup directories passed via `--cleanup-update`.
-/// Refuses any path that does not clearly belong to MadEdit's updater.
+/// Refuses any path that does not clearly belong to MadEdit's updater. On Windows, a just-exited
+/// updater executable can hold a brief lock, so failed removals are retried in the background.
 pub fn run_cleanup_paths(paths: &[PathBuf]) {
     let cache_root = updates_cache_path();
+    let mut retry = Vec::new();
     for path in paths {
-        if is_safe_cleanup_path(path, &cache_root) {
-            let _ = remove_path_if_exists(path);
+        if is_safe_cleanup_path(path, &cache_root) && remove_path_if_exists(path).is_err() {
+            retry.push(path.clone());
         }
+    }
+    if !retry.is_empty() {
+        std::thread::spawn(move || {
+            for _ in 0..25 {
+                std::thread::sleep(Duration::from_millis(200));
+                retry.retain(|p| remove_path_if_exists(p).is_err());
+                if retry.is_empty() {
+                    break;
+                }
+            }
+        });
     }
 }
 
@@ -1500,7 +2007,7 @@ pub fn is_safe_cleanup_path(path: &Path, cache_updates_root: &Path) -> bool {
         return false;
     }
     if path.parent() == Some(cache_updates_root) {
-        return staging_stamp(path).is_some();
+        return staging_stamp(path).is_some() || updater_artifact_stamp(path).is_some();
     }
     // Leftovers beside the installation: `.madedit-update-(old|new)-<unix seconds>[.app]`.
     path.file_name()
@@ -1513,7 +2020,7 @@ pub fn is_safe_cleanup_path(path: &Path, cache_updates_root: &Path) -> bool {
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn launch_restarted_app(kind: ApplyKind, dst: &Path, cleanup: &[PathBuf]) -> io::Result<()> {
+pub fn launch_restarted_app(kind: ApplyKind, dst: &Path, cleanup: &[PathBuf]) -> io::Result<()> {
     match kind {
         ApplyKind::MacApp => {
             let mut cmd = Command::new("open");
@@ -1821,23 +2328,73 @@ fn wait_for_instance_lock_release(config_dir: &Path, timeout: Duration) {
     }
 }
 
+/// Returns whether the process with `pid` is currently alive.
 #[cfg(unix)]
-fn wait_for_process_exit(pid: u32, timeout: Duration) {
+pub fn is_process_alive(pid: u32) -> bool {
     unsafe extern "C" {
         fn kill(pid: i32, sig: i32) -> i32;
     }
     const ESRCH: i32 = 3;
     let Ok(pid_i32) = i32::try_from(pid) else {
-        return;
+        return false;
     };
     if pid_i32 <= 0 {
-        return;
+        return false;
     }
+    // SAFETY: `kill(pid, 0)` only queries process existence without sending a signal.
+    let rc = unsafe { kill(pid_i32, 0) };
+    !(rc == -1 && io::Error::last_os_error().raw_os_error() == Some(ESRCH))
+}
+
+/// Returns whether the process with `pid` is currently alive.
+#[cfg(windows)]
+pub fn is_process_alive(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: Standard Win32 non-blocking wait on the process handle, closed immediately.
+    unsafe {
+        match OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            Ok(handle) => {
+                let alive = WaitForSingleObject(handle, 0) == WAIT_TIMEOUT;
+                let _ = CloseHandle(handle);
+                alive
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn is_process_alive(_pid: u32) -> bool {
+    false
+}
+
+/// Waits up to `timeout` for `pid` to exit, checking `cancel` periodically. Returns `false` if
+/// cancelled before the process exited.
+fn wait_for_process_exit_cancellable(pid: u32, timeout: Duration, cancel: &AtomicBool) -> bool {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        // SAFETY: `kill(pid, 0)` only queries process existence without sending a signal.
-        let rc = unsafe { kill(pid_i32, 0) };
-        if rc == -1 && io::Error::last_os_error().raw_os_error() == Some(ESRCH) {
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        if !is_process_alive(pid) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    !cancel.load(Ordering::Relaxed)
+}
+
+#[cfg(unix)]
+fn wait_for_process_exit(pid: u32, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if !is_process_alive(pid) {
             return;
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -2388,5 +2945,116 @@ mod tests {
         write_update_notice(tmp.path(), &notice);
         assert_eq!(take_update_notice(tmp.path()), Some(notice));
         assert_eq!(take_update_notice(tmp.path()), None);
+    }
+
+    #[test]
+    fn dedicated_dir_accepts_named_madedit_and_dictionaries_but_rejects_shared_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let named = tmp.path().join("Editor/MadEdit");
+        let named_exe = named.join("MadEdit.exe");
+        write(named_exe.clone(), "");
+        assert_eq!(
+            InstallTarget::detect_for(TargetOs::Windows, &named_exe, None),
+            InstallTarget::InPlace {
+                kind: ApplyKind::WinDir,
+                target: named.clone(),
+            }
+        );
+
+        let with_dicts = tmp.path().join("custom");
+        let dict_exe = with_dicts.join("MadEdit");
+        write(dict_exe.clone(), "");
+        fs::create_dir(with_dicts.join("dictionaries")).unwrap();
+        assert_eq!(
+            InstallTarget::detect_for(TargetOs::Linux, &dict_exe, None),
+            InstallTarget::InPlace {
+                kind: ApplyKind::LinuxDir,
+                target: with_dicts,
+            }
+        );
+
+        let shared = tmp.path().join("bin");
+        let shared_exe = shared.join("MadEdit");
+        write(shared_exe.clone(), "");
+        assert_eq!(
+            InstallTarget::detect_for(TargetOs::Linux, &shared_exe, None),
+            InstallTarget::DownloadOnly {
+                reason: DownloadOnlyReason::NotDedicatedFolder,
+            }
+        );
+    }
+
+    #[test]
+    fn update_job_and_status_roundtrip_and_cli_parsing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let job_path = tmp.path().join("job-100-42.json");
+        let status_path = tmp.path().join("status-100-42.json");
+        let job = UpdateJob {
+            current_version: "0.6.16".into(),
+            version: "0.6.17".into(),
+            tag: "v0.6.17".into(),
+            asset_name: "MadEdit-0.6.17-windows-x86_64.zip".into(),
+            download_url: "https://github.com/tenyi/MadEdit/releases/download/v0.6.17/MadEdit-0.6.17-windows-x86_64.zip".into(),
+            sha256_url: "https://github.com/tenyi/MadEdit/releases/download/v0.6.17/MadEdit-0.6.17-windows-x86_64.zip.sha256".into(),
+            asset_size: 12345,
+            kind: ApplyKind::WinDir,
+            install_dst: tmp.path().join("MadEdit"),
+            parent_pid: 42,
+            wait_for_parent: true,
+            config_dir: Some(tmp.path().join("cfg")),
+            status_file: status_path.clone(),
+            job_file: job_path.clone(),
+            self_cleanup_dir: Some(tmp.path().join("madedit-updater-100-42")),
+        };
+        write_update_job(&job).unwrap();
+        assert_eq!(read_update_job(&job_path).unwrap(), job);
+
+        let st = UpdaterStatus::Downloading {
+            downloaded: 512,
+            total: Some(1024),
+        };
+        write_updater_status(&status_path, &st);
+        assert_eq!(read_updater_status(&status_path), Some(st));
+
+        let raw: Vec<std::ffi::OsString> = ["--run-updater", job_path.to_str().unwrap()]
+            .into_iter()
+            .map(Into::into)
+            .collect();
+        let (cmd, rest) = parse_startup_args(&raw);
+        assert!(rest.is_empty());
+        assert_eq!(cmd, Some(StartupUpdateCmd::RunUpdater(job_path)));
+    }
+
+    #[test]
+    fn cleanup_safety_and_pending_cleanup_sweep_respect_liveness() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        fs::create_dir_all(&cache).unwrap();
+
+        let updater_dir = cache.join("madedit-updater-100-42");
+        let job_file = cache.join("job-100-42.json");
+        let status_file = cache.join("status-100-42.json");
+        assert!(is_safe_cleanup_path(&updater_dir, &cache));
+        assert!(is_safe_cleanup_path(&job_file, &cache));
+        assert!(is_safe_cleanup_path(&status_file, &cache));
+        assert!(!is_safe_cleanup_path(&cache.join("job-notes.json"), &cache));
+
+        // Dead PID (0) is swept immediately; current live PID is preserved.
+        let dead_backup = tmp.path().join(".madedit-update-old-111");
+        let live_backup = tmp.path().join(".madedit-update-old-222");
+        write(dead_backup.join("old"), "a");
+        write(live_backup.join("old"), "b");
+
+        record_pending_cleanup_in(&cache, 0, std::slice::from_ref(&dead_backup));
+        record_pending_cleanup_in(
+            &cache,
+            std::process::id(),
+            std::slice::from_ref(&live_backup),
+        );
+        sweep_pending_cleanup_in(&cache);
+
+        assert!(!dead_backup.exists(), "dead PID backup should be swept");
+        assert!(live_backup.exists(), "live PID backup must remain");
+        assert!(cache.join(PENDING_CLEANUP_FILE).exists());
     }
 }

@@ -26,6 +26,8 @@ struct Endpoint {
 struct Request {
     token: String,
     files: Vec<PathBuf>,
+    #[serde(default)]
+    restart_for_update: bool,
 }
 
 pub struct Instance {
@@ -33,6 +35,7 @@ pub struct Instance {
     _lock: File,
     endpoint_path: PathBuf,
     incoming: mpsc::Receiver<Vec<PathBuf>>,
+    restart_requested: Arc<AtomicBool>,
     context: Arc<Mutex<Option<egui::Context>>>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
@@ -92,8 +95,10 @@ impl Instance {
         };
         fs::write(&endpoint_path, serde_json::to_vec(&endpoint)?)?;
         let (sender, incoming) = mpsc::channel();
+        let restart_requested = Arc::new(AtomicBool::new(false));
         let context = Arc::new(Mutex::new(None::<egui::Context>));
         let stop = Arc::new(AtomicBool::new(false));
+        let worker_restart = restart_requested.clone();
         let worker_context = context.clone();
         let worker_stop = stop.clone();
         let worker = thread::Builder::new()
@@ -112,7 +117,11 @@ impl Instance {
                                         "無效的開檔要求",
                                     ));
                                 }
-                                sender.send(request.files).map_err(io::Error::other)?;
+                                if request.restart_for_update {
+                                    worker_restart.store(true, Ordering::Release);
+                                } else {
+                                    sender.send(request.files).map_err(io::Error::other)?;
+                                }
                                 if let Some(ctx) = worker_context.lock().unwrap().as_ref() {
                                     ctx.request_repaint();
                                 }
@@ -131,13 +140,24 @@ impl Instance {
             _lock: lock,
             endpoint_path,
             incoming,
+            restart_requested,
             context,
             stop,
             worker: Some(worker),
         })
     }
 
+    /// Asks the running MadEdit instance in `directory` to perform a safe update restart
+    /// (going through unsaved-file confirmations). Returns `Err` if no instance is reachable.
+    pub fn request_restart(directory: &Path) -> io::Result<()> {
+        Self::send_request(&directory.join("instance.json"), &[], true)
+    }
+
     fn forward(path: &Path, files: &[PathBuf]) -> io::Result<()> {
+        Self::send_request(path, files, false)
+    }
+
+    fn send_request(path: &Path, files: &[PathBuf], restart_for_update: bool) -> io::Result<()> {
         let endpoint: Endpoint = serde_json::from_slice(&fs::read(path)?)?;
         let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, endpoint.port);
         let mut stream = TcpStream::connect_timeout(&address.into(), Duration::from_millis(250))?;
@@ -147,6 +167,7 @@ impl Instance {
         let payload = serde_json::to_vec(&Request {
             token: endpoint.token,
             files: files.to_vec(),
+            restart_for_update,
         })?;
         stream.write_all(&(payload.len() as u32).to_le_bytes())?;
         stream.write_all(&payload)?;
@@ -165,6 +186,10 @@ impl Instance {
 
     pub fn requests(&self) -> Vec<Vec<PathBuf>> {
         self.incoming.try_iter().collect()
+    }
+
+    pub fn take_restart_request(&self) -> bool {
+        self.restart_requested.swap(false, Ordering::AcqRel)
     }
 }
 
@@ -268,6 +293,26 @@ mod tests {
         assert_eq!(instances.len(), 1);
         assert_eq!(instances[0].requests().len(), 5);
         drop(instances);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn restart_request_is_delivered_without_open_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "madedit-restart-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let primary = Instance::start(&dir, vec![]).unwrap().unwrap();
+        assert!(!primary.take_restart_request());
+        Instance::request_restart(&dir).unwrap();
+        assert!(primary.take_restart_request());
+        assert!(!primary.take_restart_request());
+        assert!(primary.requests().is_empty());
+        drop(primary);
         fs::remove_dir_all(dir).unwrap();
     }
 }

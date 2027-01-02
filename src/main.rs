@@ -22,6 +22,9 @@ fn main() -> eframe::Result {
     let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let (update_cmd, remaining_args) = core::update::parse_startup_args(&raw_args);
     match update_cmd {
+        Some(core::update::StartupUpdateCmd::RunUpdater(job_path)) => {
+            return app::updater_ui::run_updater_window(&job_path);
+        }
         Some(core::update::StartupUpdateCmd::Apply(apply_args)) => {
             if let Err(err) = core::update::run_apply_update(&apply_args) {
                 eprintln!("MadEdit update apply failed: {err}");
@@ -108,7 +111,7 @@ fn main() -> eframe::Result {
             desc
         });
     }
-    let update_handoff: Arc<std::sync::Mutex<Option<core::update::InPlaceApply>>> =
+    let update_handoff: Arc<std::sync::Mutex<Option<core::update::ExitHandoff>>> =
         Arc::new(std::sync::Mutex::new(None));
     let app_handoff = update_handoff.clone();
     let result = eframe::run_native(
@@ -124,21 +127,49 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     );
-    // Launch the staged updater only after `eframe::run_native` returns and drops `App`
+    // Execute the pending update handoff only after `eframe::run_native` returns and drops `App`
     // (releasing `single_instance`'s lock file and GUI resources cleanly).
-    if let Some(apply) = update_handoff.lock().ok().and_then(|mut g| g.take()) {
+    if let Some(handoff) = update_handoff.lock().ok().and_then(|mut g| g.take()) {
         let config_dir =
             core::settings::Settings::path().and_then(|p| p.parent().map(PathBuf::from));
-        if let Err(err) = core::update::spawn_apply_update(&apply, config_dir.as_deref()) {
-            eprintln!("MadEdit failed to launch update helper: {err}");
-            core::update::discard_prepared(&core::update::PreparedUpdate::InPlace(apply));
-            if let Some(dir) = config_dir.as_deref() {
-                core::update::write_update_notice(
-                    dir,
-                    &core::update::UpdateNotice::Failed {
-                        detail: err.to_string(),
-                    },
-                );
+        match handoff {
+            core::update::ExitHandoff::LaunchUpdater(job) => {
+                if let Err(err) = core::update::spawn_updater_process(&job) {
+                    eprintln!("MadEdit failed to launch standalone updater: {err}");
+                    if let Some(dir) = config_dir.as_deref() {
+                        core::update::write_update_notice(
+                            dir,
+                            &core::update::UpdateNotice::Failed {
+                                detail: err.to_string(),
+                            },
+                        );
+                    }
+                }
+            }
+            core::update::ExitHandoff::RestartInstalled {
+                kind,
+                install_dst,
+                cleanup_paths,
+            } => {
+                if let Err(err) =
+                    core::update::launch_restarted_app(kind, &install_dst, &cleanup_paths)
+                {
+                    eprintln!("MadEdit failed to relaunch updated app: {err}");
+                }
+            }
+            core::update::ExitHandoff::LegacyApply(apply) => {
+                if let Err(err) = core::update::spawn_apply_update(&apply, config_dir.as_deref()) {
+                    eprintln!("MadEdit failed to launch update helper: {err}");
+                    core::update::discard_prepared(&core::update::PreparedUpdate::InPlace(apply));
+                    if let Some(dir) = config_dir.as_deref() {
+                        core::update::write_update_notice(
+                            dir,
+                            &core::update::UpdateNotice::Failed {
+                                detail: err.to_string(),
+                            },
+                        );
+                    }
+                }
             }
         }
     }
