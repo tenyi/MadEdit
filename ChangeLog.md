@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.6.17] - 2027-01-02
+
 ### Changed
 
 - Built-in online updates now launch a standalone updater window (`--run-updater`) that displays step-by-step progress, SHA-256 verification, extraction, atomic replacement, and retry controls on error:
@@ -735,7 +737,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - Initial project. The Slint version implemented encoding support, a custom-drawn editor, a large-file engine, rectangular selection, find and replace, syntax highlighting, go-to-line, line endings, bookmarks, external change monitoring and the classic UI.
 
-[Unreleased]: https://github.com/tenyi/MadEdit/compare/v0.6.16...HEAD
+[Unreleased]: https://github.com/tenyi/MadEdit/compare/v0.6.17...HEAD
+[0.6.17]: https://github.com/tenyi/MadEdit/compare/v0.6.16...v0.6.17
 [0.6.16]: https://github.com/tenyi/MadEdit/compare/v0.6.15...v0.6.16
 [0.6.15]: https://github.com/tenyi/MadEdit/compare/v0.6.14...v0.6.15
 [0.6.14]: https://github.com/tenyi/MadEdit/compare/v0.6.13...v0.6.14
