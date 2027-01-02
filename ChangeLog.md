@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- Manual "Check for Updates" now displays an up-to-date dialog showing the current version when no newer release is available, instead of only updating the status bar.
+
+### 繁體中文
+
+#### 變更
+
+- 手動執行「檢查更新」若目前已是最新版本，改為彈出顯示目前版本號的提示對話框，不再只於狀態列顯示。
+
 ## [0.6.17] - 2027-01-02
 
 ### Changed

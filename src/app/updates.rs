@@ -63,6 +63,9 @@ pub(super) struct UpdateState {
     /// "Remind me later": hides the banner until the next check or download, while `available`
     /// stays reachable through Help > Check for Updates.
     banner_hidden: bool,
+    /// Set after a manual check confirms the current version is already the latest,
+    /// so `Dialog::Update` can show an explicit up-to-date message instead of staying silent.
+    up_to_date: bool,
     /// The update dialog should open once the dialog the user is working in closes.
     dialog_pending: bool,
     install_target: Option<InstallTarget>,
@@ -95,6 +98,7 @@ impl UpdateState {
     /// Forgets the offered release along with anything downloaded for it.
     fn clear_offer(&mut self) {
         self.available = None;
+        self.up_to_date = false;
         self.dialog_pending = false;
         self.last_error = None;
         self.installed_live = None;
@@ -209,6 +213,15 @@ impl UpdateState {
         self.check_manual = true;
     }
 
+    /// Replaces the background check with an up-to-date (`Ok(None)`) result.
+    #[cfg(test)]
+    pub(super) fn set_test_check_up_to_date(&mut self, manual: bool) {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok(None)).unwrap();
+        self.check_rx = Some(rx);
+        self.check_manual = manual;
+    }
+
     /// Starts a fake download whose worker already finished; returns its cancel flag.
     #[cfg(test)]
     pub(super) fn set_test_job(&mut self, prepared: PreparedUpdate) -> Arc<AtomicBool> {
@@ -232,6 +245,7 @@ impl UpdateState {
         prepared: Option<PreparedUpdate>,
     ) {
         self.available = Some(release);
+        self.up_to_date = false;
         self.install_target = Some(target);
         self.prepared = prepared;
         self.last_error = None;
@@ -319,6 +333,7 @@ impl App {
         let (tx, rx) = mpsc::channel();
         self.updates.check_rx = Some(rx);
         self.updates.check_manual = manual;
+        self.updates.up_to_date = false;
         if manual {
             self.set_status(self.t("updates.checking", "正在檢查更新…"));
         }
@@ -588,6 +603,7 @@ impl App {
                                     self.updates.discard_prepared();
                                 }
                                 self.updates.last_error = None;
+                                self.updates.up_to_date = false;
                                 self.updates.available = Some(info);
                                 self.updates.banner_hidden = false;
                                 if manual {
@@ -596,7 +612,10 @@ impl App {
                             }
                         }
                         Ok(None) if manual => {
-                            self.set_status(self.t("updates.current", "目前已是最新版本"))
+                            self.updates.clear_offer();
+                            self.updates.up_to_date = true;
+                            self.set_status(self.t("updates.current", "目前已是最新版本"));
+                            self.open_update_dialog();
                         }
                         Err(e) if manual => {
                             let detail = self.format_update_error(&e);
@@ -820,7 +839,39 @@ impl App {
         close: &mut bool,
     ) {
         let Some(info) = self.updates.available.clone() else {
-            *close = true;
+            if self.updates.up_to_date {
+                let title = self.t("updates.dialog_title", "軟體更新");
+                let w = dialog_width(ctx, 360.0);
+                dialog_window(ctx, title)
+                    .open(open)
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        begin_dialog(ui, w);
+                        ui.label(
+                            RichText::new(self.t("updates.current", "目前已是最新版本"))
+                                .size(15.0)
+                                .strong(),
+                        );
+                        dialog_body(ui, opened, |ui| {
+                            ui.label(
+                                RichText::new(format!("MadEdit v{}", env!("CARGO_PKG_VERSION")))
+                                    .weak(),
+                            );
+                        });
+                        footer(ui, |ui| {
+                            if primary_button(ui, self.t("btn.ok", "確定")).clicked()
+                                || enter_pressed(ui, ignore_keys)
+                            {
+                                *close = true;
+                            }
+                        });
+                    });
+                if *close || !*open {
+                    self.updates.up_to_date = false;
+                }
+            } else {
+                *close = true;
+            }
             return;
         };
         let target = self.updates.install_target().clone();
