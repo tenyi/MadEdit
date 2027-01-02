@@ -25,6 +25,7 @@ mod shell_icons;
 mod svgpreview;
 #[cfg(windows)]
 mod titlebar;
+pub mod updater_ui;
 mod updates;
 
 /// Windows 自繪標題欄的應用程式圖示（egui 貼圖，依選擇的圖示主題載入並快取）。
@@ -168,7 +169,7 @@ struct ThemeStyle {
 pub struct App {
     updates: updates::UpdateState,
     pub update_handoff:
-        Option<std::sync::Arc<std::sync::Mutex<Option<crate::core::update::InPlaceApply>>>>,
+        Option<std::sync::Arc<std::sync::Mutex<Option<crate::core::update::ExitHandoff>>>>,
     pub instance: Option<crate::single_instance::Instance>,
     pub settings: Settings,
     pub tabs: Vec<Tab>,
@@ -2572,6 +2573,23 @@ pub(super) fn preview_for(choice: ThemeChoice) -> Option<bool> {
     }
 }
 
+/// Applies MadEdit's saved theme colors, light/dark preference, and UI font scale to a
+/// standalone window (such as the updater) without constructing the full editor `App`.
+pub(super) fn apply_settings_style(ctx: &egui::Context, settings: &Settings) {
+    let theme = ThemeStyle {
+        choice: settings.theme,
+        font_size: settings.ui_font_size.clamp(10.0, 18.0),
+        light: settings.theme_colors_light,
+        dark: settings.theme_colors_dark,
+    };
+    ctx.set_theme(match theme.choice {
+        ThemeChoice::System => egui::ThemePreference::System,
+        ThemeChoice::Light => egui::ThemePreference::Light,
+        ThemeChoice::Dark => egui::ThemePreference::Dark,
+    });
+    install_style(ctx, &theme);
+}
+
 fn install_style(ctx: &egui::Context, theme: &ThemeStyle) {
     let size = theme.font_size;
     form::install_theme_colors(ctx, theme.light, theme.dark);
@@ -2743,6 +2761,13 @@ impl eframe::App for App {
             .unwrap_or_default();
         for files in requests {
             self.open_external_files(ctx, files);
+        }
+        if self
+            .instance
+            .as_ref()
+            .is_some_and(|instance| instance.take_restart_request())
+        {
+            self.trigger_installed_update_restart(ctx);
         }
         #[cfg(target_os = "macos")]
         {
@@ -3109,11 +3134,11 @@ impl eframe::App for App {
         self.updates.stop_download();
         self.fif.stop_worker();
         self.save_session();
-        if let Some(apply) = self.updates.take_apply_on_exit()
+        if let Some(handoff_action) = self.updates.take_exit_handoff()
             && let Some(handoff) = &self.update_handoff
             && let Ok(mut slot) = handoff.lock()
         {
-            *slot = Some(apply);
+            *slot = Some(handoff_action);
         }
         // A prepared update lives only in memory, so its files are useless to the next start.
         self.updates.discard_prepared();

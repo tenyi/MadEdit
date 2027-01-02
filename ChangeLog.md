@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- Built-in online updates now launch a standalone updater window (`--run-updater`) that displays step-by-step progress, SHA-256 verification, extraction, atomic replacement, and retry controls on error:
+  - On Windows, MadEdit confirms unsaved tabs, closes cleanly to release the executable lock, and hands off to a temporary copy of the updater process, which downloads, extracts, overwrites the installation, and relaunches MadEdit automatically.
+  - On macOS and Linux, MadEdit stays open while the standalone updater downloads and atomically overwrites the installation on disk, synchronizing progress and a "Restart Now" prompt to the main window (and safely requesting a restart via single-instance IPC without discarding unsaved files).
+  - Dedicated folders named for MadEdit (for example `D:\Editor\MadEdit`) or containing `dictionaries/` are now recognized for automatic in-place replacement in addition to folders with `theme-notices/`, and download-only fallback messages state the specific reason.
 - Dependencies are updated to fix known security advisories: `zip` (used by the Windows updater) moves to 9.10.1, and other crates move to their latest compatible releases.
 
 ### Fixed
@@ -18,6 +22,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 #### 變更
 
+- 內建線上更新改由獨立更新視窗程序（`--run-updater`）執行，全程顯示步驟進度、SHA-256 驗證、解壓縮、原子覆蓋安裝與失敗重試控制：
+  - Windows 上按下更新後，主程式會先完成未存檔分頁確認並安全關閉以解除執行檔鎖定，再交由快取區的獨立更新程序下載、解壓縮、覆蓋安裝並自動重新啟動 MadEdit。
+  - macOS 與 Linux 上無須先關閉編輯器，獨立更新視窗會直接下載並原子覆蓋磁碟上的程式檔案，同時將進度與「立即重新啟動」提示同步回主視窗（並支援從更新視窗透過單一執行個體安全請求重啟，保護未存檔變更）。
+  - Windows／Linux 專屬目錄偵測除了 `theme-notices/` 之外，現在也辨識 `dictionaries/` 與包含 `MadEdit` 名稱的獨立資料夾（例如 `D:\Editor\MadEdit`），並於降級為僅下載模式時明確說明原因。
 - 更新相依套件以修正已知的安全性公告：`zip`（Windows 線上更新使用）升至 9.10.1，其他套件升至最新的相容版本。
 
 #### 修正

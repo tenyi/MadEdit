@@ -14882,7 +14882,7 @@ fn test_update_restart_respects_unsaved_confirmation_and_handoff() {
         .click();
     h.run_steps(3);
     assert!(!h.state().allow_close);
-    assert!(h.state().updates.apply_on_exit.is_none());
+    assert!(h.state().updates.exit_handoff.is_none());
     assert!(matches!(
         h.state().updates.prepared,
         Some(PreparedUpdate::InPlace(_))
@@ -14895,7 +14895,10 @@ fn test_update_restart_respects_unsaved_confirmation_and_handoff() {
     h.run_steps(2);
     assert!(h.state().allow_close);
     eframe::App::on_exit(h.state_mut());
-    assert_eq!(handoff.lock().unwrap().as_ref(), Some(&apply));
+    assert_eq!(
+        handoff.lock().unwrap().as_ref(),
+        Some(&crate::core::update::ExitHandoff::LegacyApply(apply))
+    );
 }
 
 /// Update banner opens the Update dialog, and skipping persists `skipped_update`.
@@ -15116,6 +15119,7 @@ fn test_update_dialog_buttons_never_overlap() {
                     update_target(),
                     prepared.clone(),
                 );
+                h.state_mut().updates.installed_live = None;
                 h.state_mut().dialog = Some(Dialog::Update);
                 h.run_steps(5);
                 let dialog = h.get_by(|n| n.role() == Role::Window);
@@ -15148,8 +15152,122 @@ fn test_update_dialog_buttons_never_overlap() {
                     }
                 }
             }
+            // Also verify the live-installed (macOS/Linux post-overwrite) state fits cleanly.
+            h.state_mut()
+                .updates
+                .set_test_state(sample_update_release(), update_target(), None);
+            h.state_mut().updates.set_test_live_installed(
+                "v9.9.9",
+                crate::core::update::ApplyKind::MacApp,
+                "/Applications/MadEdit.app".into(),
+            );
+            h.state_mut().dialog = Some(Dialog::Update);
+            h.run_steps(5);
+            let dialog = h.get_by(|n| n.role() == Role::Window);
+            let window = dialog.rect();
+            let buttons: Vec<(String, egui::Rect)> = dialog
+                .query_all_by(|n| n.role() == Role::Button)
+                .filter_map(|n| Some((n.accesskit_node().label()?, n.rect())))
+                .collect();
+            assert!(
+                buttons.len() >= 2,
+                "{language:?} {size:?} live: {buttons:?}"
+            );
+            for (n, (label, rect)) in buttons.iter().enumerate() {
+                assert!(
+                    window.contains_rect(*rect),
+                    "{language:?} {size:?} live: {label} {rect:?} leaves {window:?}"
+                );
+                for (other, r) in &buttons[n + 1..] {
+                    let same_row = (rect.center().y - r.center().y).abs() < 4.0;
+                    assert!(
+                        !same_row || !rect.shrink(0.5).intersects(r.shrink(0.5)),
+                        "{language:?} {size:?} live: {label} {rect:?} overlaps {other} {r:?}"
+                    );
+                }
+            }
         }
     }
+}
+
+/// Polling an external updater's status file transitions MadEdit into the live-installed banner
+/// and queues a safe restart handoff when the user clicks "Restart Now".
+#[test]
+fn test_external_updater_status_transitions_to_live_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let status_file = tmp.path().join("status-1-1.json");
+    crate::core::update::write_updater_status(
+        &status_file,
+        &crate::core::update::UpdaterStatus::Downloading {
+            downloaded: 50,
+            total: Some(100),
+        },
+    );
+
+    let mut h = harness();
+    h.state_mut()
+        .updates
+        .set_test_state(sample_update_release(), update_target(), None);
+    h.state_mut().updates.set_test_external_updater(
+        "v9.9.9",
+        crate::core::update::ApplyKind::MacApp,
+        "/Applications/MadEdit.app".into(),
+        status_file.clone(),
+    );
+    h.run_steps(3);
+    assert!(h.state().updates.busy());
+
+    crate::core::update::write_updater_status(
+        &status_file,
+        &crate::core::update::UpdaterStatus::Installed {
+            tag: "v9.9.9".into(),
+        },
+    );
+    std::thread::sleep(std::time::Duration::from_millis(220));
+    h.run_steps(3);
+    assert!(h.state().updates.installed_live.is_some());
+    assert!(h.query_by_label("立即重新啟動").is_some());
+
+    h.get_by_label("立即重新啟動").click();
+    h.run_steps(3);
+    assert!(matches!(
+        h.state().updates.exit_handoff,
+        Some(crate::core::update::ExitHandoff::RestartInstalled { .. })
+    ));
+}
+
+/// On Windows, clicking "Download & Update" queues a standalone updater exit handoff after
+/// confirming unsaved changes, and clears it if the user cancels the save prompt.
+#[test]
+fn test_windows_update_click_respects_unsaved_cancel_and_queues_handoff() {
+    let tmp = tempfile::tempdir().unwrap();
+    let win_target = crate::core::update::InstallTarget::InPlace {
+        kind: crate::core::update::ApplyKind::WinDir,
+        target: tmp.path().join("MadEdit"),
+    };
+    let mut h = harness();
+    h.state_mut().doc_mut().replace_all_text("unsaved");
+    h.state_mut()
+        .updates
+        .set_test_state(sample_update_release(), win_target, None);
+    h.state_mut().dialog = Some(Dialog::Update);
+    h.run_steps(4);
+
+    h.get_by_label("下載並更新").click();
+    h.run_steps(4);
+    // Unsaved changes prompt appears while the LaunchUpdater handoff is armed.
+    assert!(h.state().confirm.is_some());
+    assert!(matches!(
+        h.state().updates.exit_handoff,
+        Some(crate::core::update::ExitHandoff::LaunchUpdater(_))
+    ));
+
+    // Cancelling the unsaved prompt clears the handoff so a later exit will not spawn the updater.
+    h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("取消"))
+        .click();
+    h.run_steps(4);
+    assert!(h.state().confirm.is_none());
+    assert!(h.state().updates.exit_handoff.is_none());
 }
 
 /// Under the "Selected text" scope only the matches completely inside the range are painted:
