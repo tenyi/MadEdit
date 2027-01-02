@@ -15309,3 +15309,52 @@ fn test_find_e2e_scope_highlights_only_matches_in_the_selection() {
     h.run_steps(2);
     assert_eq!(highlights(&h), 6, "back to the whole document");
 }
+
+/// Manual update checks that find no newer version show a clear up-to-date dialog,
+/// while automatic background checks stay silent.
+#[test]
+fn test_manual_update_check_up_to_date_shows_dialog() {
+    use egui::accesskit::Role;
+
+    // Background check finding no newer release stays silent.
+    let mut h = harness();
+    h.state_mut().updates.set_test_check_up_to_date(false);
+    h.run_steps(4);
+    assert!(h.state().dialog.is_none());
+
+    // Manual check finding no newer release opens the update dialog with the current version.
+    h.state_mut().updates.set_test_check_up_to_date(true);
+    h.run_steps(4);
+    assert!(matches!(h.state().dialog, Some(Dialog::Update)));
+    assert_eq!(
+        h.state().status.as_ref().map(|(s, _)| s.as_str()),
+        Some("目前已是最新版本")
+    );
+    let dialog = h.get_by(|n| n.role() == Role::Window);
+    let window = dialog.rect();
+    assert!(dialog.query_by_label("目前已是最新版本").is_some());
+    assert!(
+        dialog
+            .query_by_label(&format!("MadEdit v{}", env!("CARGO_PKG_VERSION")))
+            .is_some()
+    );
+    let ok = dialog.get_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("確定"));
+    assert!(window.contains_rect(ok.rect()));
+    ok.click();
+    h.run_steps(4);
+    assert!(h.state().dialog.is_none());
+
+    // If another dialog is open when the manual check completes, wait until it closes.
+    h.state_mut().pending.push(C::Options);
+    h.run_steps(4);
+    assert!(matches!(h.state().dialog, Some(Dialog::Options { .. })));
+    h.state_mut().updates.set_test_check_up_to_date(true);
+    h.run_steps(4);
+    assert!(matches!(h.state().dialog, Some(Dialog::Options { .. })));
+    h.get_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("取消"))
+        .click();
+    h.run_steps(4);
+    assert!(matches!(h.state().dialog, Some(Dialog::Update)));
+    let dialog = h.get_by(|n| n.role() == Role::Window);
+    assert!(dialog.query_by_label("目前已是最新版本").is_some());
+}
